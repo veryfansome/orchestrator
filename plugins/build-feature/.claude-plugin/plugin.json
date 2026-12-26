@@ -1,0 +1,9 @@
+{
+  "name": "build-feature",
+  "description": "Designs, builds and ships a feature through adversarial review, one round at a time: a design skill that ends at a reviewed design awaiting approval, and a build skill that implements it, or designs and builds a smaller change without that stop, through logged checks, a PR and its reviews",
+  "version": "0.1.0",
+  "author": {
+    "name": "veryfansome"
+  },
+  "repository": "https://github.com/veryfansome/orchestrator"
+}
