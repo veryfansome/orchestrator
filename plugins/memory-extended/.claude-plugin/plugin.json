@@ -1,0 +1,9 @@
+{
+  "name": "memory-extended",
+  "description": "Extends auto memory with a shared store that loads in every session of every project",
+  "version": "0.1.0",
+  "author": {
+    "name": "veryfansome"
+  },
+  "repository": "https://github.com/veryfansome/orchestrator"
+}

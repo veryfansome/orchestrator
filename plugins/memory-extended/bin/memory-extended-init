@@ -1,0 +1,147 @@
+#!/usr/bin/env python3
+"""Set up, or remove, the memory-extended shared store.
+
+  memory-extended-init              create the store and load it in every session
+  memory-extended-init --uninstall  stop loading it; the store itself is left alone
+
+Setup creates ~/.orchestrator/memory-extended/, imports its two indexes from
+~/.claude/CLAUDE.md, and allows Claude to read and edit it without a prompt. It is safe
+to re-run: existing memories are never overwritten, and a config file is backed up before
+it is changed.
+"""
+import json
+import os
+import re
+import shutil
+import sys
+import time
+
+HOME = os.path.expanduser("~")
+CLAUDE = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(HOME, ".claude")
+CLAUDE_MD = os.path.join(CLAUDE, "CLAUDE.md")
+SETTINGS = os.path.join(CLAUDE, "settings.json")
+TEMPLATES = os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "templates")
+
+# Outside ~/.claude, where writes prompt even when a rule allows them.
+STORE_REF = "~/.orchestrator/memory-extended"
+STORE = os.path.expanduser(STORE_REF)
+
+BEGIN, END = "<!-- memory-extended:begin -->", "<!-- memory-extended:end -->"
+BLOCK = f"{BEGIN}\n@{STORE_REF}/MEMORY.md\n@{STORE_REF}/MEMORY.local.md\n{END}\n"
+BLOCK_RE = re.compile(re.escape(BEGIN) + ".*?" + re.escape(END) + r"\n?", re.S)
+
+# An Edit rule covers the Write tool too.
+RULES = [f"Read({STORE_REF}/**)", f"Edit({STORE_REF}/**)"]
+
+
+def fail(message):
+    sys.exit(f"memory-extended-init: {message}; nothing was changed")
+
+
+def read_config():
+    """Both config files, checked before anything is written: (CLAUDE.md text, settings dict)."""
+    text, settings = "", {}
+    try:
+        if os.path.lexists(CLAUDE_MD):
+            with open(CLAUDE_MD, encoding="utf-8", newline="") as f:
+                text = f.read()
+        if os.path.lexists(SETTINGS):
+            with open(SETTINGS, encoding="utf-8") as f:
+                settings = json.load(f)
+    except (OSError, ValueError) as e:
+        fail(f"can't read the config in {CLAUDE} ({e})")
+    rest = BLOCK_RE.sub("", text)
+    if BEGIN in rest or END in rest:
+        fail(f"{CLAUDE_MD} has an unpaired memory-extended marker, fix it by hand")
+    permissions = settings.get("permissions", {}) if isinstance(settings, dict) else None
+    if not isinstance(permissions, dict) or not isinstance(permissions.get("allow", []), list):
+        fail(f"{SETTINGS} doesn't have the expected structure")
+    return text, settings
+
+
+def write(path, text):
+    """Back up, then replace atomically. Follows a symlink rather than replacing it."""
+    path = os.path.realpath(path)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8", newline="") as f:
+        f.write(text)
+    if os.path.exists(path):
+        backup = f"{path}.bak.{time.strftime('%Y%m%d-%H%M%S')}"
+        shutil.copy2(path, backup)
+        shutil.copymode(path, tmp)
+        print(f"  backed up {backup}")
+    os.replace(tmp, path)
+    print(f"  updated {path}")
+
+
+def write_settings(settings):
+    write(SETTINGS, json.dumps(settings, indent=2, ensure_ascii=False) + "\n")
+
+
+def seed():
+    os.makedirs(os.path.join(STORE, "local"), exist_ok=True)
+    names = ["gitignore", "MEMORY.local.md"]
+    # The starter memories go only into a new store, so deleting one is permanent.
+    if not os.path.exists(os.path.join(STORE, "MEMORY.md")):
+        names = sorted(os.listdir(TEMPLATES))
+    for name in names:
+        target = os.path.join(STORE, ".gitignore" if name == "gitignore" else name)
+        if not os.path.exists(target):
+            shutil.copyfile(os.path.join(TEMPLATES, name), target)
+            print(f"  created {target}")
+
+
+def install():
+    text, settings = read_config()
+    os.makedirs(CLAUDE, exist_ok=True)
+    seed()
+
+    allow = settings.setdefault("permissions", {}).setdefault("allow", [])
+    missing = [rule for rule in RULES if rule not in allow]
+    if missing:
+        allow.extend(missing)
+        write_settings(settings)
+
+    if BLOCK_RE.search(text):
+        new = BLOCK_RE.sub(lambda _: BLOCK, text)
+    else:
+        new = text + ("\n" if text and not text.endswith("\n") else "") + BLOCK
+    if new != text:
+        write(CLAUDE_MD, new)
+    print(f"Ready. New sessions load the shared memories in {STORE}")
+
+
+def uninstall():
+    text, settings = read_config()
+    permissions = settings.get("permissions", {})
+    allow = permissions.get("allow", [])
+    kept = [rule for rule in allow if rule not in RULES]
+    if kept != allow:
+        permissions["allow"] = kept
+        if not kept:
+            del permissions["allow"]
+        if not permissions:
+            del settings["permissions"]
+        write_settings(settings)
+
+    new = BLOCK_RE.sub("", text)
+    if new != text:
+        write(CLAUDE_MD, new)
+    print(f"Removed. Your memories are still in {STORE}")
+
+
+def main(args):
+    if not args:
+        install()
+    elif args == ["--uninstall"]:
+        uninstall()
+    elif args in (["-h"], ["--help"]):
+        print(__doc__.strip())
+    else:
+        print(__doc__.strip(), file=sys.stderr)
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
