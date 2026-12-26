@@ -1,0 +1,14 @@
+{
+  "name": "orchestrator",
+  "description": "Claude Code plugins by veryfansome",
+  "owner": {
+    "name": "veryfansome"
+  },
+  "plugins": [
+    {
+      "name": "memory-extended",
+      "source": "./plugins/memory-extended",
+      "description": "Extends auto memory with a shared store that loads in every session of every project"
+    }
+  ]
+}
