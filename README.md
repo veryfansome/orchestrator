@@ -4,6 +4,7 @@ Claude Code plugins, served from this repo as a local marketplace.
 
 ## Plugins
 
+- **[build-feature](plugins/build-feature/)**: takes a feature from request to reviewed PR, with a design skill that stops for your approval and a build skill that implements, reviews and ships it.
 - **[memory-extended](plugins/memory-extended/)**: extends auto memory with a shared store that loads in every session of every project.
 
 ## Install

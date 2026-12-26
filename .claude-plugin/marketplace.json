@@ -6,6 +6,11 @@
   },
   "plugins": [
     {
+      "name": "build-feature",
+      "source": "./plugins/build-feature",
+      "description": "Designs, builds and ships a feature through adversarial review, one round at a time: a design skill that ends at a reviewed design awaiting approval, and a build skill that implements it, or designs and builds a smaller change without that stop, through logged checks, a PR and its reviews"
+    },
+    {
       "name": "memory-extended",
       "source": "./plugins/memory-extended",
       "description": "Extends auto memory with a shared store that loads in every session of every project"
