@@ -15,7 +15,7 @@ Restart Claude Code or run `/reload-plugins`, then ask Claude to run `memory-ext
 Setup does three things, and is safe to re-run:
 
 - Creates the store, with six starter memories about what to save and how to write it. Edit or delete them freely.
-- Imports the store's two indexes in `~/.claude/CLAUDE.md`, which is how they load in every session, subagents included.
+- Imports the store's index in `~/.claude/CLAUDE.md`, which is how it loads in every session, subagents included.
 - Adds rules to `~/.claude/settings.json` that let Claude read and edit the store, and run `session-pointers`, without asking.
 
 ## The store
@@ -23,16 +23,13 @@ Setup does three things, and is safe to re-run:
 ```
 ~/.orchestrator/memory-extended/
 ├── MEMORY.md          index, one line per memory
-├── <memory>.md        about how to work
-├── MEMORY.local.md    personal index
-└── local/
-    ├── <memory>.md        about you or this machine
-    └── session-pointers/  pointers to recent sessions, listed for 30 days
+├── <memory>.md
+└── session-pointers/  pointers to recent sessions, listed for 30 days
 ```
 
-Of the memories, only the indexes are always loaded; Claude opens one when its line looks relevant. Memories are plain markdown in the same format as auto memory, so you can edit them by hand.
+Only the index is always loaded; Claude opens a memory when its line looks relevant. Memories are plain markdown in the same format as auto memory, so you can edit them by hand.
 
-To share a store, make the directory a git repo. Its `.gitignore` keeps the personal half out. Anyone who can write to that repo can steer your sessions, so review what you pull.
+Before version 0.3.0 the store also had a personal index, `MEMORY.local.md`, for the memories in `local/`. Re-running setup stops loading it, so first move any lines it has to `MEMORY.md`, and their files up out of `local/`.
 
 ## Session pointers
 
@@ -44,7 +41,7 @@ session-pointers list
 session-pointers read <id>    # the conversation since the session's previous pointer
 ```
 
-The list has the 20 newest pointers from the last 30 days, and leaves out those whose transcript Claude Code has deleted. A project is a git repo with its worktrees, or a directory outside one. To drop a pointer sooner, delete its line in `local/session-pointers/`.
+The list has the 20 newest pointers from the last 30 days, and leaves out those whose transcript Claude Code has deleted. A project is a git repo with its worktrees, or a directory outside one. To drop a pointer sooner, delete its line in `session-pointers/`.
 
 The starter memory `prefer-session-pointer.md` is what tells Claude to leave one. Setup adds starter memories only to a new store, so if yours was created before version 0.2.0, copy that file and its line in `MEMORY.md` from `templates/`, and re-run `memory-extended-init` so the command runs without asking.
 

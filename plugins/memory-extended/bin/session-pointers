@@ -4,7 +4,7 @@
 A pointer is a dated one-line note about how things stood in a session. It is listed for
 30 days, as long as Claude Code still has the session's transcript. Nothing is copied from
 the transcript, and pointers stay on this machine, in
-~/.orchestrator/memory-extended/local/session-pointers/.
+~/.orchestrator/memory-extended/session-pointers/.
 """
 import argparse
 import glob
@@ -18,7 +18,7 @@ from datetime import datetime, timedelta
 
 CLAUDE = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(os.path.expanduser("~"), ".claude")
 # One file per session, named after its ID, so sessions running at once don't share one.
-POINTERS = os.path.expanduser("~/.orchestrator/memory-extended/local/session-pointers")
+POINTERS = os.path.expanduser("~/.orchestrator/memory-extended/session-pointers")
 
 MAX_AGE = timedelta(days=30)
 # Together these keep the list under the 10,000 characters a SessionStart hook can add.

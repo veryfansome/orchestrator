@@ -33,7 +33,7 @@ class PointersTest(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.home = Path(tmp.name).resolve()  # macOS temp directories are symlinks
-        self.pointers = self.home / ".orchestrator" / "memory-extended" / "local" / "session-pointers"
+        self.pointers = self.home / ".orchestrator" / "memory-extended" / "session-pointers"
         self.env = {k: v for k, v in os.environ.items() if k != "CLAUDE_CONFIG_DIR"}
         self.env.update(HOME=str(self.home), CLAUDE_CODE_SESSION_ID=SESSION, PYTHONDONTWRITEBYTECODE="1")
         self.repo = self.make_repo("repo")
