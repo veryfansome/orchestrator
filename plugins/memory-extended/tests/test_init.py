@@ -11,7 +11,7 @@ PLUGIN = Path(__file__).resolve().parent.parent
 INIT = PLUGIN / "bin" / "memory-extended-init"
 RULES = ["Read(~/.orchestrator/memory-extended/**)", "Edit(~/.orchestrator/memory-extended/**)",
          "Bash(session-pointers *)"]
-IMPORTS = ["@~/.orchestrator/memory-extended/MEMORY.md", "@~/.orchestrator/memory-extended/MEMORY.local.md"]
+IMPORT = "@~/.orchestrator/memory-extended/MEMORY.md"
 
 
 class InitTest(unittest.TestCase):
@@ -37,18 +37,17 @@ class InitTest(unittest.TestCase):
         return {str(p.relative_to(self.home)): p.read_bytes() for p in self.home.rglob("*") if p.is_file()}
 
     def test_fresh_install(self):
+        (self.store / "session-pointers").mkdir(parents=True)  # a pointer can be left before setup
         self.init()
+        self.assertTrue((self.store / "MEMORY.md").exists())
         lines = self.claude_md.read_text().splitlines()
-        self.assertEqual([line for line in lines if line.startswith("@")], IMPORTS)
+        self.assertEqual([line for line in lines if line.startswith("@")], [IMPORT])
         self.assertEqual(json.loads(self.settings.read_text()), {"permissions": {"allow": RULES}})
-        self.assertEqual((self.store / ".gitignore").read_text().split(), ["MEMORY.local.md", "local/"])
-        self.assertTrue((self.store / "MEMORY.local.md").exists())
-        self.assertTrue((self.store / "local").is_dir())
 
     def test_index_and_starter_memories_match(self):
         self.init()
         linked = set(re.findall(r"\]\(([^)]+)\)", (self.store / "MEMORY.md").read_text()))
-        present = {p.name for p in self.store.glob("*.md")} - {"MEMORY.md", "MEMORY.local.md"}
+        present = {p.name for p in self.store.iterdir()} - {"MEMORY.md"}
         self.assertEqual(linked, present)
         for name in present:
             self.assertIn(f"\nname: {name[:-3]}\n", (self.store / name).read_text())
@@ -72,13 +71,6 @@ class InitTest(unittest.TestCase):
         self.assertEqual((self.store / "MEMORY.md").read_text(), "mine\n")
         self.assertFalse((self.store / "memory-gate.md").exists())
 
-    def test_cloned_store_gets_only_the_personal_files(self):
-        self.store.mkdir(parents=True)
-        (self.store / "MEMORY.md").write_text("theirs\n")
-        self.init()
-        self.assertEqual({p.name for p in self.store.iterdir()},
-                         {"MEMORY.md", "MEMORY.local.md", ".gitignore", "local"})
-
     def test_install_then_uninstall_restores_config(self):
         text = "# Mine\n\n- a rule\n"
         settings = {"model": "x", "note": "dash — kept", "permissions": {"allow": ["Read(~/a/**)"], "deny": ["B"]}}
@@ -95,10 +87,11 @@ class InitTest(unittest.TestCase):
         self.assertEqual(json.loads(self.settings.read_text()), settings)
         self.assertTrue((self.store / "MEMORY.md").exists())
 
-    def test_rerun_repairs_an_edited_block(self):
+    def test_rerun_replaces_an_older_block(self):
         self.init()
         good = self.claude_md.read_text()
-        self.claude_md.write_text("above\n" + good.replace("MEMORY.md", "GONE.md") + "below\n")
+        older = good.replace(IMPORT, IMPORT + "\n@~/.orchestrator/memory-extended/MEMORY.local.md")
+        self.claude_md.write_text("above\n" + older + "below\n")
         self.init()
         self.assertEqual(self.claude_md.read_text(), "above\n" + good + "below\n")
 
@@ -108,7 +101,7 @@ class InitTest(unittest.TestCase):
         self.claude_md.symlink_to(real)
         self.init()
         self.assertTrue(self.claude_md.is_symlink())
-        self.assertIn(IMPORTS[0], real.read_text())
+        self.assertIn(IMPORT, real.read_text())
 
     def test_bad_config_is_refused_before_any_change(self):
         cases = [

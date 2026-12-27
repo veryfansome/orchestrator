@@ -4,7 +4,7 @@
   memory-extended-init              create the store and load it in every session
   memory-extended-init --uninstall  stop loading it; the store itself is left alone
 
-Setup creates ~/.orchestrator/memory-extended/, imports its two indexes from
+Setup creates ~/.orchestrator/memory-extended/, imports its index from
 ~/.claude/CLAUDE.md, and allows Claude to read and edit it, and to run session-pointers,
 without a prompt. It is safe to re-run: existing memories are never overwritten, and a
 config file is backed up before it is changed.
@@ -27,7 +27,7 @@ STORE_REF = "~/.orchestrator/memory-extended"
 STORE = os.path.expanduser(STORE_REF)
 
 BEGIN, END = "<!-- memory-extended:begin -->", "<!-- memory-extended:end -->"
-BLOCK = f"{BEGIN}\n@{STORE_REF}/MEMORY.md\n@{STORE_REF}/MEMORY.local.md\n{END}\n"
+BLOCK = f"{BEGIN}\n@{STORE_REF}/MEMORY.md\n{END}\n"
 BLOCK_RE = re.compile(re.escape(BEGIN) + ".*?" + re.escape(END) + r"\n?", re.S)
 
 # An Edit rule covers the Write tool too.
@@ -79,13 +79,12 @@ def write_settings(settings):
 
 
 def seed():
-    os.makedirs(os.path.join(STORE, "local"), exist_ok=True)
-    names = ["gitignore", "MEMORY.local.md"]
     # The starter memories go only into a new store, so deleting one is permanent.
-    if not os.path.exists(os.path.join(STORE, "MEMORY.md")):
-        names = sorted(os.listdir(TEMPLATES))
-    for name in names:
-        target = os.path.join(STORE, ".gitignore" if name == "gitignore" else name)
+    if os.path.exists(os.path.join(STORE, "MEMORY.md")):
+        return
+    os.makedirs(STORE, exist_ok=True)
+    for name in sorted(os.listdir(TEMPLATES)):
+        target = os.path.join(STORE, name)
         if not os.path.exists(target):
             shutil.copyfile(os.path.join(TEMPLATES, name), target)
             print(f"  created {target}")

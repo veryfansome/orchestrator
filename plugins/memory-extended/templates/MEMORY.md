@@ -2,10 +2,7 @@
 
 This index loads in every session of every project, so the bar for adding to it is high: save a memory here only when it applies to how you should work with the collaborator in almost any project. Everything else goes in project memory, or isn't worth saving.
 
-Shared memories live in `~/.orchestrator/memory-extended/`, in the same file format as project memory:
-
-- About how to work: a file at the top level, plus a one-line pointer in this index.
-- About the person or this machine: a file in `local/`, plus a one-line pointer in `MEMORY.local.md`.
+Shared memories live in `~/.orchestrator/memory-extended/`, in the same file format as project memory: one file each, plus a one-line pointer in this index.
 
 ## Memories
 
