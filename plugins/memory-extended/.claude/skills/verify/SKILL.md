@@ -1,0 +1,41 @@
+---
+name: verify
+description: How to see a change to memory-extended work without touching the user's own store. Use to verify a change in plugins/memory-extended.
+---
+
+# Verify a change to memory-extended
+
+A change shows in what a command prints or writes, in what a hook tells Claude, or in what Claude then does. Check the parts that the diff touches. Paths are from the repo root.
+
+## Commands and hooks
+
+They write to `~/.orchestrator/memory-extended/` and `~/.claude/`, which hold the user's real memories and settings. Give each one another home, and call it by its path, because a bare `people` runs the installed plugin:
+
+```
+T=$(mktemp -d); P=$PWD/plugins/memory-extended/bin
+HOME=$T $P/memory-extended-init
+```
+
+- **`session-pointers`** needs the transcript of a session. This one uses yours, which it only reads, and `read <id>` should then print this conversation:
+
+  ```
+  env HOME=$T CLAUDE_CONFIG_DIR="${CLAUDE_CONFIG_DIR:-$HOME/.claude}" $P/session-pointers add "Trying it"
+  ```
+- **`people recall`** is what the hooks run, with the event on stdin. It tells each match once per `session_id`.
+- **`memory-extended-init`** leaves the memories and index of an existing store alone, so a change in `templates/` only reaches new ones.
+- **`plugins/evals/timing/people-speed`** shows in 20 seconds whether matching or the index got slower.
+
+## What Claude does
+
+A changed memory, index line, hint or `hooks.json` has to be tried on Claude. The cases in `plugins/evals/` do that in a temporary home:
+
+```
+plugins/evals/run --tag people --keep-temp      # notes on people, and the hooks
+plugins/evals/run --tag pointers --keep-temp    # session pointers, and what belongs in shared memory
+```
+
+- Each case runs three times, at about $0.12 of the user's plan per run. Run only the cases that the change can affect, with `--case <name or pattern>`, once per call: when it's repeated, only the last one counts. Ask the user before going over 20 runs.
+- Read what Claude did in a few runs, as `plugins/evals/README.md` describes. A case can pass for the wrong reason. Then delete the folders that `--keep-temp` left.
+- When a case fails, run it with the old version too before you blame the change.
+- When no case fits, write a temporary one for the situation that the change is about, and compare the old and new versions.
+- When the runner says that the folder isn't trusted, stop and tell the user. Trusting it is their decision.
