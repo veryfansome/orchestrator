@@ -1,0 +1,257 @@
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import unittest
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+PLUGIN = Path(__file__).resolve().parent.parent
+COMMAND = PLUGIN / "bin" / "session-pointers"
+SESSION = "11111111-aaaa"
+START = datetime.now(timezone.utc) - timedelta(hours=1)
+
+
+def at(minutes):
+    """A transcript timestamp, in Claude Code's format."""
+    return (START + timedelta(minutes=minutes)).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+def said(role, content, minutes=0, **fields):
+    return {"type": role, "timestamp": at(minutes), "message": {"role": role, "content": content}, **fields}
+
+
+def queued(prompt, minutes=0, **fields):
+    return {"type": "attachment", "timestamp": at(minutes),
+            "attachment": {"type": "queued_command", "prompt": prompt, **fields}}
+
+
+class PointersTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name).resolve()  # macOS temp directories are symlinks
+        self.pointers = self.home / ".orchestrator" / "memory-extended" / "local" / "session-pointers"
+        self.env = {k: v for k, v in os.environ.items() if k != "CLAUDE_CONFIG_DIR"}
+        self.env.update(HOME=str(self.home), CLAUDE_CODE_SESSION_ID=SESSION, PYTHONDONTWRITEBYTECODE="1")
+        self.repo = self.make_repo("repo")
+
+    def git(self, cwd, *args):
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *args],
+                       cwd=cwd, env=self.env, check=True, capture_output=True)
+
+    def make_repo(self, name):
+        repo = self.home / name
+        repo.mkdir()
+        self.git(repo, "init")
+        self.git(repo, "commit", "--allow-empty", "-m", "first")
+        return repo
+
+    def run_command(self, *args, cwd=None, ok=True):
+        result = subprocess.run([sys.executable, str(COMMAND), *args], cwd=cwd or self.repo, env=self.env,
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode == 0, ok, result.stdout + result.stderr)
+        return result
+
+    def add(self, note, cwd=None):
+        """Leaves a pointer and returns its ID."""
+        return self.run_command("add", note, cwd=cwd).stdout.split()[2]
+
+    def listed(self, cwd=None):
+        """The list without its header."""
+        return [line for line in self.run_command("list", cwd=cwd).stdout.splitlines() if line.startswith("- ")]
+
+    def write_transcript(self, entries=(), session=SESSION, claude=None):
+        path = (claude or self.home / ".claude") / "projects" / "-some-directory" / f"{session}.jsonl"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("".join(json.dumps(entry) + "\n" for entry in entries))
+        return path
+
+    def write_pointers(self, *pointers, session=SESSION):
+        """Stores pointers given as (id, time, note)."""
+        self.pointers.mkdir(parents=True, exist_ok=True)
+        path = self.pointers / f"{session}.jsonl"
+        path.write_text("".join(
+            json.dumps({"id": id, "time": time.isoformat(), "project": str(self.repo), "note": note}) + "\n"
+            for id, time, note in pointers))
+        return path
+
+    def test_a_pointer_reaches_the_next_session(self):
+        self.write_transcript()
+        added = self.run_command("add", "Moved auth;\n  the  CLI", "is next").stdout
+        pointer = added.split()[2]
+        self.assertEqual(added, f"Left pointer {pointer} for {self.repo}: Moved auth; the CLI is next\n")
+        hooks = json.loads((PLUGIN / "hooks" / "hooks.json").read_text())
+        [hook] = hooks["hooks"]["SessionStart"][0]["hooks"]
+        shown = subprocess.run(hook["command"], shell=True, cwd=self.repo, capture_output=True, text=True,
+                               env={**self.env, "CLAUDE_PLUGIN_ROOT": str(PLUGIN)}).stdout
+        header, blank, line = shown.splitlines()
+        self.assertIn("`session-pointers read <id>`", header)
+        self.assertEqual((blank, line), ("", f"- {datetime.now():%Y-%m-%d} {pointer}: Moved auth; the CLI is next"))
+
+    def test_a_repo_is_one_project(self):
+        self.write_transcript()
+        subdirectory, worktree = self.repo / "a" / "b", self.home / "worktree"
+        subdirectory.mkdir(parents=True)
+        self.git(self.repo, "worktree", "add", str(worktree))
+        other = self.make_repo("other")
+        pointer = self.add("from below", cwd=subdirectory)
+        self.assertEqual(len(self.listed(cwd=worktree)), 1)
+        self.assertEqual(self.run_command("list", cwd=other).stdout, "")
+        self.assertIn(f"no recent pointer {pointer} in this project",
+                      self.run_command("read", pointer, cwd=other, ok=False).stderr)
+
+    def test_outside_a_repo_the_directory_is_the_project(self):
+        self.write_transcript()
+        here, sibling, no_git = self.home / "here", self.home / "sibling", self.home / "empty"
+        for directory in (here, sibling, no_git):
+            directory.mkdir()
+        for path in (self.env["PATH"], str(no_git)):
+            with self.subTest(PATH=path):
+                self.env["PATH"] = path
+                before = len(self.listed(cwd=here))
+                self.assertIn(f" for {here}: note", self.run_command("add", "note", cwd=here).stdout)
+                self.assertEqual(len(self.listed(cwd=here)), before + 1)
+                self.assertEqual(self.listed(cwd=sibling), [])
+
+    def test_old_pointers_and_missing_transcripts_are_left_out(self):
+        now = datetime.now(timezone.utc)
+        self.write_transcript()
+        self.write_pointers(("aaaaaa", now - timedelta(days=31), "old"), ("bbbbbb", now - timedelta(days=29), "kept"))
+        self.write_pointers(("cccccc", now, "no transcript"), session="22222222-bbbb")
+        self.assertEqual([line.split(": ")[1] for line in self.listed()], ["kept"])
+
+    def test_the_list_is_newest_first_and_fits_in_a_hook(self):
+        now = datetime.now(timezone.utc)
+        self.write_transcript()
+        self.write_pointers(*((f"{i:06}", now - timedelta(minutes=25 - i), "x" * 300) for i in range(25)))
+        self.assertEqual([line.split()[2] for line in self.listed()], [f"{i:06}:" for i in range(24, 4, -1)])
+        self.assertLess(len(self.run_command("list").stdout), 10_000)
+
+    def test_nothing_to_show_prints_nothing(self):
+        def files():
+            return sorted(p for p in self.home.rglob("*") if ".git" not in p.parts)
+
+        before = files()
+        self.assertEqual(self.run_command("list").stdout, "")
+        self.assertEqual(files(), before)
+
+    def test_add_refuses_what_it_cannot_point_to(self):
+        self.write_transcript()
+        no_transcript = "this session has no transcript to point to"
+        length = "the note has to be 1 to 300 characters, this one has "
+        cases = [
+            ("no session ID", None, "note", no_transcript),
+            ("no transcript", "22222222-bbbb", "note", no_transcript),
+            ("blank note", SESSION, " \n ", length + "0"),
+            ("long note", SESSION, "x" * 301, length + "301"),
+        ]
+        for name, session, note, message in cases:
+            with self.subTest(name):
+                self.env.pop("CLAUDE_CODE_SESSION_ID", None)
+                if session:
+                    self.env["CLAUDE_CODE_SESSION_ID"] = session
+                self.assertEqual(self.run_command("add", note, ok=False).stderr, f"session-pointers: {message}\n")
+                self.assertFalse(self.pointers.exists())
+        self.add("x" * 300)
+        self.assertEqual(len(self.listed()), 1)
+
+    def test_read_covers_the_turns_since_the_previous_pointer(self):
+        self.write_transcript([entry for i, turn in enumerate("ABCD") for entry in (
+            said("user", f"question {turn}", 10 * i),
+            said("assistant", f"answer {turn}", 10 * i + 1),
+            said("assistant", f"closing {turn}", 10 * i + 5),
+        )])
+        self.write_pointers(*((id, START + timedelta(minutes=minutes), "note")
+                              for id, minutes in (("aaaaaa", 2), ("cccccc", 22), ("dddddd", 23))))
+        for id, expected in (("aaaaaa", "A"), ("cccccc", "BC"), ("dddddd", "BC")):
+            with self.subTest(id):
+                conversation = self.run_command("read", id).stdout.split("\n\n", 1)[1]
+                self.assertEqual(conversation.rstrip("\n").split("\n\n"), [
+                    text for turn in expected
+                    for text in (f"User: question {turn}", f"Claude: answer {turn}", f"Claude: closing {turn}")])
+
+    def test_read_prints_the_conversation_alone(self):
+        human, notification = {"kind": "human"}, {"kind": "task-notification"}
+        path = self.write_transcript([
+            {"type": "system", "timestamp": at(0), "content": "SYSTEM"},
+            said("user", "META", isMeta=True),
+            said("user", "please\nfix it", origin=human),
+            said("assistant", [{"type": "thinking", "thinking": "THINKING"}, {"type": "text", "text": "On it."},
+                               {"type": "text", "text": "Looking now."}]),
+            said("assistant", [{"type": "tool_use", "name": "Bash", "input": {"command": "TOOL CALL"}}]),
+            said("user", [{"type": "tool_result", "content": [{"type": "text", "text": "TOOL RESULT"}]}]),
+            queued("also the docs", origin=human),
+            queued("QUEUED WITHOUT ORIGIN"),
+            queued("QUEUED NOTIFICATION", origin=notification),
+            {"type": "attachment", "timestamp": at(0),
+             "attachment": {"type": "other", "prompt": "OTHER ATTACHMENT", "origin": human}},
+            said("user", "NOTIFICATION", origin=notification),
+            said("user", "SUMMARY", isCompactSummary=True),
+            said("user", [{"type": "text", "text": "and the tests"}, {"type": "image", "source": {}}]),
+            said("assistant", [{"type": "text", "text": "Done."}]),
+        ])
+        with path.open("a") as f:
+            f.write('{"type": "assistant", "message": {"content": "CUT O')
+        pointer = self.add("the note")
+        first, second, rest = self.run_command("read", pointer).stdout.split("\n", 2)
+        self.assertRegex(first, r"^\d{4}-\d\d-\d\d \d\d:\d\d, left in the last turn below: the note$")
+        self.assertEqual(second, f"Full transcript, tool calls included: {path}")
+        self.assertEqual(rest, "\nUser: please\nfix it\n\nClaude: On it.\n\nLooking now.\n\nUser: also the docs\n\n"
+                               "User: and the tests\n\nClaude: Done.\n")
+
+    def test_read_can_be_piped_into_head(self):
+        self.write_transcript([said("user", "x" * 1_000_000)])
+        command = f'"{sys.executable}" "{COMMAND}" read {self.add("note")} | head -n 1'
+        shown = subprocess.run(command, shell=True, cwd=self.repo, env=self.env, capture_output=True, text=True)
+        self.assertEqual((len(shown.stdout.splitlines()), shown.stderr), (1, ""))
+
+    def test_read_says_when_it_cannot_follow_a_transcript(self):
+        cases = {
+            "unknown entries": [{"kind": "message", "from": "user", "body": "hello"}],
+            "changed message": [{"type": "user", "timestamp": at(0), "message": "hello"}],
+        }
+        for name, entries in cases.items():
+            with self.subTest(name):
+                path = self.write_transcript(entries)
+                self.assertEqual(self.run_command("read", self.add("note"), ok=False).stderr,
+                                 f"session-pointers: can't find the conversation in {path}; "
+                                 "Claude Code's transcript format may have changed\n")
+
+    def test_a_damaged_line_does_not_hide_the_others(self):
+        self.write_transcript()
+        path = self.write_pointers(("aaaaaa", datetime.now(timezone.utc), "stored"))
+        path.write_text("garbage\n" + path.read_text().rstrip("\n"))
+        self.add("added")
+        self.assertEqual([line.split(": ")[1] for line in self.listed()], ["added", "stored"])
+
+    def test_add_deletes_expired_files(self):
+        self.write_transcript()
+        now = datetime.now(timezone.utc)
+        for days, session in ((31, "expired"), (29, "kept")):
+            path = self.write_pointers(session=session)
+            modified = (now - timedelta(days=days)).timestamp()
+            os.utime(path, (modified, modified))
+        self.add("note")
+        self.assertEqual({p.stem for p in self.pointers.iterdir()}, {"kept", SESSION})
+
+    def test_a_moved_config_directory_is_used(self):
+        moved = self.home / "moved"
+        self.write_transcript(claude=moved)
+        self.env["CLAUDE_CONFIG_DIR"] = str(moved)
+        self.add("note")
+        self.assertEqual(len(self.listed()), 1)
+
+    def test_the_guidance_names_real_commands(self):
+        for name in ("MEMORY.md", "prefer-session-pointer.md"):
+            with self.subTest(name):
+                named = re.findall(r"session-pointers ([a-z]+)", (PLUGIN / "templates" / name).read_text())
+                self.assertTrue(named)
+                for subcommand in named:
+                    self.run_command(subcommand, "--help")
+
+
+if __name__ == "__main__":
+    unittest.main()

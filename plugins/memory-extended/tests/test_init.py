@@ -9,7 +9,8 @@ from pathlib import Path
 
 PLUGIN = Path(__file__).resolve().parent.parent
 INIT = PLUGIN / "bin" / "memory-extended-init"
-RULES = ["Read(~/.orchestrator/memory-extended/**)", "Edit(~/.orchestrator/memory-extended/**)"]
+RULES = ["Read(~/.orchestrator/memory-extended/**)", "Edit(~/.orchestrator/memory-extended/**)",
+         "Bash(session-pointers *)"]
 IMPORTS = ["@~/.orchestrator/memory-extended/MEMORY.md", "@~/.orchestrator/memory-extended/MEMORY.local.md"]
 
 
@@ -26,7 +27,8 @@ class InitTest(unittest.TestCase):
 
     def init(self, *args, ok=True):
         env = {k: v for k, v in os.environ.items() if k != "CLAUDE_CONFIG_DIR"}
-        env["HOME"] = str(self.home)
+        # Apple's Python 3.9 writes its bytecode cache under the home directory, which some tests compare.
+        env.update(HOME=str(self.home), PYTHONDONTWRITEBYTECODE="1")
         result = subprocess.run([sys.executable, str(INIT), *args], env=env, capture_output=True, text=True)
         self.assertEqual(result.returncode == 0, ok, result.stdout + result.stderr)
         return result
@@ -56,6 +58,11 @@ class InitTest(unittest.TestCase):
         before = self.files()
         self.init()
         self.assertEqual(self.files(), before)
+
+    def test_rerun_adds_a_rule_that_is_missing(self):
+        self.settings.write_text(json.dumps({"permissions": {"allow": RULES[:2]}}))
+        self.init()
+        self.assertEqual(json.loads(self.settings.read_text()), {"permissions": {"allow": RULES}})
 
     def test_rerun_keeps_edits_and_deletions(self):
         self.init()
