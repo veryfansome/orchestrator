@@ -4,6 +4,8 @@ Claude Code's auto memory is kept per project, so a lesson learned in one projec
 
 The store is for ways of working: lessons about how to approach problems and tasks that hold in almost any project. Everything in its index takes up room in every session, so most memories still belong in project memory. There is no pipeline: Claude judges that bar when it saves a memory, and tells you what it saved.
 
+It can also keep notes on the people you work with, and reminds Claude of them when someone comes up; see [People](#people).
+
 ## Install
 
 ```
@@ -14,9 +16,9 @@ Restart Claude Code or run `/reload-plugins`, then ask Claude to run `memory-ext
 
 Setup does three things, and is safe to re-run:
 
-- Creates the store, with six starter memories about what to save and how to write it. Edit or delete them freely.
+- Creates the store, with seven starter memories about what to save and how to write it. Edit or delete them freely.
 - Imports the store's index in `~/.claude/CLAUDE.md`, which is how it loads in every session, subagents included.
-- Adds rules to `~/.claude/settings.json` that let Claude read and edit the store, and run `session-pointers`, without asking.
+- Adds rules to `~/.claude/settings.json` that let Claude read and edit the store, and run `session-pointers` and `people`, without asking.
 
 ## The store
 
@@ -24,10 +26,13 @@ Setup does three things, and is safe to re-run:
 ~/.orchestrator/memory-extended/
 ├── MEMORY.md          index, one line per memory
 ├── <memory>.md
+├── people/            notes on people, one file each
 └── session-pointers/  pointers to recent sessions, listed for 30 days
 ```
 
 Only the index is always loaded; Claude opens a memory when its line looks relevant. Memories are plain markdown in the same format as auto memory, so you can edit them by hand.
+
+Setup adds starter memories only to a new store. If yours is older, copy what it lacks from `templates/` with its line in `MEMORY.md` (`prefer-session-pointer.md` came with 0.2.0, `notes-on-people.md` with 0.4.0), and re-run `memory-extended-init` so the commands run without asking.
 
 Before version 0.3.0 the store also had a personal index, `MEMORY.local.md`, for the memories in `local/`. Re-running setup stops loading it, so first move any lines it has to `MEMORY.md`, and their files up out of `local/`.
 
@@ -43,9 +48,49 @@ session-pointers read <id>    # the conversation since the session's previous po
 
 The list has the 20 newest pointers from the last 30 days, and leaves out those whose transcript Claude Code has deleted. A project is a git repo with its worktrees, or a directory outside one. To drop a pointer sooner, delete its line in `session-pointers/`.
 
-The starter memory `prefer-session-pointer.md` is what tells Claude to leave one. Setup adds starter memories only to a new store, so if yours was created before version 0.2.0, copy that file and its line in `MEMORY.md` from `templates/`, and re-run `memory-extended-init` so the command runs without asking.
+The starter memory `prefer-session-pointer.md` is what tells Claude to leave one.
 
 `read` depends on Claude Code's transcript format, which can change in any release. When it finds no conversation it says so, and either way it names the transcript file.
+
+## People
+
+Notes on the people you work with, one file per person, shared by every project. When words in your message, a tool result or Claude's own reply match someone's name, email, phone number, handle or address, Claude is told what matched and which file it is, and decides whether to read it:
+
+```
+Text here matched notes on people, in /Users/x/.orchestrator/memory-extended/people/:
+- "Priya" matched name: priya-natarajan.md, priya-shah.md
+```
+
+The same words are reported once per session, and again after a compaction. Other words for the same person, such as a full name after a first name, are reported as well.
+
+Claude saves someone when there is something a later session will need, and searches when it needs someone who owns or knows about something:
+
+```
+people add "Priya Natarajan" --email "priya@example.com (work)" --handle "pnat (GitHub)" --note "Owns billing"
+people update priya-natarajan --email "priya@example.com (former)" --email priya@new.example
+people find billing
+```
+
+The file has a line per value, and then the notes. Parentheses at the end of a value hold a label, which isn't matched, so give a short name with `--name Bob`. A second label for the same value joins the first:
+
+```
+# Priya Natarajan
+
+- Email: priya@example.com (work, former)
+- Email: priya@new.example
+- Handle: pnat (GitHub)
+
+## Notes
+- Owns billing
+```
+
+You can edit or delete these files by hand; the next session, or the next `people` command, picks it up. Claude's own edits count at once. When someone's name changes, edit the heading and keep the old name as `- Name: Priya Natarajan (former)`. `.index.sqlite3` is built from the files and can be deleted at any time.
+
+`people find` searches everything in the files, notes included; the automatic reports don't look at notes. This needs SQLite's text search (FTS5), which macOS's own Python has. Without it, `people find` finds whole names and contact details and says so.
+
+A first name is enough. In tool results it has to be capitalised. Names that are also ordinary words, such as Will or Grace, have to be capitalised in a message and need the full name in tool results, and a few, such as Can or Do, need the full name everywhere.
+
+Until someone is saved there is no `people/` folder and the hooks do nothing. To turn this off and keep the notes, rename the folder and delete the "Notes on people" line from `MEMORY.md`. The files stay on this machine, and what Claude reads from them becomes part of the conversation.
 
 ## Uninstall
 
@@ -55,7 +100,7 @@ Ask Claude to run `memory-extended-init --uninstall`, then:
 claude plugin uninstall memory-extended@orchestrator
 ```
 
-Your memories and pointers stay where they are.
+Your memories, pointers and notes on people stay where they are.
 
 ## Tests
 
