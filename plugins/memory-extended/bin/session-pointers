@@ -1,0 +1,209 @@
+#!/usr/bin/env python3
+"""Leave, list and read pointers to recent conversations in the current project.
+
+A pointer is a dated one-line note about how things stood in a session. It is listed for
+30 days, as long as Claude Code still has the session's transcript. Nothing is copied from
+the transcript, and pointers stay on this machine, in
+~/.orchestrator/memory-extended/local/session-pointers/.
+"""
+import argparse
+import glob
+import json
+import os
+import secrets
+import signal
+import subprocess
+import sys
+from datetime import datetime, timedelta
+
+CLAUDE = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(os.path.expanduser("~"), ".claude")
+# One file per session, named after its ID, so sessions running at once don't share one.
+POINTERS = os.path.expanduser("~/.orchestrator/memory-extended/local/session-pointers")
+
+MAX_AGE = timedelta(days=30)
+# Together these keep the list under the 10,000 characters a SessionStart hook can add.
+MAX_SHOWN = 20
+MAX_NOTE = 300
+
+HEADER = (
+    "Recent pointers for this project, newest first. Each says how things stood when it was left, "
+    "so check before relying on it. `session-pointers read <id>` prints the conversation behind one."
+)
+
+
+def fail(message):
+    sys.exit(f"session-pointers: {message}")
+
+
+def project():
+    """The repo's main directory, so its worktrees are one project, or the current directory."""
+    here = os.getcwd()
+    try:
+        git = subprocess.run(["git", "rev-parse", "--git-common-dir"], stdout=subprocess.PIPE,
+                             stderr=subprocess.DEVNULL, text=True)
+    except OSError:
+        return here
+    if git.returncode != 0:
+        return here
+    common = os.path.realpath(os.path.join(here, git.stdout.rstrip("\n")))
+    return os.path.dirname(common) if os.path.basename(common) == ".git" else common
+
+
+def transcript(session):
+    pattern = os.path.join(glob.escape(CLAUDE), "projects", "*", glob.escape(session) + ".jsonl")
+    return next(glob.iglob(pattern), None)
+
+
+def pointer_files():
+    return glob.glob(os.path.join(glob.escape(POINTERS), "*.jsonl"))
+
+
+def load(path):
+    """The pointers in one file. A blank or damaged line is skipped."""
+    session = os.path.splitext(os.path.basename(path))[0]
+    pointers = []
+    with open(path, encoding="utf-8", errors="replace") as f:
+        for line in f:
+            try:
+                record = json.loads(line)
+                pointers.append({
+                    "id": record["id"],
+                    "time": datetime.fromisoformat(record["time"]).astimezone(),
+                    "project": record["project"],
+                    "note": record["note"],
+                    "session": session,
+                })
+            except (KeyError, TypeError, ValueError):
+                continue
+    return pointers
+
+
+def recent():
+    """This project's pointers, newest first, without old ones and those whose transcript is gone."""
+    oldest = datetime.now().astimezone() - MAX_AGE
+    pointers = [p for path in pointer_files() for p in load(path) if p["time"] >= oldest]
+    if pointers:
+        here = project()
+        pointers = [p for p in pointers if p["project"] == here and transcript(p["session"])]
+    return sorted(pointers, key=lambda p: p["time"], reverse=True)
+
+
+def add(words):
+    session = os.environ.get("CLAUDE_CODE_SESSION_ID")
+    if not session or not transcript(session):
+        fail("this session has no transcript to point to")
+    note = " ".join(" ".join(words).split())
+    if not 1 <= len(note) <= MAX_NOTE:
+        fail(f"the note has to be 1 to {MAX_NOTE} characters, this one has {len(note)}")
+
+    pointer = {
+        "id": secrets.token_hex(3),
+        "time": datetime.now().astimezone().isoformat(),
+        "project": project(),
+        "note": note,
+    }
+    os.makedirs(POINTERS, exist_ok=True)
+    with open(os.path.join(POINTERS, session + ".jsonl"), "a", encoding="utf-8") as f:
+        # The leading newline keeps the record whole after a hand edit that dropped the last one.
+        f.write("\n" + json.dumps(pointer, ensure_ascii=False) + "\n")
+    print(f"Left pointer {pointer['id']} for {pointer['project']}: {note}")
+
+    oldest = (datetime.now() - MAX_AGE).timestamp()
+    for path in pointer_files():
+        if os.path.getmtime(path) < oldest:
+            os.remove(path)
+
+
+def show():
+    pointers = recent()[:MAX_SHOWN]
+    if pointers:
+        print(HEADER + "\n")
+    for p in pointers:
+        print(f"- {p['time']:%Y-%m-%d} {p['id']}: {p['note']}")
+
+
+def turns(path):
+    """The conversation as [(start, texts)], where each user message starts a turn.
+
+    This follows Claude Code's internal transcript format, which can change in any release. An
+    entry of an unknown kind is skipped; a known one with a changed shape raises an exception.
+    """
+    found = [(None, [])]  # holds any text before the first user message
+    with open(path, encoding="utf-8", errors="replace") as f:
+        for line in f:
+            try:
+                entry = json.loads(line)
+            except ValueError:
+                continue  # the last line can be incomplete while the session is running
+            kind = entry.get("type")
+            if kind == "attachment":
+                # What the user types while Claude is working is stored as a queued command.
+                queued = entry["attachment"]
+                if queued.get("type") != "queued_command" or (queued.get("origin") or {}).get("kind") != "human":
+                    continue
+                kind, content = "user", queued["prompt"]
+            elif kind in ("user", "assistant"):
+                # Another origin is a task notification or a message from another agent.
+                if (entry.get("isMeta") or entry.get("isCompactSummary")
+                        or (entry.get("origin") or {}).get("kind", "human") != "human"):
+                    continue
+                content = entry["message"]["content"]
+            else:
+                continue
+
+            if not isinstance(content, str):
+                content = "\n\n".join(block["text"] for block in content if block["type"] == "text")
+            if not content.strip():
+                continue  # a tool call or its result
+            if kind == "user":
+                # Python before 3.11 doesn't parse a trailing Z.
+                found.append((datetime.fromisoformat(entry["timestamp"].replace("Z", "+00:00")), []))
+            found[-1][1].append(f"{'User' if kind == 'user' else 'Claude'}: {content}")
+    return found
+
+
+def read(pointer_id):
+    pointer = next((p for p in recent() if p["id"] == pointer_id), None)
+    if not pointer:
+        fail(f"no recent pointer {pointer_id} in this project")
+    path = transcript(pointer["session"])
+    try:
+        found = turns(path)
+
+        def turn(p):
+            return max(i for i, (start, _) in enumerate(found) if start is None or start <= p["time"])
+
+        # From the turn after the session's previous pointer to the end of this pointer's turn.
+        last = turn(pointer)
+        earlier = [turn(p) for p in load(os.path.join(POINTERS, pointer["session"] + ".jsonl"))]
+        first = max((i + 1 for i in earlier if i < last), default=0)
+        texts = [text for _, texts in found[first:last + 1] for text in texts]
+    except (AttributeError, KeyError, TypeError, ValueError):
+        texts = []
+    if not texts:
+        fail(f"can't find the conversation in {path}; Claude Code's transcript format may have changed")
+
+    print(f"{pointer['time']:%Y-%m-%d %H:%M}, left in the last turn below: {pointer['note']}")
+    print(f"Full transcript, tool calls included: {path}\n")
+    print("\n\n".join(texts))
+
+
+def main():
+    signal.signal(signal.SIGPIPE, signal.SIG_DFL)  # stop quietly when piped into head
+    parser = argparse.ArgumentParser(prog="session-pointers", description=__doc__,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("add", help="leave a pointer to this conversation").add_argument("note", nargs="+")
+    commands.add_parser("list", help="print this project's recent pointers")
+    commands.add_parser("read", help="print the conversation behind a pointer").add_argument("id")
+    args = parser.parse_args()
+    if args.command == "add":
+        add(args.note)
+    elif args.command == "list":
+        show()
+    else:
+        read(args.id)
+
+
+if __name__ == "__main__":
+    main()
