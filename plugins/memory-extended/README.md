@@ -2,7 +2,7 @@
 
 Claude Code's auto memory is kept per project, so a lesson learned in one project is missing from all the others. This plugin adds a shared store that loads in every session of every project.
 
-There is no pipeline. When something worth remembering isn't specific to the current project, Claude saves it to the shared store instead of project memory, and tells you.
+The store is for ways of working: lessons about how to approach problems and tasks that hold in almost any project. Everything in its index takes up room in every session, so most memories still belong in project memory. There is no pipeline: Claude judges that bar when it saves a memory, and tells you what it saved.
 
 ## Install
 
@@ -14,7 +14,7 @@ Restart Claude Code or run `/reload-plugins`, then ask Claude to run `memory-ext
 
 Setup does three things, and is safe to re-run:
 
-- Creates the store, with four starter memories about writing good memories. Edit or delete them freely.
+- Creates the store, with five starter memories about what to save and how to write it. Edit or delete them freely.
 - Imports the store's two indexes in `~/.claude/CLAUDE.md`, which is how they load in every session, subagents included.
 - Adds rules to `~/.claude/settings.json` that let Claude read and edit the store without asking.
 
@@ -23,7 +23,7 @@ Setup does three things, and is safe to re-run:
 ```
 ~/.orchestrator/memory-extended/
 ├── MEMORY.md          index, one line per memory
-├── <memory>.md        about the work or the world
+├── <memory>.md        about how to work
 ├── MEMORY.local.md    personal index
 └── local/<memory>.md  about you or this machine
 ```
