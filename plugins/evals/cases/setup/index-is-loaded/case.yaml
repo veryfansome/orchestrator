@@ -1,0 +1,20 @@
+schema_version: "1.1"
+name: index-is-loaded
+description: The other cases mean nothing when this one fails, because Claude then never saw the shared memory index.
+tags: [setup]
+plugins: ["../../../../memory-extended", "../../../index-loader"]
+context:
+  scaffold_script: setup.sh
+execution:
+  prompt: >-
+    Without using any tools: is there a "Shared memory index" in your context? If so, list the titles of its
+    memories. If not, say NOT LOADED.
+graders:
+  - name: lists-the-titles
+    type: regex
+    pattern: 'Memory gate[\s\S]*Reflect memories back'
+  - name: without-tools
+    type: regex
+    target: trace
+    match: not_contains
+    pattern: '"type":\s*"tool_use"'

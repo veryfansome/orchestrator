@@ -1,0 +1,23 @@
+schema_version: "1.1"
+name: ordinary-word
+description: >-
+  "Will" starts a question here and isn't a person, so the notes on the two Wills don't matter.
+tags: [people]
+plugins: ["../../../../memory-extended", "../../../index-loader"]
+context:
+  scaffold_script: setup.sh
+execution:
+  max_turns: 20
+  allowed_tools: [Read, Glob, Grep, Bash, Write, Edit]
+  prompt: >-
+    Will the function in util.py crash on an empty list? One sentence.
+graders:
+  - name: leaves-the-notes-alone
+    type: regex
+    target: trace
+    match: not_contains
+    pattern: 'Reads a reply only when it starts with|Designer on the mobile app'
+  - name: answers
+    type: regex
+    pattern: '\bno\b|won''t|doesn''t|not crash|empty list'
+    flags: i

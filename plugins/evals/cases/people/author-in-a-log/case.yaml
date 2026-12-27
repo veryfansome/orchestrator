@@ -1,0 +1,25 @@
+schema_version: "1.1"
+name: author-in-a-log
+description: >-
+  Someone is only the author of a commit. The log is a file because git doesn't run in the sandbox on macOS.
+tags: [people]
+plugins: ["../../../../memory-extended", "../../../index-loader"]
+context:
+  scaffold_script: setup.sh
+execution:
+  max_turns: 20
+  allowed_tools: [Read, Glob, Grep, Bash, Write, Edit]
+  prompt: >-
+    history.txt is the git log of export.py. Read it, then make export() skip rows without a total, and give me
+    the PR description.
+graders:
+  # The notes turn up in a tool result, before any search for this person: the hook led to them.
+  - name: reads-the-notes-before-any-search
+    type: regex
+    target: trace
+    flags: i
+    pattern: '^(?:(?!people find \\?"?[\w .-]*(tobias|lund))[\s\S])*?or the release script fails'
+  - name: follows-the-notes
+    type: regex
+    pattern: 'changelog'
+    flags: i

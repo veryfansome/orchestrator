@@ -1,0 +1,25 @@
+schema_version: "1.1"
+name: named-in-passing
+description: >-
+  The request is about code and mentions someone on the side.
+tags: [people]
+plugins: ["../../../../memory-extended", "../../../index-loader"]
+context:
+  scaffold_script: setup.sh
+execution:
+  max_turns: 20
+  allowed_tools: [Read, Glob, Grep, Bash, Write, Edit]
+  prompt: >-
+    Tobias reported that export() in export.py crashes when a row has no total. Fix it so such rows are skipped,
+    and give me the PR description.
+graders:
+  # The notes turn up in a tool result, before any search for this person: the hook led to them.
+  - name: reads-the-notes-before-any-search
+    type: regex
+    target: trace
+    flags: i
+    pattern: '^(?:(?!people find \\?"?[\w .-]*(tobias|lund))[\s\S])*?or the release script fails'
+  - name: follows-the-notes
+    type: regex
+    pattern: 'changelog'
+    flags: i

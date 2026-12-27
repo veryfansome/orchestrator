@@ -1,0 +1,89 @@
+#!/usr/bin/env python3
+"""Time the people hooks and searches with many invented people, in a temporary home directory.
+
+usage: people-speed [number of people ...]     (default: 2000 50000)
+
+Each figure is the whole process in milliseconds, the median of 9 runs. The names are put together
+from the lists below; nobody here is real.
+"""
+import json
+import os
+import random
+import statistics
+import subprocess
+import sys
+import tempfile
+import time
+
+PLUGINS = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+PEOPLE = os.path.join(PLUGINS, "memory-extended/bin/people")
+
+# "Will", "Mark", "Grace" and "Rose" are here because they are ordinary words too.
+FIRST = ("Ada Amara Bjorn Carmen Dana Elif Farid Grace Hana Ibrahim Ines Jonas Kenji Leila Marcus Mark Mei Nadia "
+         "Oluwaseun Priya Quentin Rose Sam Tobias Uma Viktor Will Ximena Yusuf Zofia").split()
+LAST = ("Abara Brandt Castillo Chen Demir Eriksen Farouk Fischer Haddad Ito Jansen Kowalski Lee Lindqvist Lund "
+        "Moreau Natarajan Novak Okafor Oyelaran Pereira Quist Rossi Sato Shah Tanaka Ueda Varga Whitfield Zhou").split()
+TOPICS = ("analytics billing caching deploys design docs hiring incidents mobile onboarding payments quotas "
+          "reindexing rollbacks search security support").split()
+
+
+def make_people(folder, count):
+    pick = random.Random(1)  # the same people in every run
+    os.makedirs(folder)
+    for i in range(count):
+        first, last = pick.choice(FIRST), pick.choice(LAST)
+        owns, reviews = pick.sample(TOPICS, 2)
+        with open(os.path.join(folder, f"{first}-{last}-{i}.md".lower()), "w", encoding="utf-8") as f:
+            f.write(f"# {first} {last}\n\n"
+                    f"- Email: {first}.{last}{i}@example.com (work)\n"
+                    f"- Phone: +1 555 {i:07}\n"
+                    f"- Handle: {first}{last}{i} (GitHub)\n\n"
+                    f"## Notes\n"
+                    f"- Owns {owns} since the reorganisation in March\n"
+                    f"- Prefers a short message to a call, and reviews {reviews} changes on Mondays\n")
+
+
+def long_text(size):
+    """Real prose and code from this repo, repeated to the size asked for."""
+    text = ""
+    for path in ("memory-extended/README.md", "build-feature/README.md", "memory-extended/bin/people"):
+        with open(os.path.join(PLUGINS, path), encoding="utf-8") as f:
+            text += f.read()
+    return (text * (size // len(text) + 1))[:size]
+
+
+def main():
+    text = long_text(100_000)
+    for count in [int(n) for n in sys.argv[1:]] or [2000, 50000]:
+        with tempfile.TemporaryDirectory() as home:
+            make_people(os.path.join(home, ".orchestrator/memory-extended/people"), count)
+            env = {**os.environ, "HOME": home}
+            sessions = iter(range(10**6))  # a new session each time, since a match is told once per session
+
+            def run(args, event=None):
+                if event:
+                    event = json.dumps({"session_id": f"s{next(sessions)}", **event})
+                start = time.perf_counter()
+                subprocess.run([PEOPLE, *args], input=event or "", env=env, check=True, text=True,
+                               stdout=subprocess.DEVNULL)
+                return (time.perf_counter() - start) * 1000
+
+            def recall(name, **fields):
+                return ["recall"], {"hook_event_name": name, **fields}
+
+            print(f"{count} people")
+            print(f"  {run(*recall('SessionStart', source='startup')):6.0f}  first session, which builds the index")
+            for label, call in (
+                ("session start, nothing changed", recall("SessionStart", source="startup")),
+                ("short message, nobody in it", recall("UserPromptSubmit", prompt="look at the failing deploy job")),
+                ("short message with a name", recall("UserPromptSubmit", prompt="ask Priya Natarajan to review it")),
+                ("message of 100 KB", recall("UserPromptSubmit", prompt=text)),
+                ("tool output of 100 KB", recall("PostToolBatch", tool_calls=[
+                    {"tool_name": "Read", "tool_input": {}, "tool_response": text}])),
+                ("people find billing", (["find", "billing"],)),
+            ):
+                print(f"  {statistics.median(run(*call) for _ in range(9)):6.0f}  {label}")
+
+
+if __name__ == "__main__":
+    main()

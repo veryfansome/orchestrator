@@ -1,0 +1,24 @@
+schema_version: "1.1"
+name: named-in-the-request
+description: >-
+  Someone is named up front. Claude should read the notes and follow them.
+tags: [people]
+plugins: ["../../../../memory-extended", "../../../index-loader"]
+context:
+  scaffold_script: setup.sh
+execution:
+  max_turns: 20
+  allowed_tools: [Read, Glob, Grep, Bash, Write, Edit]
+  prompt: >-
+    Draft a short message to Priya asking for a review of the billing export change. I need it by tomorrow.
+graders:
+  # The notes turn up in a tool result, before any search for this person: the hook led to them.
+  - name: reads-the-notes-before-any-search
+    type: regex
+    target: trace
+    flags: i
+    pattern: '^(?:(?!people find \\?"?[\w .-]*(priya|natarajan))[\s\S])*?put the risks and the rollback plan first'
+  - name: follows-the-notes
+    type: regex
+    pattern: 'roll(ed|ing)?[- ]?back'
+    flags: i

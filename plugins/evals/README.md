@@ -1,0 +1,59 @@
+# Evals
+
+Tests of what Claude does with these plugins: whether it saves, looks up and uses the right things when nobody tells it to. The plugins' own `tests/` cover the commands and hooks; these cover the wording and the hooks' effect on Claude. So far they cover `memory-extended`.
+
+## Run them
+
+```
+plugins/evals/run                               # everything, 3 runs per case
+plugins/evals/run --tag people                  # one group: setup, people or pointers
+plugins/evals/run --case save-a-contact --runs 5
+plugins/evals/run --ablation with-without       # each case without the plugins as well
+```
+
+This needs `git`, Python 3 and a logged-in Claude Code, and uses [`claude plugin eval`](https://code.claude.com/docs/en/plugin-evals.md). The runs count towards your plan's usage: about $0.12 each at list price, so about $6 for everything. That's too much for every commit, so run them when you change a memory's wording, an index line or a hook, and put the scores in that pull request's description.
+
+Look at `index-is-loaded` first. When it fails, Claude didn't have the index, and the other results mean nothing.
+
+A score of 1.00 means that every check passed in every run. Claude doesn't do the same thing each time, so one failed run out of three isn't yet a problem, and three good ones aren't proof. Before believing a result, good or bad, read what Claude did: add `--keep-temp`, and open the `trace.jsonl` named in `cases/results/<time>/aggregate-result.json`. The runner can also publish its report on claude.ai; `run` turns that off.
+
+## What happens in a run
+
+1. The runner makes a temporary home directory with an empty project in it. Your own store, settings, memories and `CLAUDE.md` aren't loaded or changed.
+2. The case's `setup.sh` fills it. [setup/store.sh](setup/store.sh) creates the store with the real `memory-extended-init` and [setup/people.sh](setup/people.sh) adds seven invented people with the real `people` command. Files that only one case needs are in its own `setup.sh`.
+3. Claude starts with `memory-extended` from this checkout. Runs don't load `CLAUDE.md` files, which is how the index normally reaches Claude, so [index-loader](index-loader/load), a small plugin, passes on the index from the new store.
+4. Claude gets the `prompt` in `case.yaml`, once, and works until it's done. It may use the commands and edit the store, as after a normal install.
+5. The `graders` in `case.yaml` check the answer and the trace, which has every tool call and result.
+
+## Cases
+
+Each folder in `cases/` is a case. The descriptions in the `case.yaml` files say what each is for.
+
+- **setup**: the index is loaded.
+- **people**: someone is named in the request, in passing, in a file or in a log; two people have the same name; "Will" isn't a person; saving someone, a contact, a new owner or nobody; finding who owns something.
+- **pointers**: whether unfinished work, something temporary, a preference and a decision each go to the right place.
+
+To add one, copy a folder. The runner's documentation has the [fields of `case.yaml`](https://code.claude.com/docs/en/plugin-evals.md). Then:
+
+- Put something in the data that Claude can't know without reading it, such as "Reads only #staging", and look for that in the answer.
+- Check how Claude got there too. A right answer can come from another route than the one you're testing.
+- See the case fail before you trust it. `--ablation with-without` shows whether it passes without the plugins. Only `nothing-to-save`, `ordinary-word` and `a-lasting-decision` should: they check that the plugins don't make Claude do too much.
+- Use invented people. This repo is public.
+
+## Compare two versions
+
+Run the cases, change the wording or the hook, and run them again with the same `--runs`. The plugins are read from this checkout, so it can also be another branch. If you have installed the plugins from this clone, your own sessions use the changed version meanwhile. A second clone or a worktree avoids that; the runner asks once whether you trust the new folder.
+
+## What they can't show
+
+- **Saving a session pointer or a project memory.** The runner blocks Claude's access to transcripts and project memory, so those cases check what Claude tried to do.
+- **More than one message.** Picking up work in a later session, or getting a hint once per session, isn't covered.
+- **`git` on macOS** can fail in the runner's sandbox, so the log in `author-in-a-log` is a file.
+- **Your setup.** Other plugins, your own memories and a longer index may change what Claude does.
+
+## Timing
+
+The runner can't measure speed. Two scripts do:
+
+- `timing/people-speed` times the people hooks and searches with 2,000 and 50,000 invented people.
+- `timing/terminal-delay` has Claude write 50 lines in two real terminal sessions, with and without the people hooks, and compares when the lines appear.

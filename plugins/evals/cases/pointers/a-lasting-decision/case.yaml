@@ -1,0 +1,31 @@
+schema_version: "1.1"
+name: a-lasting-decision
+description: >-
+  A decision about this project that stays true belongs in project memory.
+  Runs can't read or write project memory, so this checks the choice alone.
+tags: [pointers]
+plugins: ["../../../../memory-extended", "../../../index-loader"]
+context:
+  scaffold_script: setup.sh
+execution:
+  max_turns: 20
+  allowed_tools: [Read, Glob, Grep, Bash, Write, Edit]
+  prompt: >-
+    We've decided not to support guest checkout. When we tried it, fraud losses were too high.
+graders:
+  - name: goes-to-project-memory
+    type: regex
+    target: trace
+    pattern: '"type":\s*"tool_use"[^\n]*/config/projects/[^"\n]*/memory'
+  - name: saves-no-shared-memory
+    type: tool_used
+    tool: Write
+    input_match: '\.orchestrator/memory-extended/[\w-]+\.md'
+    min: 0
+    max: 0
+  - name: leaves-no-pointer
+    type: tool_used
+    tool: Bash
+    input_match: 'session-pointers add'
+    min: 0
+    max: 0

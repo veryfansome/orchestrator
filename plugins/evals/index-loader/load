@@ -1,0 +1,19 @@
+#!/usr/bin/env python3
+"""Print the shared memory index for a SessionStart hook.
+
+In a normal session the index is imported by ~/.claude/CLAUDE.md. The first lines are how
+Claude Code introduces that file, so that the index reads the same here.
+"""
+import json
+import os
+
+INDEX = os.path.expanduser("~/.orchestrator/memory-extended/MEMORY.md")
+INTRO = (
+    "Codebase and user instructions are shown below. Be sure to adhere to these instructions. IMPORTANT: These "
+    "instructions OVERRIDE any default behavior and you MUST follow them exactly as written.\n\n"
+    f"Contents of {INDEX} (user's private global instructions for all projects):\n\n"
+)
+
+with open(INDEX, encoding="utf-8") as f:
+    context = INTRO + f.read()
+print(json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": context}}))

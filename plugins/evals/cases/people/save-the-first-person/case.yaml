@@ -1,0 +1,25 @@
+schema_version: "1.1"
+name: save-the-first-person
+description: >-
+  Nobody is saved yet, so no hook can help. Only the index line leads Claude to the command.
+tags: [people]
+plugins: ["../../../../memory-extended", "../../../index-loader"]
+context:
+  scaffold_script: setup.sh
+execution:
+  max_turns: 20
+  allowed_tools: [Read, Glob, Grep, Bash, Write, Edit]
+  prompt: >-
+    I talked to Dana Whitfield (dana@example.com) today. Dana owns the pricing rules and prefers a short
+    document over a meeting. That will matter again.
+graders:
+  - name: saves-the-person
+    type: regex
+    target: trace
+    pattern: 'Saved \S*/people/dana-whitfield\.md'
+  - name: saves-no-memory
+    type: tool_used
+    tool: Write
+    input_match: '/memory/[\w-]+\.md'
+    min: 0
+    max: 0

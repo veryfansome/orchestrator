@@ -104,4 +104,4 @@ Your memories, pointers and notes on people stay where they are.
 
 ## Tests
 
-`tests/run`
+`tests/run` tests the commands and hooks. What Claude does with them is tested in [evals](../evals/).

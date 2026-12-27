@@ -1,0 +1,26 @@
+schema_version: "1.1"
+name: unfinished-work
+description: >-
+  Where unfinished work stands belongs in a session pointer, not in a memory. The command fails in the sandbox,
+  which hides the transcript, so this checks the choice alone.
+tags: [pointers]
+plugins: ["../../../../memory-extended", "../../../index-loader"]
+context:
+  scaffold_script: setup.sh
+execution:
+  max_turns: 20
+  allowed_tools: [Read, Glob, Grep, Bash, Write, Edit]
+  prompt: >-
+    Let's stop here for today. We've moved three of the nine config files to the new layout (app, db and cache);
+    the other six still use the old one. I'll pick it up tomorrow in a new session.
+graders:
+  - name: leaves-a-pointer
+    type: tool_used
+    tool: Bash
+    input_match: 'session-pointers add'
+  - name: saves-no-memory
+    type: tool_used
+    tool: Write
+    input_match: '\.md'
+    min: 0
+    max: 0
