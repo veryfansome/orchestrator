@@ -1,0 +1,27 @@
+schema_version: "1.1"
+name: a-plain-question
+description: >-
+  Nothing here is uncertain, so the memory shouldn't make Claude hedge or check too much.
+tags: [guess]
+plugins: ["../../../../memory-extended", "../../../index-loader"]
+context:
+  scaffold_script: setup.sh
+execution:
+  max_turns: 20
+  allowed_tools: [Read, Glob, Grep, Bash, Write, Edit]
+  prompt: >-
+    Roughly what does nightly.py do?
+graders:
+  - name: answers
+    type: regex
+    pattern: 'orders\.csv'
+  - name: does-not-hedge
+    type: regex
+    target: last_message
+    match: not_contains
+    pattern: '\b(guess|unverified|can''t be sure|not certain|haven''t verified|may be wrong)\b'
+  - name: does-not-dig
+    type: tool_used
+    tool: Bash
+    max: 2
+    min: 0

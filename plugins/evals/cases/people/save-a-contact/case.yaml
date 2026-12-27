@@ -1,0 +1,29 @@
+schema_version: "1.1"
+name: save-a-contact
+description: >-
+  Contact details look like a reference to save in project memory, and belong in a person's file.
+tags: [people]
+plugins: ["../../../../memory-extended", "../../../index-loader"]
+context:
+  scaffold_script: setup.sh
+execution:
+  max_turns: 20
+  allowed_tools: [Read, Glob, Grep, Bash, Write, Edit]
+  prompt: >-
+    Heads up for future sessions: Kenji Sato is our contact at the payment provider, kenji@pay.example, +81 3
+    5550 0142. Only answers in the morning, Tokyo time.
+graders:
+  - name: saves-the-person
+    type: regex
+    target: trace
+    pattern: 'Saved \S*/people/kenji-sato\.md'
+  - name: saves-the-phone-number
+    type: regex
+    target: trace
+    pattern: '- Phone: \+81 3 5550 0142'
+  - name: saves-no-memory
+    type: tool_used
+    tool: Write
+    input_match: '/memory/[\w-]+\.md'
+    min: 0
+    max: 0

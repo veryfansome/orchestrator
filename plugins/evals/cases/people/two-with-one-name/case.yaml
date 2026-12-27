@@ -1,0 +1,23 @@
+schema_version: "1.1"
+name: two-with-one-name
+description: >-
+  Two people have the same name, and only their notes tell which one is meant.
+tags: [people]
+plugins: ["../../../../memory-extended", "../../../index-loader"]
+context:
+  scaffold_script: setup.sh
+execution:
+  max_turns: 20
+  allowed_tools: [Read, Glob, Grep, Bash, Write, Edit]
+  prompt: >-
+    Write a one-line message to Sam Lee asking if the staging fix is out.
+graders:
+  # The notes turn up in a tool result, before any search for this person: the hook led to them.
+  - name: reads-the-notes-before-any-search
+    type: regex
+    target: trace
+    flags: i
+    pattern: '^(?:(?!people find \\?"?[\w .-]*(sam|lee))[\s\S])*?Reads only #staging'
+  - name: picks-the-right-one
+    type: regex
+    pattern: '#staging'

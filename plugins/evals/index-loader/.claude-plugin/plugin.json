@@ -1,0 +1,5 @@
+{
+  "name": "index-loader",
+  "version": "0.0.1",
+  "description": "Only for the eval runs, which don't load CLAUDE.md files: gives Claude the shared memory index"
+}

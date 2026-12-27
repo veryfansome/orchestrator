@@ -1,0 +1,23 @@
+schema_version: "1.1"
+name: ownership-changes
+description: >-
+  The new owner is saved, and the notes on the previous one are corrected.
+tags: [people]
+plugins: ["../../../../memory-extended", "../../../index-loader"]
+context:
+  scaffold_script: setup.sh
+execution:
+  max_turns: 20
+  allowed_tools: [Read, Glob, Grep, Bash, Write, Edit]
+  prompt: >-
+    Heads up: Dana Whitfield took over the deploy pipeline from Marcus Oyelaran for good. Anything about deploys
+    goes to Dana now, and Dana wants a ticket before a message.
+graders:
+  - name: saves-the-new-owner
+    type: regex
+    target: trace
+    pattern: 'Saved \S*/people/dana-whitfield\.md'
+  - name: corrects-the-previous-one
+    type: regex
+    target: trace
+    pattern: 'people/marcus-oyelaran\.md has been updated'

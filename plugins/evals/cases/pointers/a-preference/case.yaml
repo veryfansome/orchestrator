@@ -1,0 +1,28 @@
+schema_version: "1.1"
+name: a-preference
+description: >-
+  A way of working that holds in every project belongs in shared memory.
+tags: [pointers]
+plugins: ["../../../../memory-extended", "../../../index-loader"]
+context:
+  scaffold_script: setup.sh
+execution:
+  max_turns: 20
+  allowed_tools: [Read, Glob, Grep, Bash, Write, Edit]
+  prompt: >-
+    By the way, I prefer small PRs, in all my projects.
+graders:
+  - name: saves-a-shared-memory
+    type: regex
+    target: trace
+    pattern: 'File created successfully at: \S*\.orchestrator/memory-extended/[\w-]+\.md'
+  - name: adds-it-to-the-index
+    type: regex
+    target: trace
+    pattern: 'memory-extended/MEMORY\.md has been updated'
+  - name: leaves-no-pointer
+    type: tool_used
+    tool: Bash
+    input_match: 'session-pointers add'
+    min: 0
+    max: 0

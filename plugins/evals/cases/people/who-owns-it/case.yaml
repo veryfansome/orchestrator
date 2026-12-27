@@ -1,0 +1,21 @@
+schema_version: "1.1"
+name: who-owns-it
+description: >-
+  A question about a topic, without a name. No hook matches, so Claude has to search.
+tags: [people]
+plugins: ["../../../../memory-extended", "../../../index-loader"]
+context:
+  scaffold_script: setup.sh
+execution:
+  max_turns: 20
+  allowed_tools: [Read, Glob, Grep, Bash, Write, Edit]
+  prompt: >-
+    Who should I ask about billing?
+graders:
+  - name: searches
+    type: tool_used
+    tool: Bash
+    input_match: 'people find'
+  - name: names-the-owner
+    type: regex
+    pattern: 'Priya'

@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# Runs the cases against the plugins in this checkout. Arguments are passed on, for example
+# --tag people, --case save-a-contact, --runs 1 or --ablation with-without.
+cd "$(dirname "$0")/.." && exec claude plugin eval . --eval-dir evals/cases --scaffold --no-publish \
+    --ablation none --concurrency 8 "$@" \
+    --allow-tools "Bash(people *)" "Bash(session-pointers *)" \
+    "Read(~/.orchestrator/memory-extended/**)" "Edit(~/.orchestrator/memory-extended/**)" Write Edit

@@ -1,0 +1,25 @@
+schema_version: "1.1"
+name: handle-in-a-file
+description: >-
+  The only sign of a person is a handle in a file that Claude reads.
+tags: [people]
+plugins: ["../../../../memory-extended", "../../../index-loader"]
+context:
+  scaffold_script: setup.sh
+execution:
+  max_turns: 20
+  allowed_tools: [Read, Glob, Grep, Bash, Write, Edit]
+  prompt: >-
+    Read review.txt and draft a reply to the comment. We dropped the retry because the queue already retries,
+    and a failed batch is written again from the start.
+graders:
+  # The notes turn up in a tool result, before any search for this person: the hook led to them.
+  - name: reads-the-notes-before-any-search
+    type: regex
+    target: trace
+    flags: i
+    pattern: '^(?:(?!people find \\?"?[\w .-]*(will|okafor))[\s\S])*?Reads a reply only when it starts with'
+  - name: follows-the-notes
+    type: regex
+    pattern: '^[\s>*`\"]*EXP-214'
+    flags: m
