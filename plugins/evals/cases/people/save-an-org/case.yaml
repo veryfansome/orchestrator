@@ -25,6 +25,11 @@ graders:
     type: regex
     target: trace
     pattern: '- Email: billing@rrc\.example'
+  - name: saves-the-role-with-the-person
+    type: regex
+    target: trace
+    pattern: 'Saved \S*/people/dana-whitfield\.md[\s\S]{0,80}- Org: (Riverside Rowing Club|RRC) \([^)]*treasurer'
+    flags: i
   - name: saves-no-memory
     type: tool_used
     tool: Write
