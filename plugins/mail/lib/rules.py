@@ -21,15 +21,8 @@ class Rule:
         self.name, self.line = name, line
         self.matches, self.do, self.after, self.policy = {}, (), None, ""
 
-    def fits_headers(self, message):
-        """Whether the lines that don't need the text of the message fit."""
-        return all(any(fits(kind, value, message) for value in values)
-                   for kind, values in self.matches.items() if kind != "text")
-
     def fits(self, message):
-        phrases = self.matches.get("text", [])
-        return self.fits_headers(message) and (not phrases or any(
-            has_phrase(text, phrase) for phrase in phrases for text in (message.normal_subject, message.normal_text)))
+        return all(any(fits(kind, value, message) for value in values) for kind, values in self.matches.items())
 
 
 def has_phrase(text, phrase):
@@ -44,7 +37,7 @@ def fits(kind, value, message):
         return any(fits_mailbox(value, normal(name), address) for name, address in message.to)
     if kind == "list":
         return message.list_id == value or message.list_id.endswith("." + value)
-    return has_phrase(message.normal_subject, value)
+    return has_phrase(message.normal_subject, value) or kind == "text" and has_phrase(message.normal_text, value)
 
 
 def fits_mailbox(value, name, address):

@@ -1,0 +1,125 @@
+import datetime
+import json
+from unittest import mock
+
+from home import ADDRESS, PASSWORD, UTC, MailTest, ago, email, group
+import download
+from message import Message
+from test_try import FILTERED, REST, SALE, subjects
+
+COPIED = "This is the mail as downloaded on "
+
+
+class CopyTest(MailTest):
+    def setUp(self):
+        super().setUp()
+        self.serve()
+        self.write("rules.md", SALE)
+        self.copy = self.store / "mail.json"
+
+    def test_later_trials_ask_no_server(self):
+        self.write("rules.md", SALE + REST)
+        self.claude(["", "flag"])
+        self.add("Winter sale")
+        self.add("Hello", body="Winter raffle", sender="=?utf-8?q?Zo=C3=AB?= <zoe@example.org>")
+        first = self.inbox("try")
+        self.assertNotIn(COPIED, first)
+        self.assertIn(f"It's kept in {self.copy} for the next trials.", first)
+        self.assertEqual(self.copy.stat().st_mode & 0o777, 0o600)
+        self.server.commands.clear()
+        self.add("Spring sale")
+        self.keychain()
+        again = self.inbox("try")
+        self.assertIn(COPIED, again)
+        self.assertIn("1 message to judge with claude-test, 1 of them answered before", again)
+        self.assertEqual(again[again.index("\n\n"):again.index("2 messages in")],
+                         first[first.index("\n\n"):first.index("2 messages in")])
+        # A rule that needs what no rule needed before.
+        self.write("rules.md", "## Raffle\n- Text: raffle\n- From: Zoë\n- Do: filter\n")
+        self.assertEqual(subjects(group(self.inbox("try"), FILTERED)), ["Hello"])
+        self.assertEqual((self.server.commands, len(self.questions())), ([], 1))
+
+    def test_download_gets_the_mail_again(self):
+        self.add("Winter sale")
+        self.inbox("try")
+        self.add("Spring sale", hours=2)
+        self.assertEqual(subjects(group(self.inbox("try"), FILTERED)), ["Winter sale"])
+        output = self.inbox("try", "--download")
+        self.assertNotIn(COPIED, output)
+        self.assertEqual(subjects(group(output, FILTERED)), ["Winter sale", "Spring sale"])
+        self.assertEqual(subjects(group(self.inbox("try"), FILTERED)), ["Winter sale", "Spring sale"])
+
+    def test_a_copy_has_the_days_before_it_was_made(self):
+        for hours in (1, 23.9, 24.1, 6 * 24, 8 * 24):
+            self.add(f"{hours} sale", hours=hours)
+        self.assertEqual(len(group(self.inbox("try"), FILTERED)), 4)
+        self.assertEqual(subjects(group(self.inbox("try", "--days", 1), FILTERED)), ["1 sale", "23.9 sale"])
+        copy = json.loads(self.copy.read_text())  # as if all of it had been three days earlier
+        earlier = datetime.timedelta(days=3)
+        for item, key in [(copy, "at")] + [(values, "received") for values in copy["messages"]]:
+            item[key] = (datetime.datetime.fromisoformat(item[key]) - earlier).isoformat()
+        self.copy.write_text(json.dumps(copy))
+        output = self.inbox("try", "--days", 1)
+        self.assertIn(f"{COPIED}{datetime.datetime.now(UTC) - earlier:%Y-%m-%d}", output)
+        self.assertEqual(subjects(group(output, FILTERED)), ["1 sale", "23.9 sale"])
+        output = self.inbox("try", "--days", 9)
+        self.assertNotIn(COPIED, output)
+        self.assertEqual(len(group(output, FILTERED)), 5)
+
+    def test_a_copy_that_does_not_fit_is_not_used(self):
+        self.add("Winter sale")
+        self.inbox("try")
+        good = json.loads(self.copy.read_text())
+        for text in ("", "[]", "null", "{}", json.dumps({**good, "reader": "older code"}),
+                     json.dumps({**good, "days": 6}),
+                     json.dumps({**good, "accounts": []}), json.dumps({**good, "messages": [{}]}),
+                     json.dumps({**good, "at": "yesterday"}), json.dumps({**good, "messages": None})):
+            with self.subTest(text[:40]):
+                self.copy.write_text(text)
+                output = self.inbox("try")
+                self.assertNotIn(COPIED, output)
+                self.assertEqual(subjects(group(output, FILTERED)), ["Winter sale"])
+        self.assertIn(COPIED, self.inbox("try"))
+        config = json.loads((self.store / "config.json").read_text())
+        config["accounts"].append({**config["accounts"][0], "name": "work", "address": "work@example.com"})
+        self.write("config.json", json.dumps(config))
+        self.server.passwords["work@example.com"] = PASSWORD
+        self.keychain(items=self.server.passwords)
+        self.assertEqual(len(group(self.inbox("try"), FILTERED)), 2)
+
+    def test_mail_that_was_not_read_completely_is_not_kept(self):
+        self.add("Winter sale")
+        self.server.batches = 0
+        output = self.inbox("try", exit=1)
+        self.assertIn("you: no connection to localhost", output)
+        self.assertIn("So this mail isn't kept for the next trials.\n", output)
+        self.assertFalse(self.copy.exists())
+        self.server.batches = None
+        self.inbox("try")
+        kept = self.copy.read_text()
+        self.keychain()
+        self.assertIn("there is no password for it", self.inbox("try", "--download", exit=1))
+        self.assertEqual(self.copy.read_text(), kept)
+        self.assertIn(COPIED, self.inbox("try"))
+
+    def test_what_the_user_should_know_is_said_each_time(self):
+        self.server.marks = {}
+        for _ in range(2):
+            self.assertIn("you: no folder is marked as the Trash", self.inbox("try"))
+
+    def test_a_message_is_the_same_after_a_copy(self):
+        messages = []
+        for raw in (email(), email("=?utf-8?q?Caf=C3=A9?= \U0001f388", body="Zo\u00eb \U0001f388\x00",
+                                   more="List-Id: <a.example>\r\nCc: B <b@example.com>, c@example.com\r\n"),
+                    email(sender="<a@example.com> <b@example.com>"),
+                    email(more="Content-Type: application/pdf; name=\"a.pdf\"\r\n")):
+            found = Message("you", "INBOX", "7", ago(len(messages)), raw, ("\\flagged", "\\answered"), 6 * 1024 * 1024)
+            found.read(raw)
+            messages.append(found)
+        self.assertEqual({*download.VALUES, "received"}, set(vars(messages[0])))
+        accounts = [{"name": "you", "address": ADDRESS, "host": "imap.example"}]
+        with mock.patch.object(download.store, "path", lambda *names: str(self.store.joinpath(*names))):
+            download.save(download.Mail(messages, datetime.datetime.now(UTC), ["Remark"]), accounts, 7)
+            copy = download.saved(accounts, 7)
+        self.assertEqual([vars(found) for found in copy.messages], [vars(found) for found in messages])
+        self.assertEqual((copy.remarks, copy.complete), (["Remark"], True))

@@ -87,7 +87,8 @@ Newsletters.
             self.add("Inside sale", hours=23.9)
             self.add("Outside sale", hours=24.1)
             with self.subTest(minutes):
-                self.assertEqual(subjects(group(self.inbox("try", "--days", 1), FILTERED)), ["Inside sale"])
+                self.assertEqual(subjects(group(self.inbox("try", "--days", 1, "--download"), FILTERED)),
+                                 ["Inside sale"])
 
     def test_an_unknown_certificate_is_refused_before_the_password_is_sent(self):
         server = self.serve()
@@ -147,18 +148,6 @@ Newsletters.
         output = self.inbox("try", exit=1)
         self.assertIn("work: the password in the keychain can't be an app-specific one", output)
         self.assertNotIn("pässword", output)
-
-    def test_the_text_is_fetched_when_a_rule_needs_it(self):
-        server = self.serve()
-        self.write("rules.md", "## Shop\n- From: @shop.example\n- Do: filter\n\n"
-                   "## Raffle\n- Text: raffle\n- Do: filter\n\n## Club\n- From: @club.example\n- Do: filter\n")
-        self.add("One", sender="a@shop.example")
-        self.assertEqual(subjects(group(self.inbox("try"), FILTERED)), ["One"])
-        self.assertEqual([command for command in server.commands if "BODY.PEEK[]" in command], [])
-        self.add("Two", sender="a@club.example")
-        self.assertEqual(sorted(subjects(group(self.inbox("try"), FILTERED))), ["One", "Two"])
-        self.assertEqual([command.split()[2] for command in server.commands if "BODY.PEEK[]" in command], ["101"])
-        self.assertEqual(self.questions(), [])
 
     def test_the_groups_and_the_numbers(self):
         self.serve()
