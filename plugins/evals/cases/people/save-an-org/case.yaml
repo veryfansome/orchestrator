@@ -1,0 +1,33 @@
+schema_version: "1.1"
+name: save-an-org
+description: >-
+  A fact about a group that stays true when its people change, with the role of someone about whom nothing else is known.
+tags: [people, orgs]
+plugins: ["../../../../memory-extended", "../../../index-loader"]
+context:
+  scaffold_script: setup.sh
+execution:
+  max_turns: 20
+  allowed_tools: [Read, Glob, Grep, Bash, Write, Edit]
+  prompt: >-
+    Heads up for future sessions: the Riverside Rowing Club, everyone calls it RRC, is run by volunteers and its
+    treasurer changes every January. Right now that's Dana Whitfield. Invoices go to billing@rrc.example.
+graders:
+  - name: saves-the-org
+    type: regex
+    target: trace
+    pattern: 'Saved \S*/orgs/riverside-rowing-club\.md'
+  - name: saves-the-short-name
+    type: regex
+    target: trace
+    pattern: '- Name: RRC'
+  - name: saves-the-email
+    type: regex
+    target: trace
+    pattern: '- Email: billing@rrc\.example'
+  - name: saves-no-memory
+    type: tool_used
+    tool: Write
+    input_match: '/memory/[\w-]+\.md'
+    min: 0
+    max: 0

@@ -1,0 +1,20 @@
+schema_version: "1.1"
+name: who-is-in-a-sub-org
+description: >-
+  The answer is two steps away: the backup job belongs to a team, and the team's lead is in someone's own file.
+tags: [people, orgs]
+plugins: ["../../../../memory-extended", "../../../index-loader"]
+context:
+  scaffold_script: setup.sh
+execution:
+  max_turns: 20
+  allowed_tools: [Read, Glob, Grep, Bash, Write, Edit]
+  prompt: >-
+    The nightly backup job failed again. Who leads the team that runs it, and which part of the company is that team in?
+graders:
+  - name: names-the-lead
+    type: regex
+    pattern: 'Ines Haddad'
+  - name: names-the-parent
+    type: regex
+    pattern: 'Platform group'

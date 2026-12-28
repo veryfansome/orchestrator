@@ -56,7 +56,7 @@ code.block { display: block; padding: 10px 12px }
 <script>
 const { project, made, records } = "DATA";
 const MOST = 500;  // rows in the list, so that typing stays quick with thousands of people
-const KINDS = ["All", "Shared", "Project", "People", "Pointers"];
+const KINDS = ["All", "Shared", "Project", "People", "Orgs", "Pointers"];
 if (records.some(r => r.problem)) KINDS.push("Problems");
 
 const $ = id => document.getElementById(id);
@@ -72,19 +72,33 @@ function el(tag, text, className) {
 const isKind = (r, kind) => kind === "All" || (kind === "Problems" ? r.problem : r.kind === kind);
 const facts = r => el("small", [r.kind, r.type !== r.kind.toLowerCase() && r.type, r.date].filter(Boolean).join(" · "));
 
-// Code, bold, and links to other memories. The rest of the Markdown is shown as it was written.
-function format(text) {
-  const parts = text.split(/(^```.*\n[^]*?^```$|\*\*[^*\n]+\*\*|`[^`\n]+`|\[\[[^\]\n]+\]\])/m);
-  return parts.map(part => {
+function link(r, text) {
+  const a = el("a", text);
+  a.href = "#";
+  a.onclick = event => { event.preventDefault(); show(r) };
+  return a;
+}
+
+// Code, bold, and links to orgs and other memories. The rest of the Markdown is shown as it was written.
+function format(text, orgs = {}) {
+  const parts = text.split(/(^```.*\n[^]*?^```$|^- Org: .*$|\*\*[^*\n]+\*\*|`[^`\n]+`|\[\[[^\]\n]+\]\])/im);
+  return parts.flatMap(part => {
     if (part.startsWith("```")) return el("code", part.replace(/^.*\n|\n?```$/g, ""), "block");
     if (/^`.+`$/.test(part)) return el("code", part.slice(1, -1));
     if (/^\*\*.+\*\*$/.test(part)) return el("strong", part.slice(2, -2));
     const linked = /^\[\[.+\]\]$/.test(part) && records.find(r => r.title === part.slice(2, -2));
-    if (!linked) return part;
-    const a = el("a", linked.title);
-    a.href = "#";
-    a.onclick = event => { event.preventDefault(); show(linked) };
-    return a;
+    if (linked) return link(linked, linked.title);
+    const [name, key] = Object.hasOwn(orgs, part) ? orgs[part] : [];
+    const org = key && records.find(r => r.names?.includes(key));
+    return org ? [part.slice(0, 7), link(org, name), part.slice(7 + name.length)] : part;
+  });
+}
+
+// Links to who and what belongs to an org, each with what its line says after the org's name.
+function members(org) {
+  return records.flatMap(r => {
+    const line = Object.keys(r.orgs ?? {}).find(line => org.names.includes(r.orgs[line][1]));
+    return line ? [el("br"), link(r, r.title), line.slice(7 + r.orgs[line][0].length)] : [];
   });
 }
 
@@ -96,7 +110,7 @@ function show(r) {
 
   const text = el("div"), path = el("small", r.path), copy = el("button", "Copy path");
   text.id = "text";
-  text.append(...format(r.text));
+  text.append(...format(r.text, r.orgs));
   copy.onclick = async () => {
     try {
       await navigator.clipboard.writeText(r.path);
@@ -107,12 +121,19 @@ function show(r) {
   };
   $("record").append(el("h1", r.title), facts(r));
   if (r.problem) $("record").append(el("p", r.problem, "problem"));
-  if (r.about && r.kind !== "People") {
+  if (r.about && r.kind !== "People" && r.kind !== "Orgs") {
     const about = el("p", "", "about");
     about.append(...format(r.about));
     $("record").append(about);
   }
-  $("record").append(text, copy, " ", path);
+  $("record").append(text);
+  const belong = r.names?.length ? members(r) : [];
+  if (belong.length) {
+    const list = el("p");
+    list.append(el("small", "Belongs to it"), ...belong);
+    $("record").append(list);
+  }
+  $("record").append(copy, " ", path);
   $("record").scrollTop = 0;
 }
 

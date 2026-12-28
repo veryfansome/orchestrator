@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Time the people hooks and searches with many invented people, in a temporary home directory.
+"""Time the hooks and searches with many invented people and orgs, in a temporary home directory.
 
 usage: people-speed [number of people ...]     (default: 2000 50000)
 
 Each figure is the whole process in milliseconds, the median of 9 runs. The names are put together
-from the lists below; nobody here is real.
+from the lists below; nobody here is real. There is an org for every ten people.
 """
 import json
 import os
@@ -43,10 +43,18 @@ def make_people(folder, count):
                     f"- Prefers a short message to a call, and reviews {reviews} changes on Mondays\n")
 
 
+def make_orgs(folder, count):
+    os.makedirs(folder)
+    for i in range(count):
+        with open(os.path.join(folder, f"org-{i}.md"), "w", encoding="utf-8") as f:
+            f.write(f"# The {TOPICS[i % len(TOPICS)]} team {i}\n\n- Name: T{i}\n- Org: Division {i % 20}\n\n"
+                    f"## Notes\n- Decides on Thursdays\n")
+
+
 def long_text(size):
     """Real prose and code from this repo, repeated to the size asked for."""
     text = ""
-    for path in ("memory-extended/README.md", "build-feature/README.md", "memory-extended/bin/people"):
+    for path in ("memory-extended/README.md", "build-feature/README.md", "memory-extended/lib/entries.py"):
         with open(os.path.join(PLUGINS, path), encoding="utf-8") as f:
             text += f.read()
     return (text * (size // len(text) + 1))[:size]
@@ -57,6 +65,7 @@ def main():
     for count in [int(n) for n in sys.argv[1:]] or [2000, 50000]:
         with tempfile.TemporaryDirectory() as home:
             make_people(os.path.join(home, ".orchestrator/memory-extended/people"), count)
+            make_orgs(os.path.join(home, ".orchestrator/memory-extended/orgs"), count // 10)
             env = {**os.environ, "HOME": home}
             sessions = iter(range(10**6))  # a new session each time, since a match is told once per session
 
@@ -71,12 +80,13 @@ def main():
             def recall(name, **fields):
                 return ["recall"], {"hook_event_name": name, **fields}
 
-            print(f"{count} people")
+            print(f"{count} people, {count // 10} orgs")
             print(f"  {run(*recall('SessionStart', source='startup')):6.0f}  first session, which builds the index")
             for label, call in (
                 ("session start, nothing changed", recall("SessionStart", source="startup")),
                 ("short message, nobody in it", recall("UserPromptSubmit", prompt="look at the failing deploy job")),
                 ("short message with a name", recall("UserPromptSubmit", prompt="ask Priya Natarajan to review it")),
+                ("short message with an org", recall("UserPromptSubmit", prompt="ask the billing team 1 about it")),
                 ("message of 100 KB", recall("UserPromptSubmit", prompt=text)),
                 ("tool output of 100 KB", recall("PostToolBatch", tool_calls=[
                     {"tool_name": "Read", "tool_input": {}, "tool_response": text}])),

@@ -1,6 +1,6 @@
 ---
 name: browse
-description: Open a page with your shared memories, notes on people, and this project's memories and session pointers
+description: Open a page with your shared memories, notes on people and orgs, and this project's memories and session pointers
 disable-model-invocation: true
 allowed-tools: Bash("${CLAUDE_PLUGIN_ROOT}"/bin/memory-browse)
 ---

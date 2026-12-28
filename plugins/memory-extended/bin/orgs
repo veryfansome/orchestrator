@@ -1,0 +1,14 @@
+#!/usr/bin/env python3
+"""Keep notes on orgs, and find them again: teams, companies, schools and other groups of people.
+
+Each org has a small Markdown file in ~/.orchestrator/memory-extended/orgs/. It works like `people`,
+except that only a full name matches a text, so save a short name too, with --name. What belongs
+to an org says so itself, with --org: a person, or a smaller org.
+"""
+import os
+import sys
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "../lib"))
+import entries
+
+entries.main("orgs", __doc__)
