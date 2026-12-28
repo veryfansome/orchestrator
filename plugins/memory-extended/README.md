@@ -16,9 +16,9 @@ Restart Claude Code or run `/reload-plugins`, then ask Claude to run `memory-ext
 
 Setup does three things, and is safe to re-run:
 
-- Creates the store, with seven starter memories about what to save and how to write it. Edit or delete them freely.
+- Creates the store, with starter memories about what to save and how to write it. Edit or delete them freely.
 - Imports the store's index in `~/.claude/CLAUDE.md`, which is how it loads in every session, subagents included.
-- Adds rules to `~/.claude/settings.json` that let Claude read and edit the store, and run `session-pointers` and `people`, without asking.
+- Adds rules to `~/.claude/settings.json` that let Claude read and edit the store, and run `session-pointers`, `people`, `orgs` and `todos`, without asking.
 
 ## The store
 
@@ -35,7 +35,9 @@ Setup does three things, and is safe to re-run:
 
 Only the index is always loaded; Claude opens a memory when its line looks relevant. Memories are plain markdown in the same format as auto memory, so you can edit them by hand.
 
-Setup adds starter memories only to a new store. If yours is older, copy what it lacks from `templates/` with its line in `MEMORY.md` (`prefer-session-pointer.md` came with 0.2.0, `notes-on-people.md` with 0.4.0), and re-run `memory-extended-init` so the commands run without asking.
+Setup adds starter memories only to a new store. If yours is older, copy what it lacks from `templates/` with its line in `MEMORY.md` (`prefer-session-pointer.md` came with 0.2.0, `notes-on-people.md` with 0.4.0, `todos.md` with 0.7.0), and re-run `memory-extended-init` so the commands run without asking.
+
+After an update, run `/reload-plugins` in open sessions. Until then an old and a new version can each rebuild the other's index, and hints come twice or get lost.
 
 Before version 0.3.0 the store also had a personal index, `MEMORY.local.md`, for the memories in `local/`. Re-running setup stops loading it, so first move any lines it has to `MEMORY.md`, and their files up out of `local/`.
 
@@ -99,7 +101,9 @@ An org needs its full name, or another name saved with `--name`, such as an abbr
 
 `--org` says which org a person or a smaller org belongs to, with their role as the label: `--org "Storage team (lead)"`. It is saved only there, and `find` with an org's name lists what belongs to it. It isn't matched, so a mention of a company doesn't bring up everyone in it, and the org doesn't need a file of its own.
 
-Until something is saved there is no `people/`, `orgs/` or `todos/` folder and the hooks do nothing. To turn this off and keep the notes, rename the folders and delete the "Notes on people and orgs" line from `MEMORY.md`. The files stay on this machine, and what Claude reads from them becomes part of the conversation.
+Names are found between spaces and punctuation, so not inside a Chinese or Japanese sentence.
+
+Until something is saved there is no `people/`, `orgs/` or `todos/` folder and the hooks do nothing. To turn this off and keep the notes, move the folders out of the store and delete the "Notes on people and orgs" and "Todos" lines from `MEMORY.md`. The files stay on this machine, and what Claude reads from them becomes part of the conversation.
 
 ## Todos
 
@@ -118,7 +122,7 @@ todos done renew-the-car-registration
 todos cover personal club
 ```
 
-Every project covers its own todos and nothing else until you do that, so private todos don't come up at work. `todos cover` shows what a project covers, and `todos uncover` stops it.
+Every project covers its own todos and nothing else until you do that, so private todos don't come up at work. `todos cover` shows what a project covers and which other scopes are in use, and `todos uncover` stops it. If you move a project's folder, run `todos cover <old folder>` in the new one to take its todos along.
 
 **When it comes up** in those projects:
 
@@ -126,7 +130,7 @@ Every project covers its own todos and nothing else until you do that, so privat
 - **With `--due`**, at the start of each session from that date on. You see these yourself, before you type anything.
 - **With neither**, at the start of each session, for Claude to mention when it fits.
 
-Nothing runs between sessions, so this isn't an alarm. `todos list` shows the open todos that can come up in this project, and `todos list --all` shows every one. Done todos keep their file, and `todos find` still finds them. The files can be edited by hand, like those of people. What a project covers is in `todos/scopes.json`.
+Nothing runs between sessions, so this isn't an alarm. `todos list` shows the open todos that can come up in this project, and `todos list --all` shows every one. Done todos keep their file, and `todos find` still finds them. `todos update <file> --due <date>` opens one again. The files can be edited by hand, like those of people. What a project covers is in `todos/scopes.json`.
 
 ## Browse
 

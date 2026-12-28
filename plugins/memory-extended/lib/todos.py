@@ -4,6 +4,7 @@ import datetime
 import json
 import os
 import re
+import shlex
 
 import entries
 from project import project
@@ -14,19 +15,55 @@ MAX_SHOWN = 10  # todos in one list for Claude, or for the user
 
 # Scopes
 
+class Damaged(Exception):
+    """The scopes can't be read, for example after a hand edit."""
+
+
 def saved_scopes():
+    """{project: the keys of the scopes it covers}"""
     try:
         with open(SCOPES, encoding="utf-8") as f:
-            return json.load(f)
+            given = json.load(f)
     except FileNotFoundError:
         return {}
-    except ValueError as error:
-        entries.fail(f"can't read {SCOPES} ({error})")
+    except (OSError, ValueError) as error:
+        raise Damaged(f"can't read {SCOPES} ({error})")
+    if not isinstance(given, dict) or not all(
+            path.startswith("/") and isinstance(scopes, list)
+            and all(isinstance(scope, str) and keys([scope]) for scope in scopes) for path, scopes in given.items()):
+        raise Damaged(f"can't read {SCOPES} (it should have a list of scopes for each project)")
+    return {own(path): keys(scopes) for path, scopes in given.items()}
+
+
+def keys(scopes):
+    return {key for scope in scopes for key in entries.keys("scope", scope)}
+
+
+def own(path):
+    """The key of a project's own scope."""
+    [key] = entries.keys("scope", path)
+    return key
+
+
+def there(given):
+    """The projects whose folder wasn't moved or deleted, with the scopes they cover."""
+    return {path: covers for path, covers in given.items() if os.path.isdir(path)}
 
 
 def covered(here):
-    """The scopes of the todos that can come up in this project: its own, and the ones it was given."""
-    return {here, *saved_scopes().get(here, [])}
+    """The keys of the scopes whose todos can come up in this project: its own, and the ones it was given."""
+    try:
+        return {own(here)} | saved_scopes().get(own(here), set())
+    except Damaged:  # which `problem` reports
+        return {own(here)}
+
+
+def problem():
+    """What keeps the todos of other scopes from coming up, if anything."""
+    try:
+        saved_scopes()
+    except Damaged as error:
+        return f"{error}, so only a project's own todos come up"
 
 
 def values(db, file, kind):
@@ -43,20 +80,27 @@ def in_scope(db, files):
     """The files without the todos of other projects and scopes."""
     if not any(file.startswith("todos/") for file in files):
         return list(files)  # without asking git
-    scopes = {key for scope in covered(project()) for key in entries.keys("scope", scope)}
-    return [file for file in files if not file.startswith("todos/") or scopes & {
-        key for value in values(db, file, "scope") for key in entries.keys("scope", value)}]
+    scopes = covered(project())
+    return [file for file in files if not file.startswith("todos/") or scopes & keys(values(db, file, "scope"))]
 
 
 # When they come up
 
 def title(db, file):
-    first = entries.stored_text(db, file).lstrip().split("\n")[0]
-    return first.lstrip("# ").strip() or file
+    lines = entries.stored_text(db, file).split("\n")
+    lines = lines[:next((number for number, line in enumerate(lines) if entries.is_notes(line)), None)]
+    # The heading, or the first line with words that isn't a value.
+    first = next((line[2:] for line in lines if line.startswith("# ")),
+                 next((line for line in lines if re.search(r"\w", line) and not entries.LINE.match(line)), file))
+    return "".join(c for c in " ".join(first.split()) if c.isprintable())
 
 
 def described(db, file, *kinds):
     facts = [f"{kind} {value}" for kind in kinds for value in values(db, file, kind)]
+    facts += [f'{kind} "{value}", which can\'t be read' for _, kind, value in entries.parse(
+        file, entries.stored_text(db, file)) if kind in (*kinds, "done") and not entries.keys(kind, value)]
+    if "scope" in kinds and not values(db, file, "scope"):
+        facts.append("never comes up without a scope")
     return title(db, file) + (f" ({'; '.join(facts)})" if facts else "")
 
 
@@ -104,44 +148,100 @@ def subject(db, text):
 def prepare(args):
     """Fill in what `add` and `update` leave to the command."""
     if args.about:
+        if not any(map(entries.is_there, entries.FOLDERS)):
+            entries.fail(f'no person or org is saved as "{args.about[0]}"')
         with entries.synced() as db:
             args.about = [subject(db, text) for text in args.about]
     if args.command == "add" and not args.scope:
         args.scope = [project()]
+    for number, scope in enumerate(args.scope):
+        if scope.startswith(("/", "~")):  # another project
+            path = os.path.expanduser(scope)
+            if not os.path.isdir(path):
+                entries.fail(f"no such folder: {scope}")
+            args.scope[number] = project(path)
 
 
 def where(scopes):
     """In which projects a todo with these scopes comes up, for the user to check."""
-    given = saved_scopes()
+    given = there(saved_scopes())
     for scope in scopes:
+        projects = sorted(path for path, covers in given.items() if keys([scope]) & covers)
         if scope.startswith("/"):
-            continue
-        projects = sorted(path for path, covers in given.items() if scope.lower() in covers)
-        if projects:
+            print(f"It can come up in {', '.join([scope, *projects])}")
+        elif projects:
             print(f'"{scope}" is covered by {", ".join(projects)}')
         else:
-            known = sorted({scope for covers in given.values() for scope in covers})
-            print(f'No project covers "{scope}" yet, so this scope doesn\'t bring it up anywhere. '
-                  f'Run `todos cover {scope}` in a project where it should.' + (f" Covered scopes: {', '.join(known)}" if known else ""))
+            print(f'No project covers "{scope}" yet, so this scope doesn\'t bring it up anywhere. Run `todos cover '
+                  f'{shlex.quote(scope)}` in a project where it should, or `todos cover` to see the scopes in use.')
 
 
 def cover(add, remove):
-    here, given = project(), saved_scopes()
+    # A folder stands for its project. One that was moved is still in the file.
+    add, remove = ([project(scope) if scope.startswith("/") else scope for scope in scopes] for scopes in (add, remove))
     for scope in add + remove:
-        if scope.startswith("/") or not entries.keys("scope", scope):
+        if not entries.keys("scope", scope):
             entries.fail(f'"{scope}" doesn\'t look like a scope; use one word, such as club')
-    covers = set(given.get(here, [])) | {scope.lower() for scope in add}
-    covers -= {scope.lower() for scope in remove}
+    here, given = own(project()), saved_scopes()
     if add or remove:
-        given[here] = sorted(covers)
         os.makedirs(os.path.dirname(SCOPES), mode=0o700, exist_ok=True)
-        with open(SCOPES + ".tmp", "w", encoding="utf-8") as f:
-            json.dump(given, f, indent=2, ensure_ascii=False)
-        os.replace(SCOPES + ".tmp", SCOPES)
+        with entries.synced():  # so that two sessions can't undo each other's change
+            given = saved_scopes()
+            missing = keys(remove) - given.get(here, set())
+            if missing:
+                entries.fail(f"this project doesn't cover {', '.join(sorted(missing))}")
+            given[here] = (given.get(here, set()) | keys(add)) - keys(remove)
+            for path in keys(add) & given.keys() - there(given).keys():
+                given[here] |= given.pop(path)
+            with open(SCOPES + ".tmp", "w", encoding="utf-8") as f:
+                json.dump({path: sorted(scopes) for path, scopes in given.items()}, f, indent=2, ensure_ascii=False)
+            os.replace(SCOPES + ".tmp", SCOPES)
+    covers = given.get(here, set())
     print(f"{here} covers: {', '.join(['its own todos', *sorted(covers)])}")
-    others = sorted({scope for path, scopes in given.items() if path != here for scope in scopes} - covers)
+    others = set().union(*there(given).values()) - covers
     if others:
-        print(f"Other projects also cover: {', '.join(others)}")
+        print(f"Other projects also cover: {', '.join(sorted(others))}")
+    if entries.is_there("todos"):
+        with entries.synced() as db:
+            unused = {scope for todo in open_todos(db) for scope in keys(values(db, todo, "scope"))
+                      if not scope.startswith("/")} - covers - others
+        if unused:
+            print(f"Open todos also have these scopes, which no project covers: {', '.join(sorted(unused))}")
+
+
+def done_on(file):
+    """The date in a list, or nothing when the todo is open or not there."""
+    if not entries.is_there("todos"):
+        return []
+    name = os.path.basename(file)
+    with entries.synced() as db:
+        return values(db, f"todos/{name}" + ("" if name.endswith(".md") else ".md"), "done")
+
+
+def done(files):
+    before = []
+    for file in files:
+        dates = done_on(file)
+        if dates:
+            before.append(f"{file} was already done on {dates[0]}")
+        else:
+            today = [datetime.date.today().isoformat()]
+            entries.save("todos", argparse.Namespace(command="update", entry=file, note=[], done=today))
+    if before:
+        entries.fail("\n".join(before))
+
+
+def gone(db, todos):
+    """The moved or deleted folders because of which open todos have no project left where they can come up."""
+    given = saved_scopes()
+    found, left = set(), set().union(*there(given).values())
+    for todo in todos:
+        scopes = keys(values(db, todo, "scope"))
+        folders = {scope for scope in scopes if scope.startswith("/")}
+        if not scopes & left and not any(map(os.path.isdir, folders)):
+            found |= folders
+            found |= {path for path, covers in given.items() if covers & scopes}
+    return sorted(found)
 
 
 def show(everything):
@@ -153,12 +253,20 @@ def show(everything):
         here = todos if everything else in_scope(db, todos)
         # Those with a date first, the earliest at the top.
         here.sort(key=lambda todo: values(db, todo, "due") or ["9999"])
+        if here:
+            print(f"In {entries.STORE}/:")
         for todo in here:
             print(f"- {todo}: {described(db, todo, 'due', 'about', *(['scope'] if everything else []))}")
         if not here:
             print("no open todos" + ("" if everything else " that can come up in this project"))
         if len(todos) > len(here):
             print(f"{len(todos) - len(here)} in other scopes, see `todos list --all`")
+        lost = sum(not values(db, todo, "scope") for todo in todos)
+        if lost and not everything:
+            print(f"{lost} of these never come up, because they have no scope that can be read")
+        for path in gone(db, todos):
+            print(f"{path} is gone. If it was moved, run `todos cover {shlex.quote(path)}` in the new folder "
+                  "to have its todos come up there.")
 
 
 def main(description):
@@ -189,22 +297,28 @@ def main(description):
         commands.add_parser(name, help=text).add_argument("scopes", nargs="*" if name == "cover" else "+")
 
     def run():
-        args = parser.parse_args()
-        if args.command == "list":
-            show(args.all)
-        elif args.command == "find":
-            entries.find(" ".join(args.words), args.all)
-        elif args.command == "cover":
-            cover(args.scopes, [])
-        elif args.command == "uncover":
-            cover([], args.scopes)
-        elif args.command == "done":
-            for file in args.files:
-                today = [datetime.date.today().isoformat()]
-                entries.save("todos", argparse.Namespace(command="update", entry=file, note=[], done=today))
-        else:
-            prepare(args)
-            entries.save("todos", args)
-            where(args.scope)
+        try:
+            dispatch(parser.parse_args())
+        except Damaged as error:
+            entries.fail(error)
 
     entries.guarded(run)
+
+
+def dispatch(args):
+    if args.command == "list":
+        show(args.all)
+    elif args.command == "find":
+        entries.find(" ".join(args.words), args.all)
+    elif args.command == "cover":
+        cover(args.scopes, [])
+    elif args.command == "uncover":
+        cover([], args.scopes)
+    elif args.command == "done":
+        done(args.files)
+    else:
+        prepare(args)
+        entries.save("todos", args)
+        where(args.scope)
+        if args.command == "update" and done_on(args.entry):
+            print("It's marked as done, so it doesn't come up. A new --due opens it again.")

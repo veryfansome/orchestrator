@@ -82,7 +82,7 @@ def memories(folder, kind):
     found = []
     for path in folder.rglob("*.md"):
         name = str(path.relative_to(folder))
-        if path == index or path.parent.parent == STORE and path.parent.name in entries.FOLDERS:
+        if path == index or path.name.startswith(".") or folder == STORE and name.split("/")[0] in entries.FOLDERS:
             continue
         values, text = frontmatter(read(path))
         found.append(record(kind, values.get("name") or path.stem, path, text, values.get("description", ""),
@@ -98,23 +98,24 @@ def memories(folder, kind):
 def notes(folder, kind, scopes=()):
     """The people, orgs or open todos. Each has what others call it, and the links its lines make to others."""
     found = []
-    for path in (STORE / folder).glob("*.md"):
-        text = read(path)
-        title = re.match(r"#[ \t]+(.+)\n?", text)
-        note = re.search(r"^## Notes\s+- (.+)", text, re.M)
-        found.append(record(kind, title[1] if title else path.stem, path, text[title.end():] if title else text,
-                            note[1] if note else ""))
-        lines, file = text.split("\n"), f"{folder}/{path.name}"
+    for path in (STORE / folder).glob("[!.]*.md"):
+        text, file = read(path), f"{folder}/{path.name}"
+        lines = text.split("\n")
         values = [(lines[number], kind, value, key) for number, kind, value in entries.parse(file, text)
                   for key in entries.keys(kind, value)]
-        found[-1]["names"] = [file] + [key for _, kind, _, key in values if kind == "title"]
+
+        def keys(wanted):
+            return [key for _, kind, _, key in values if kind == wanted]
+
+        if folder == "todos" and (keys("done") or not scopes & set(keys("scope"))):
+            continue
+        title = re.match(r"#[ \t]+(.+)\n?", text)
+        note = re.search(r"^## Notes\s+- (.+)", text, re.M | re.I)
+        about = [f"Due {key}" for key in keys("due")] + ([note[1]] if note else [])
+        found.append(record(kind, title[1] if title else path.stem, path, text[title.end():] if title else text,
+                            " · ".join(about)))
+        found[-1]["names"] = [file, *keys("title")]
         found[-1]["links"] = {line: [value, key] for line, kind, value, key in values if kind in ("org", "about")}
-        if folder == "todos":
-            due = [f"Due {key}" for _, kind, _, key in values if kind == "due"]
-            found[-1]["about"] = " · ".join(due + ([note[1]] if note else []))
-            if any(kind == "done" for _, kind, _, _ in values) or not scopes & {
-                    key for _, kind, _, key in values if kind == "scope"}:
-                found.pop()
     return found
 
 
@@ -152,6 +153,8 @@ def main():
     print(f"{count('Shared')} shared memories, {count('Project')} of this project, "
           f"{count('Pointers')} session pointers, {count('People')} people, {count('Orgs')} orgs, "
           f"{count('Todos')} open todos")
+    if todos.problem():
+        print(todos.problem())
     problems = sum(bool(r["problem"]) for r in records)
     if problems:
         print(f"{problems} with a problem, listed under Problems")

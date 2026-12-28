@@ -170,6 +170,12 @@ class BrowseTest(unittest.TestCase):
         self.assertEqual((self.home / "opened").read_text().split(), [page.as_uri()])
         self.assertIn(f"Opened {page}", self.output)
 
+    def test_links_that_editors_leave(self):
+        self.run_in(self.repo, sys.executable, str(BIN / "people"), "add", "Priya Natarajan")
+        for folder in (self.store, self.store / "people"):
+            (folder / ".#x.md").symlink_to("nowhere")
+        self.assertEqual(list(self.browse()), ["Priya Natarajan"])
+
 
 if __name__ == "__main__":
     unittest.main()

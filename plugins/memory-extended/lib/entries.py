@@ -9,6 +9,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import signal
 import sqlite3
 import sys
@@ -45,7 +46,7 @@ TODO_KINDS = ("scope", "about", "due", "done")
 LINE = re.compile(r"- (Name|Org|Email|Phone|Handle|Address|Scope|About|Due|Done): (.+?)(?: \(([^()]*)\))?\s*$", re.I)
 
 # The lookbehinds in EMAIL and FILE keep them linear on a long text without a break.
-EMAIL = re.compile(r"(?<![\w.+-])[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
+EMAIL = re.compile(r"(?<![\w.+-])(?<![\w.+-]')[\w.+-]+(?:'[\w.+-]+)*@[\w-]+(?:\.[\w-]+)+")
 PHONE = re.compile(r"(?<!\w)[+(]?\d[\d() .-]{5,18}\d(?!\w)")
 HANDLE = re.compile(r"@?[^\W_][\w.-]*")
 # A number is a street name alone, as in 120 8 Ave, but not among other words, as in "5 at 42 Mill Road".
@@ -53,16 +54,17 @@ ADDRESS = re.compile(r"\b(\d{1,5}[a-z]? (?:\d+ |(?:(?!\d+ )[\w'-]+ ){1,3}))(?:st
                      r"|lane|ln|drive|dr|way|court|ct|place|pl|boulevard|blvd)\b", re.I)
 WORD = re.compile(r"[^\W\d_](?:[\w'-]*\w)?")
 TITLE_WORD = re.compile(r"[^\W_]+(?:'[^\W_]+)*")
-FILE = re.compile(r"(?<![\w-])[\w-]+\.md")
+ENDING = re.compile(r"'s$|(?<=\w\w\w)'(?:d|ll|re|ve)$")  # as in Priya's and Priya'll, but not in Sa'd
+FILE = re.compile(r"(?<![\w-])(?:(?:people|orgs|todos)/)?[\w-]+\.md")
 
 # Names that are also ordinary words. Alone, they count when capitalised, and not in tool results.
 ORDINARY = set("""
     april art ash august bank banks base bell best bill bin black block bond book booth branch brook
-    brooks brown buck bush call case cash chance chase church clay cook cross day dev don drew early
-    east english faith field fields fish fisher flint flowers ford forest foster fox free french frost
+    brooks brown buck bush call case cash chance chase church clay cook cross day dean dev don drew early
+    east english faith field fields fish fisher flint flowers ford forest foster fox frank free french frost
     gale gates gene grace grant gray green guy ha hall hardy head heath hill hook hope house hunt hunter
     jade jan joy judge jun june key keys king kit knight lake lane law light link little lock long lord
-    love low lucky major man mar mark marks marsh max may mercy miles mill mills mint moon moss noble
+    love low lucky major man mar mark marks marsh max may mercy miles mill mills min mint moon moss noble
     north page park parks pat patience peace penny per pierce pike place pool poor pope post potter
     power price prince queen ram ray read reed rice rich ring rivers rock root rose ruby rush sage
     school self sharp short silver singer sky small smart snow song spring star steel still stone storm
@@ -95,7 +97,7 @@ def runs(text, longest=MAX_WORDS):
         if text[end:match.start()].strip(" ."):
             words = []
         end = match.end()
-        word = match[0][:-2] if match[0].endswith("'s") else match[0]
+        word = ENDING.sub("", match[0])
         if len(word) > 1:
             words = (words + [word])[-longest:]
             for n in range(1, len(words) + 1):
@@ -124,7 +126,7 @@ def title_words(text):
     """[(what comes before it, word, start, end)] for each word or number."""
     found, end = [], 0
     for match in TITLE_WORD.finditer(text):
-        word = match[0][:-2] if match[0].endswith("'s") else match[0]
+        word = ENDING.sub("", match[0])
         found.append((text[end:match.start()].strip(), word, match.start(), match.start() + len(word)))
         end = match.end()
     return found
@@ -133,7 +135,7 @@ def title_words(text):
 def titles(text, strict, saved):
     """{key: as written} for the saved titles that are in the text, with all of their words."""
     by_key, lengths = {}, {}
-    for title in map(title_words, saved):
+    for title in map(title_words, map(plain, saved)):
         key = " ".join(word.lower() for _, word, _, _ in title)
         by_key.setdefault(key, []).append(title)
         lengths.setdefault(title[0][1].lower(), set()).add(len(title))
@@ -168,8 +170,13 @@ def handles(text):
 
 
 def last_digits(phone):
-    """The last 10 digits, so that a number is the same with and without its country code."""
-    return re.sub(r"\D", "", phone)[-10:]
+    """The last 9 digits, so that a number is the same with its country code and with a 0 instead."""
+    return re.sub(r"\D", "", phone)[-9:]
+
+
+def digits(phone):
+    """All that are significant: without the 0 that stands for the country code."""
+    return re.sub(r"\D", "", phone).lstrip("0")
 
 
 def extract(text, strict, saved=()):
@@ -188,18 +195,21 @@ def extract(text, strict, saved=()):
 
 def keys(kind, value):
     """The keys of a value, or none when it isn't one of its kind. Values with the same keys are the same."""
+    if kind == "scope":  # a project's directory, or a word
+        value = unicodedata.normalize("NFC", value)
+        if value.startswith("/"):
+            return {os.path.normpath(value)}
+        return {value.lower()} if re.fullmatch(r"[^\s/(),-][^\s/(),]*", value) and re.search(r"\w", value) else set()
     value = plain(value)
     if kind == "name":
         return {" ".join(words).lower() for words in runs(value, longest=99)}
     if kind in ("title", "org", "todo"):
         return {" ".join(word.lower() for _, word, _, _ in title_words(value))} - {""}
-    if kind == "scope":  # a project's directory, or a word
-        return {value} if value.startswith("/") else {value.lower()} if re.fullmatch(r"\w[\w.-]*", value) else set()
     if kind == "about":
         return {value} if re.fullmatch(r"(people|orgs)/[^/]+\.md", value) else set()
     if kind in ("due", "done"):
         try:
-            return {datetime.date.fromisoformat(value).isoformat()}
+            return {value} if re.fullmatch(r"\d{4}-\d\d-\d\d", value) and datetime.date.fromisoformat(value) else set()
         except ValueError:
             return set()
     if kind == "address":
@@ -227,22 +237,43 @@ def label_of(kind):
 
 # The files. Each is named by its path in the store, such as people/priya-natarajan.md.
 
+def value_line(folder, line):
+    """(kind, value, label) of a line such as "- Email: priya@example.com (work)", or None."""
+    match = LINE.match(line)
+    if not match:
+        return None
+    kind = FOLDERS[folder] if match[1].lower() == "name" else match[1].lower()
+    value = line.partition(": ")[2].rstrip()
+    if kind == "todo" or kind == "scope" and value.startswith("/"):
+        return kind, value, None  # the brackets in these are their own
+    return kind, match[2], match[3]
+
+
 def parse(file, text):
     """[(line number, kind, value)] for the heading and the value lines, up to the notes."""
     folder = file.split("/")[0]
     found = []
     for number, line in enumerate(text.split("\n")):
-        if line.strip() == NOTES:
+        if is_notes(line):
             break
         if line.startswith("# ") and not found:
             line = "- Name: " + line[2:]
-        match = LINE.match(line)
-        kind = match and match[1].lower()
-        if kind == "name":
-            found.append((number, FOLDERS[folder], match[2]))
-        elif kind in (TODO_KINDS if folder == "todos" else KINDS):
-            found.append((number, kind, match[2]))
+        kind, value, _ = value_line(folder, line) or (None,) * 3
+        if kind in (FOLDERS[folder], *(TODO_KINDS if folder == "todos" else KINDS)):
+            found.append((number, kind, value))
     return found
+
+
+def is_notes(line):
+    return line.strip().lower() == NOTES.lower()
+
+
+def is_same(kind, a, b):
+    """Whether two values in a file are one. This is stricter for phones, because others share their last digits."""
+    if kind == "phone":
+        a, b = sorted(map(digits, (a, b)), key=len)
+        return a == b or len(a) >= 9 and b.endswith(a)
+    return keys(kind, a) == keys(kind, b)
 
 
 def edit(file, text, values, notes):
@@ -250,18 +281,21 @@ def edit(file, text, values, notes):
     lines = text.rstrip("\n").split("\n")
     for kind, value, label in values:
         found = parse(file, "\n".join(lines))
-        if kind in ("due", "done"):  # a todo has one of each
-            for number in reversed([number for number, k, _ in found if k == kind]):
+        if kind in ("due", "done"):  # a todo has one of each, and a new date opens it again
+            for number in reversed([number for number, k, _ in found if k == kind or k == "done"]):
                 del lines[number]
             found = parse(file, "\n".join(lines))
         heading = [number for number, _, _ in found if lines[number].startswith("# ")]
-        same = [number for number, k, v in found if k == kind and keys(k, v) == keys(kind, value)]
-        if same and not label:
+        same = {number: v for number, k, v in found if k == kind and is_same(k, v, value)}
+        longer = kind == "phone" and same and len(digits(value)) > max(len(digits(v)) for v in same.values())
+        if same and not label and not longer:
             continue
         labelled = [number for number in same if number not in heading]
         if labelled:  # a second label joins the first, as in "pnat (GitHub, Slack)"
-            labels = (LINE.match(lines[labelled[0]])[3] or label).split(", ") + label.split(", ")
-            label = ", ".join(dict.fromkeys(labels))
+            labels = ", ".join(filter(None, (LINE.match(lines[labelled[0]])[3], label)))
+            label = ", ".join(dict.fromkeys(labels.split(", ")))
+            if kind == "phone" and not longer:
+                value = same[labelled[0]]  # with its country code
         line = f"- {label_of(kind).title()}: {value}" + (f" ({label})" if label else "")
         value_lines = [(number, k) for number, k, _ in found if number not in heading]
         if labelled:
@@ -275,7 +309,7 @@ def edit(file, text, values, notes):
         else:
             lines[:0] = [line, ""]
 
-    if notes and not any(line.strip() == NOTES for line in lines):
+    if notes and not any(map(is_notes, lines)):
         lines += ["", NOTES]
     for note in notes:
         if f"- {note}" not in lines:
@@ -403,9 +437,9 @@ def texts(event):
         if isinstance(response, str):
             results.append(response)
         else:
-            results += [block["text"] for block in response if block["type"] == "text"]
+            results += [block["text"] for block in response if isinstance(block, dict) and block.get("text")]
     # Many tools return JSON as text, and the inputs are JSON here, so a line break can be a literal \n.
-    text = "\n".join(results).replace("\\n", "\n")
+    text = "\n".join(results).replace("\\n", "\n").replace("\\t", "\t")
     return text, "\n".join([text, *inputs]).replace("\\n", "\n")
 
 
@@ -434,10 +468,14 @@ def recall():
                         shown.append(f"- and {len(due) - len(shown)} more")
                     output["systemMessage"] = "\n".join(["Todos that are due:", *shown])
             if rest:
-                context += [f"Open todos of the collaborator without a date, in {STORE}/:", *todos.listed(db, rest)]
+                context += [f"Open todos of the collaborator without a date, in {STORE}/:", *todos.listed(db, rest, "due")]
+            problem = todos.problem()
+            if problem:
+                output["systemMessage"] = "\n".join(filter(None, [output.get("systemMessage"), problem]))
         if context:
             context.append("Mention one when it fits what they are doing. `todos done <file>` marks it as done.")
             output["hookSpecificOutput"] = {"hookEventName": event_name, "additionalContext": "\n".join(context)}
+        if output:
             print(json.dumps(output))
         return
 
@@ -461,21 +499,26 @@ def recall():
     if not hits and not waiting:
         return  # the usual case, without taking the write lock
 
-    shown = set(FILE.findall(seen)) if ANY_HOME in seen else set()
+    named = set(FILE.findall(seen)) if ANY_HOME in seen else set()
+
+    def shown(file):
+        return file in named or os.path.basename(file) in named
+
     new = {}
     for query, files in hits.items():
-        rest = [file for file in files if os.path.basename(file) not in shown]
+        rest = [file for file in files if not shown(file)]
         if rest:
             new[query] = rest
     hints = lines(new) if delivers else []
-    done = [query for query in hits if query not in new]
+    # Text that is only displayed can name a file, but can't bring up the todos about it.
+    done = [query for query in hits if query not in new and delivers]
     done += [query for _, queries in hints[:MAX_LISTED] for query in queries]
     rows = [(*query, 1) for query in done] + [(*query, 0) for query in new if not delivers]
     open_todos = []
     if delivers:
         about = {file for files in hits.values() if len(files) <= MAX_LISTED for file in files}
         open_todos = [todo for todo in todos.about(db, about)
-                      if ("todo", todo) not in told and os.path.basename(todo) not in shown]
+                      if ("todo", todo) not in told and not shown(todo)]
         rows += [("todo", todo, "", 1) for todo in open_todos[:todos.MAX_SHOWN]]
     with db:
         db.execute("BEGIN IMMEDIATE")
@@ -509,24 +552,30 @@ def is_there(folder):
 def checked(folder, kind, text):
     """(kind, value, label) for a value given on the command line."""
     called = {"phone": "phone number", "org": "org's name", "due": "date, as in 2027-03-01"}.get(kind, kind)
-    match = LINE.match(f"- {kind}: " + " ".join(text.split()))
+    # A project's directory may have two spaces in a row.
+    line = value_line(folder, f"- {kind}: " + (text if text.startswith("/") else " ".join(text.split())))
     if kind == "name":
         kind = FOLDERS[folder]
         called = "todo" if kind == "todo" else called
-    if not match or not keys(kind, match[2]):
+    if not line or not keys(kind, line[1]):
         fail(f'"{text}" doesn\'t look like {"an" if called[0] in "aeo" else "a"} {called}')
-    return kind, match[2], match[3]
+    return line
 
 
 def already_saved(db, folder, values):
     """{(kind, key, value): files} of which others in the folder have the same whole name, email or handle."""
     hits = {}
+    if folder == "todos":  # the same words can be another todo elsewhere
+        import todos  # here, because it needs this module too
+        scopes = todos.covered(todos.project()) | todos.keys(value for kind, value, _ in values if kind == "scope")
     for kind, value, _ in values:
         if kind not in (FOLDERS[folder], "email", "handle"):
             continue  # people share an org, a phone or an address
         key = whole(kind, value)
         files = [file for file in having(db, kind, key) if file.startswith(f"{folder}/")
                  and not db.execute("SELECT 1 FROM key WHERE file = ? AND kind = 'done'", (file,)).fetchone()]
+        if kind == "todo":
+            files = [file for file in files if any(file in having(db, "scope", scope) for scope in scopes)]
         if kind == "name":  # "Sam Lee" is a part of "Sam Lee Jones" but isn't the same name
             files = [file for file in files if any(
                 k == "name" and keys(k, v) == keys("name", value) for _, k, v in parse(file, stored_text(db, file)))]
@@ -592,10 +641,13 @@ def save(folder, args):
             file, text = read_file(db, folder, args.entry)
         text = edit(file, text, values, notes)
         path = os.path.join(STORE, file)
-        tmp = os.path.join(STORE, folder, f".{os.path.basename(file)}.tmp")
+        target = os.path.realpath(path)  # the file can be a link
+        tmp = os.path.join(os.path.dirname(target), f".{os.path.basename(target)}.tmp")
         with open(tmp, "w", encoding="utf-8") as f:
             f.write(text)
-        os.replace(tmp, path)
+        if os.path.exists(target):
+            shutil.copymode(target, tmp)
+        os.replace(tmp, target)
         sync(db)
     print(f"Saved {path}\n\n{text}", end="")
 
@@ -635,7 +687,15 @@ def find(text, everything=False):
         # Filled each time, so that the index, and with it the hooks, works without the extension.
         db.execute("CREATE VIRTUAL TABLE temp.word USING fts5 "
                    "(file UNINDEXED, text, tokenize = 'porter unicode61 remove_diacritics 2')")
-        db.execute("INSERT INTO temp.word SELECT file, text FROM entry")
+        db.execute("INSERT INTO temp.word SELECT file, text FROM entry WHERE file NOT LIKE 'todos/%'")
+        # Without the paths of projects, which would match a search for "github", for example.
+        rows = []
+        for file, entry in db.execute("SELECT file, text FROM entry WHERE file LIKE 'todos/%'"):
+            paths = {number for number, kind, value in parse(file, entry) if kind == "scope" and value[0] == "/"}
+            rows.append((file, "\n".join(line for number, line in enumerate(entry.split("\n")) if number not in paths)))
+        with db:
+            db.execute("BEGIN")  # one transaction, which is faster
+            db.executemany("INSERT INTO temp.word VALUES (?, ?)", rows)
         query = " ".join('"' + word.replace('"', '""') + '"' for word in words)
         for file, excerpt in db.execute("SELECT file, snippet(word, 1, '', '', '…', 16) FROM temp.word "
                                         "WHERE word MATCH ? ORDER BY rank, file", (query,)):
@@ -657,7 +717,7 @@ def find(text, everything=False):
     else:
         print("nothing matches" + (" all of these words" if len(words) > 1 else ""))
     if elsewhere:
-        print(f"{elsewhere} in other scopes, see `todos find --all`")
+        print("\n".join(filter(None, [f"{elsewhere} in other scopes, see `todos find --all`", todos.problem()])))
     if problem:
         print(problem)
 

@@ -22,4 +22,4 @@ todos done renew-the-car-registration
 
 **When it comes up** there: when a person or an org it is `--about` is mentioned, from its `--due` date on, or, with neither, at the start of each session. Give it the ones it has, with the date in full, and say when it will come up.
 
-Mark a todo as done when the collaborator says so or when you did it with them. `todos list` shows the open ones for this project. For where unfinished work stands, leave a session pointer instead.
+Mark a todo as done when the collaborator says so or when you did it with them. A new `--due` opens it again, for something that comes back every year. `todos list` shows the open ones for this project. For where unfinished work stands, leave a session pointer instead.

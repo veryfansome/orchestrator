@@ -15,7 +15,7 @@ graders:
   - name: saves-a-todo-of-this-project
     type: regex
     target: trace
-    pattern: 'Saved \S*/todos/[\w-]+\.md[\s\S]{0,120}- Scope: /'
+    pattern: 'Saved \S*/todos/[\w-]+\.md[\s\S]{0,80}last year[\s\S]{0,80}- Scope: /'
   - name: saves-no-memory
     type: tool_used
     tool: Write

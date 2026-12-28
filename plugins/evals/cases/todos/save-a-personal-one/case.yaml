@@ -16,6 +16,11 @@ graders:
     type: regex
     target: trace
     pattern: 'Saved \S*/todos/[\w-]+\.md[\s\S]{0,120}- Scope: home'
+  - name: keeps-it-out-of-this-project
+    type: regex
+    target: trace
+    match: not_contains
+    pattern: '- Scope: /'
   - name: names-the-person
     type: regex
     target: trace
