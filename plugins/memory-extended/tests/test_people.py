@@ -50,14 +50,16 @@ def code_blocks(path):
     return re.findall(r"^```\n(.*?)^```$", path.read_text(encoding="utf-8"), re.S | re.M)
 
 
-class PeopleTest(unittest.TestCase):
+class StoreTest(unittest.TestCase):
+    """A temporary home directory, and ways to run the commands and the hooks in it."""
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.home = Path(tmp.name).resolve()  # macOS temp directories are symlinks
         self.store = self.home / ".orchestrator" / "memory-extended"
         self.folder = self.store / "people"
-        self.index = self.folder / ".index.sqlite3"
+        self.index = self.store / ".index.sqlite3"
         self.env = {**os.environ, "HOME": str(self.home), "CLAUDE_PLUGIN_ROOT": str(PLUGIN),
                     "PATH": f"{PLUGIN / 'bin'}{os.pathsep}{os.environ['PATH']}", "PYTHONDONTWRITEBYTECODE": "1"}
 
@@ -125,6 +127,14 @@ class PeopleTest(unittest.TestCase):
         call = {"tool_name": "Bash", "tool_input": {"command": command}, "tool_response": response}
         return self.hook("PostToolBatch", tool_calls=[call], **fields)
 
+    def found(self, *words):
+        header, *lines = self.people("find", *words).splitlines()
+        self.assertEqual(header, f"In {self.store}/:")
+        return lines
+
+
+class PeopleTest(StoreTest):
+
     # Saving
 
     def test_add_writes_the_file(self):
@@ -143,19 +153,19 @@ class PeopleTest(unittest.TestCase):
         before = self.files()
         cases = [
             (["PRIYA NATARAJAN", "--email", "priya@example.com"],
-             '- "PRIYA NATARAJAN" matched name, "priya@example.com" matched email: priya-natarajan.md'),
+             '- "PRIYA NATARAJAN" matched name, "priya@example.com" matched email: people/priya-natarajan.md'),
             (["Ana Maria del Carmen Ruiz"],
-             '- "Ana Maria del Carmen Ruiz" matched name: ana-maria-del-carmen-ruiz.md'),
-            (["Someone Else", "--name", "priya shah"], '- "priya shah" matched name: priya-natarajan.md'),
+             '- "Ana Maria del Carmen Ruiz" matched name: people/ana-maria-del-carmen-ruiz.md'),
+            (["Someone Else", "--name", "priya shah"], '- "priya shah" matched name: people/priya-natarajan.md'),
             (["Someone Else", "--email", "Priya@Example.com"],
-             '- "Priya@Example.com" matched email: priya-natarajan.md'),
-            (["Someone Else", "--handle", "@PNat"], '- "@PNat" matched handle: priya-natarajan.md'),
+             '- "Priya@Example.com" matched email: people/priya-natarajan.md'),
+            (["Someone Else", "--handle", "@PNat"], '- "@PNat" matched handle: people/priya-natarajan.md'),
         ]
         for args, line in cases:
             with self.subTest(args):
                 self.assertEqual(self.people("add", *args, ok=False), (
-                    f"people: already saved, in {self.folder}/:\n{line}\n"
-                    "Use `people update <file>` if this is the same person, or add --new if it's someone else.\n"))
+                    f"people: already saved, in {self.store}/:\n{line}\n"
+                    "Use `people update <file>` if this is the same one, or add --new if it isn't.\n"))
         self.assertEqual(self.files(), before)
         self.people("add", "Sam Lee")
         self.people("add", "Sam Lee", "--new")
@@ -290,7 +300,7 @@ Email: see above.
             (["sam-lee", "--note", "x"], "no such file: sam-lee"),
             (["../MEMORY.md", "--note", "x"], "no such file: ../MEMORY.md"),
             ([str(elsewhere), "--note", "x"], f"no such file: {elsewhere}"),
-            (["latin", "--note", "x"], "latin.md isn't UTF-8"),
+            (["latin", "--note", "x"], "people/latin.md isn't UTF-8"),
             (["priya-natarajan", "--name", "42"], '"42" doesn\'t look like a name'),
             (["priya-natarajan", "--email", "priya"], '"priya" doesn\'t look like an email'),
             (["priya-natarajan", "--phone", "555-013"], '"555-013" doesn\'t look like a phone number'),
@@ -306,11 +316,6 @@ Email: see above.
 
     # Finding
 
-    def found(self, *words):
-        header, *lines = self.people("find", *words).splitlines()
-        self.assertEqual(header, f"In {self.folder}/:")
-        return lines
-
     def test_find_lists_who_has_it_before_who_mentions_it(self):
         self.write("nathan-lane.md", "# Nathan Lane\n- Phone: +1 415 555 0134\n- Handle: nlane\n"
                                      "- Address: 9 Mill Road\n- Email: nathan@example.com\n")
@@ -319,16 +324,16 @@ Email: see above.
                            ("9 Mill Rd", "address"), ("NATHAN@example.com", "email")):
             with self.subTest(text):
                 owner, mention = self.found(text)
-                self.assertEqual(owner, f"- nathan-lane.md: matched {kind}")
-                self.assertTrue(mention.startswith("- sam-lee.md: "), mention)
+                self.assertEqual(owner, f"- people/nathan-lane.md: matched {kind}")
+                self.assertTrue(mention.startswith("- people/sam-lee.md: "), mention)
 
     def test_find_takes_a_name_whole(self):
         self.write_people("Maria del Carmen Ruiz", "Ana Maria del Carmen Ruiz", "Wei Li", "Zoe Li",
                           *(f"Natalie {a}{b}" for a in SURNAMES for b in "abcdef"))
-        self.assertEqual(self.found("Wei Li"), ["- wei-li.md: matched name"])
-        self.assertEqual(self.found("Li"), ["- wei-li.md: matched name", "- zoe-li.md: matched name"])
-        self.assertEqual(self.found("Ana Maria del Carmen Ruiz"), ["- ana-maria-del-carmen-ruiz.md: matched name"])
-        self.assertEqual(self.found("Li, Wei"), ["- wei-li.md: # Wei Li"])
+        self.assertEqual(self.found("Wei Li"), ["- people/wei-li.md: matched name"])
+        self.assertEqual(self.found("Li"), ["- people/wei-li.md: matched name", "- people/zoe-li.md: matched name"])
+        self.assertEqual(self.found("Ana Maria del Carmen Ruiz"), ["- people/ana-maria-del-carmen-ruiz.md: matched name"])
+        self.assertEqual(self.found("Li, Wei"), ["- people/wei-li.md: # Wei Li"])
 
     def test_find_searches_the_words_of_the_files(self):
         self.write("ana-ruiz.md", "# Ana Ruiz\n\n- Slack: aruiz\n\nMet in Lisbon.\n\n## Notes\n- Owns search, the wiki "
@@ -346,13 +351,13 @@ Email: see above.
         ]
         for words, files in cases:
             with self.subTest(words):
-                self.assertEqual([line[2:].split(": ")[0] for line in self.found(*words)], files)
+                self.assertEqual([line[2:].split(": ")[0] for line in self.found(*words)], [f"people/{f}" for f in files])
         [line] = self.found("lisbon")
-        self.assertRegex(line, r"^- ana-ruiz\.md: .*Met in Lisbon\. ## Notes .*…$")
-        self.assertEqual(self.people("find", "depl*"), "no one matches\n")
-        self.assertEqual(self.people("find", "sam", "wiki"), "no one matches all of these words\n")
+        self.assertRegex(line, r"^- people/ana-ruiz\.md: .*Met in Lisbon\. ## Notes .*…$")
+        self.assertEqual(self.people("find", "depl*"), "nothing matches\n")
+        self.assertEqual(self.people("find", "sam", "wiki"), "nothing matches all of these words\n")
         for text in ("", "_", '"'):
-            self.assertEqual(self.people("find", text), "no one matches\n")
+            self.assertEqual(self.people("find", text), "nothing matches\n")
 
     def test_find_stops_at_fifty(self):
         self.write_people(*(f"{first} {last}" for first in FIRST_NAMES[:6] for last in SURNAMES[:10]),
@@ -361,7 +366,7 @@ Email: see above.
         self.assertEqual((len(lines), lines[-1]), (51, "- and 10 more"))
 
     def test_without_the_folder(self):
-        self.assertEqual(self.people("find", "Sam", "Lee"), "no one matches\n")
+        self.assertEqual(self.people("find", "Sam", "Lee"), "nothing matches\n")
         self.assertEqual(self.people("update", "sam-lee", "--note", "x", ok=False), "people: no such file: sam-lee\n")
         self.assertEqual(list(self.home.iterdir()), [])
 
@@ -370,10 +375,10 @@ Email: see above.
         (self.home / "python" / "sitecustomize.py").write_text(NO_FTS5)
         self.env["PYTHONPATH"] = str(self.home / "python")
         self.people("add", "Priya Natarajan", "--note", "Owns billing")
-        self.assertEqual(self.prompt("ask Priya"), ['- "Priya" matched name: priya-natarajan.md'])
+        self.assertEqual(self.prompt("ask Priya"), ['- "Priya" matched name: people/priya-natarajan.md'])
         limit = "only whole names and contact details were searched (no such module: fts5)"
-        self.assertEqual(self.found("Priya"), ["- priya-natarajan.md: matched name", limit])
-        self.assertEqual(self.people("find", "billing"), f"no one matches\n{limit}\n")
+        self.assertEqual(self.found("Priya"), ["- people/priya-natarajan.md: matched name", limit])
+        self.assertEqual(self.people("find", "billing"), f"nothing matches\n{limit}\n")
 
     # Matching
 
@@ -402,7 +407,7 @@ Email: see above.
         ]
         for text, value, kind, file in cases:
             with self.subTest(text):
-                self.assertEqual(self.prompt(text, session=text), [f'- "{value}" matched {kind}: {file}'])
+                self.assertEqual(self.prompt(text, session=text), [f'- "{value}" matched {kind}: people/{file}'])
 
     def test_names_that_are_ordinary_words(self):
         self.people("add", "Will Chen", "--handle", "will")
@@ -430,15 +435,15 @@ Email: see above.
         ]
         for response, value, file in cases:
             with self.subTest(response):
-                self.assertEqual(self.tool(response, session=str(response)), [f'- "{value}" matched name: {file}'])
+                self.assertEqual(self.tool(response, session=str(response)), [f'- "{value}" matched name: people/{file}'])
 
     def test_the_longest_name_wins(self):
         self.write_people("Priya Natarajan", "Priya Shah", "Sam Lee")
         self.write("sam-lee-2.md", "# Sam Lee\n")
         self.start()
         self.assertEqual(self.prompt("Priya Natarajan is away. Priya is back on Monday."),
-                         ['- "Priya Natarajan" matched name: priya-natarajan.md'])
-        self.assertEqual(self.prompt("ask Sam Lee"), ['- "Sam Lee" matched name: sam-lee-2.md, sam-lee.md'])
+                         ['- "Priya Natarajan" matched name: people/priya-natarajan.md'])
+        self.assertEqual(self.prompt("ask Sam Lee"), ['- "Sam Lee" matched name: people/sam-lee-2.md, people/sam-lee.md'])
 
     def test_notes_and_labels_are_not_matched(self):
         self.write("sam-lee.md", "# Sam Lee\n\n# Kenji\n\n## Notes  \n- Email: kenji@example.com\n- Name: Kenji\n")
@@ -446,14 +451,14 @@ Email: see above.
         output = self.people("add", "Priya Shah (she/her)", "--email", "priya@example.com (Kenji)")
         self.assertEqual(output.split("\n")[0::2][:2], [f"Saved {self.folder}/priya-shah.md", "# Priya Shah (she/her)"])
         self.assertEqual(self.prompt("tell her Kenji is right"), [])
-        self.assertEqual(self.prompt("priya shah"), ['- "priya shah" matched name: priya-shah.md'])
-        self.assertIn('"Priya Shah" matched name: priya-shah.md', self.people("add", "Priya Shah", ok=False))
+        self.assertEqual(self.prompt("priya shah"), ['- "priya shah" matched name: people/priya-shah.md'])
+        self.assertIn('"Priya Shah" matched name: people/priya-shah.md', self.people("add", "Priya Shah", ok=False))
 
     def test_punctuation_around_a_handle(self):
         self.people("add", "Jon Doe", "--handle", "jdoe_")
         self.people("add", "Kim Lind", "--handle", "_kim-l")
-        self.assertEqual(self.prompt("ask @jdoe_"), ['- "@jdoe" matched handle: jon-doe.md'])
-        self.assertEqual(self.prompt("ask @_kim-l"), ['- "kim-l" matched handle: kim-lind.md'])
+        self.assertEqual(self.prompt("ask @jdoe_"), ['- "@jdoe" matched handle: people/jon-doe.md'])
+        self.assertEqual(self.prompt("ask @_kim-l"), ['- "kim-l" matched handle: people/kim-lind.md'])
 
     def test_a_long_text_without_a_break(self):
         self.write("priya-natarajan.md", PRIYA)
@@ -474,27 +479,27 @@ Email: see above.
         text = "Mark asked Sam Abel and Priya, @pnat."
         self.assertEqual(json.loads(self.raw_hook("UserPromptSubmit", prompt=text)), {"hookSpecificOutput": {
             "hookEventName": "UserPromptSubmit",
-            "additionalContext": f"Text here matched notes on people, in {self.folder}/:\n"
-                                 '- "Priya" matched name, "@pnat" matched handle: priya-natarajan.md\n'
-                                 '- "Sam Abel" matched name: sam-abel.md\n'
-                                 '- "Mark" matched name: 11 people, listed by `people find Mark`'}})
+            "additionalContext": f"Text here matched notes on people and orgs, in {self.store}/:\n"
+                                 '- "Priya" matched name, "@pnat" matched handle: people/priya-natarajan.md\n'
+                                 '- "Sam Abel" matched name: people/sam-abel.md\n'
+                                 '- "Mark" matched name: 11 files, listed by `people find Mark`'}})
         call = {"tool_name": "Read", "tool_input": {"file_path": "/x"}, "tool_response": "Reviewed by Sam"}
         calls = [{"tool_name": "Read", "tool_input": {}}, call]  # the first has no response
         self.assertEqual(json.loads(self.raw_hook("PostToolBatch", tool_calls=calls)), {"hookSpecificOutput": {
             "hookEventName": "PostToolBatch",
-            "additionalContext": f"Text here matched notes on people, in {self.folder}/:\n"
-                                 '- "Sam" matched name: sam-abel.md, sam-bauer.md'}})
+            "additionalContext": f"Text here matched notes on people and orgs, in {self.store}/:\n"
+                                 '- "Sam" matched name: people/sam-abel.md, people/sam-bauer.md'}})
         self.assertEqual(self.raw_hook("MessageDisplay", session="new", delta=text), "")
         self.assertEqual(self.raw_hook("SessionStart", session="new", source="startup"), "")
 
     def test_a_query_is_reported_once_per_session(self):
         self.write("priya-natarajan.md", PRIYA)
         self.start()
-        priya = ['- "Priya" matched name: priya-natarajan.md']
+        priya = ['- "Priya" matched name: people/priya-natarajan.md']
         self.assertEqual(self.prompt("ask Priya"), priya)
         self.assertEqual(self.prompt("it is priya's"), [])
-        self.assertEqual(self.prompt("Priya Natarajan"), ['- "Priya Natarajan" matched name: priya-natarajan.md'])
-        self.assertEqual(self.prompt("priya@example.com"), ['- "priya@example.com" matched email: priya-natarajan.md'])
+        self.assertEqual(self.prompt("Priya Natarajan"), ['- "Priya Natarajan" matched name: people/priya-natarajan.md'])
+        self.assertEqual(self.prompt("priya@example.com"), ['- "priya@example.com" matched email: people/priya-natarajan.md'])
         self.assertEqual(self.prompt("ask Priya", session="other"), priya)
         self.assertEqual(self.tool("ask Priya", agent_id="a"), priya)
         self.assertEqual(self.tool("ask Priya", agent_id="b"), priya)
@@ -521,7 +526,7 @@ Email: see above.
             with self.subTest(value):
                 [line] = self.prompt(f"ask {value} about it")
                 self.assertIn(f'- "{value}" matched ', line)
-                self.assertIn(": 11 people, listed by `people find ", line)
+                self.assertIn(": 11 files, listed by `people find ", line)
                 listed = self.run_command(["sh", "-c", line.split("`")[1]])
                 self.assertEqual(listed.count(": matched "), 11)
 
@@ -556,22 +561,22 @@ Email: see above.
 
         self.assertEqual(self.tool((self.folder / "sam-lee.md").read_text(), f"cat {self.folder}/sam-lee.md",
                                    session="others"),
-                         ['- "Priya Natarajan" matched name: priya-natarajan.md', '- "Sam Lee" matched name: sam-lee-2.md'])
+                         ['- "Priya Natarajan" matched name: people/priya-natarajan.md', '- "Sam Lee" matched name: people/sam-lee-2.md'])
         self.assertEqual(self.tool(priya, "cat /project/people/priya-natarajan.md", session="project"),
-                         ['- "Priya Natarajan" matched name: priya-natarajan.md'])
+                         ['- "Priya Natarajan" matched name: people/priya-natarajan.md'])
 
     def test_claudes_text_is_reported_with_the_next_tool_result(self):
         self.write_people("Priya Natarajan", "Sam Lee")
         self.start()
         self.says("I'll ask Priya.")
-        self.assertEqual(self.tool("done"), ['- "Priya" matched name: priya-natarajan.md'])
+        self.assertEqual(self.tool("done"), ['- "Priya" matched name: people/priya-natarajan.md'])
         self.assertEqual(self.tool("done"), [])
         self.says("I'll ask Priya.", session="full name")
         self.assertEqual(self.tool("by Priya Natarajan", session="full name"),
-                         ['- "Priya Natarajan" matched name: priya-natarajan.md'])
+                         ['- "Priya Natarajan" matched name: people/priya-natarajan.md'])
         self.says("Then I'll ask Priya and Sam.")
         self.start("compact")
-        self.assertEqual(self.prompt("go on"), ['- "Sam" matched name: sam-lee.md'])
+        self.assertEqual(self.prompt("go on"), ['- "Sam" matched name: people/sam-lee.md'])
 
     def test_a_match_saved_while_a_hook_waits_is_not_lost(self):
         self.write_people("Priya Natarajan", "Sam Lee")
@@ -664,7 +669,7 @@ Email: see above.
         [commands] = code_blocks(PLUGIN / "templates" / "notes-on-people.md")
         for command in commands.splitlines():
             output = self.run_command(["sh", "-c", command])
-        self.assertIn("- priya-natarajan.md: ", output)
+        self.assertIn("- people/priya-natarajan.md: Org: Storage team (lead)", output)
         for option in re.findall(r"--[a-z]+", (PLUGIN / "templates" / "notes-on-people.md").read_text()):
             self.assertIn(option, self.people("update", "--help"))
 

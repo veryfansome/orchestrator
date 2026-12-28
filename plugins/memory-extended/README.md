@@ -27,6 +27,7 @@ Setup does three things, and is safe to re-run:
 ├── MEMORY.md          index, one line per memory
 ├── <memory>.md
 ├── people/            notes on people, one file each
+├── orgs/              notes on orgs, one file each
 ├── browse.html        the page of the last `/memory-extended:browse`
 └── session-pointers/  pointers to recent sessions, listed for 30 days
 ```
@@ -53,22 +54,24 @@ The starter memory `prefer-session-pointer.md` is what tells Claude to leave one
 
 `read` depends on Claude Code's transcript format, which can change in any release. When it finds no conversation it says so, and either way it names the transcript file.
 
-## People
+## People and orgs
 
-Notes on the people you work with, one file per person, shared by every project. When words in your message, a tool result or Claude's own reply match someone's name, email, phone number, handle or address, Claude is told what matched and which file it is, and decides whether to read it:
+Notes on the people you work with and on orgs, one file each, shared by every project. An org is any group of people: a team, a company, a school. When words in your message, a tool result or Claude's own reply match someone's name, email, phone number, handle or address, Claude is told what matched and which file it is, and decides whether to read it:
 
 ```
-Text here matched notes on people, in /Users/x/.orchestrator/memory-extended/people/:
-- "Priya" matched name: priya-natarajan.md, priya-shah.md
+Text here matched notes on people and orgs, in /Users/x/.orchestrator/memory-extended/:
+- "Priya" matched name: people/priya-natarajan.md, people/priya-shah.md
+- "Storage team" matched name: orgs/storage-team.md
 ```
 
 The same words are reported once per session, and again after a compaction. Other words for the same person, such as a full name after a first name, are reported as well.
 
-Claude saves someone when there is something a later session will need, and searches when it needs someone who owns or knows about something:
+Claude saves a person or an org when there is something a later session will need, and searches when it needs someone who owns or knows about something:
 
 ```
 people add "Priya Natarajan" --email "priya@example.com (work)" --handle "pnat (GitHub)" --note "Owns billing"
 people update priya-natarajan --email "priya@example.com (former)" --email priya@new.example
+orgs add "Storage team" --name "Team 7" --org Platform --note "Runs the backup job"
 people find billing
 ```
 
@@ -85,17 +88,21 @@ The file has a line per value, and then the notes. Parentheses at the end of a v
 - Owns billing
 ```
 
-You can edit or delete these files by hand; the next session, or the next `people` command, picks it up. Claude's own edits count at once. When someone's name changes, edit the heading and keep the old name as `- Name: Priya Natarajan (former)`. `.index.sqlite3` is built from the files and can be deleted at any time.
+You can edit or delete these files by hand; the next session, or the next `people` or `orgs` command, picks it up. Claude's own edits count at once. When someone's name changes, edit the heading and keep the old name as `- Name: Priya Natarajan (former)`. `.index.sqlite3` is built from the files and can be deleted at any time.
 
-`people find` searches everything in the files, notes included; the automatic reports don't look at notes. This needs SQLite's text search (FTS5), which macOS's own Python has. Without it, `people find` finds whole names and contact details and says so.
+`people find` and `orgs find` are the same search, through everything in the files of both, notes included; the automatic reports don't look at notes. This needs SQLite's text search (FTS5), which macOS's own Python has. Without it, `find` finds whole names and contact details and says so.
 
-A first name is enough. In tool results it has to be capitalised. Names that are also ordinary words, such as Will or Grace, have to be capitalised in a message and need the full name in tool results, and a few, such as Can or Do, need the full name everywhere.
+For a person, a first name is enough. In tool results it has to be capitalised. Names that are also ordinary words, such as Will or Grace, have to be capitalised in a message and need the full name in tool results, and a few, such as Can or Do, need the full name everywhere.
 
-Until someone is saved there is no `people/` folder and the hooks do nothing. To turn this off and keep the notes, rename the folder and delete the "Notes on people" line from `MEMORY.md`. The files stay on this machine, and what Claude reads from them becomes part of the conversation.
+An org needs its full name, or another name saved with `--name`, such as an abbreviation. "Northgate" alone doesn't match Northgate Music School. In tool results it has to have the capitals of the saved name.
+
+`--org` says which org a person or a smaller org belongs to, with their role as the label: `--org "Storage team (lead)"`. It is saved only there, and `find` with an org's name lists what belongs to it. It isn't matched, so a mention of a company doesn't bring up everyone in it, and the org doesn't need a file of its own.
+
+Until something is saved there is no `people/` or `orgs/` folder and the hooks do nothing. To turn this off and keep the notes, rename the folders and delete the "Notes on people and orgs" line from `MEMORY.md`. The files stay on this machine, and what Claude reads from them becomes part of the conversation.
 
 ## Browse
 
-`/memory-extended:browse` opens a page in your browser with the shared memories, the notes on people, and the current project's memories and session pointers. You can search and filter it, read each record, and copy its file's path to edit it. Memories of other projects are left out.
+`/memory-extended:browse` opens a page in your browser with the shared memories, the notes on people and orgs, and the current project's memories and session pointers. You can search and filter it, read each record, and copy its file's path to edit it. An org also shows who and what belongs to it. Memories of other projects are left out.
 
 It also marks memories that `MEMORY.md` doesn't list, which Claude may not find, and lines in `MEMORY.md` whose file is gone.
 

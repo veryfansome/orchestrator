@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Open a page with the shared memories, notes on people, and this project's memories and pointers.
+"""Open a page with the shared memories, notes on people and orgs, and this project's memories and pointers.
 
 The page is a snapshot, made anew each time in ~/.orchestrator/memory-extended/browse.html. It has
 everything in it and loads nothing. Memories of other projects are never read.
@@ -17,6 +17,9 @@ from pathlib import Path
 from urllib.parse import unquote
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent / "lib"))
+import entries
+
 STORE = Path.home() / ".orchestrator/memory-extended"
 PAGE = STORE / "browse.html"
 CLAUDE = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
@@ -78,7 +81,7 @@ def memories(folder, kind):
     found = []
     for path in folder.rglob("*.md"):
         name = str(path.relative_to(folder))
-        if path == index or path.parent == STORE / "people":
+        if path == index or path.parent in (STORE / "people", STORE / "orgs"):
             continue
         values, text = frontmatter(read(path))
         found.append(record(kind, values.get("name") or path.stem, path, text, values.get("description", ""),
@@ -91,14 +94,20 @@ def memories(folder, kind):
     return found
 
 
-def people():
+def notes(folder, kind):
+    """The people or the orgs. Each has the names it goes by as an org, and the orgs that its lines name."""
     found = []
-    for path in (STORE / "people").glob("*.md"):
+    for path in (STORE / folder).glob("*.md"):
         text = read(path)
         title = re.match(r"#[ \t]+(.+)\n?", text)
         note = re.search(r"^## Notes\s+- (.+)", text, re.M)
-        found.append(record("People", title[1] if title else path.stem, path, text[title.end():] if title else text,
+        found.append(record(kind, title[1] if title else path.stem, path, text[title.end():] if title else text,
                             note[1] if note else ""))
+        lines = text.split("\n")
+        values = [(lines[number], kind, value, key) for number, kind, value in entries.parse(f"{folder}/{path.name}", text)
+                  for key in entries.keys(kind, value)]
+        found[-1]["names"] = [key for _, kind, _, key in values if kind == "title"]
+        found[-1]["orgs"] = {line: [value, key] for line, kind, value, key in values if kind == "org"}
     return found
 
 
@@ -114,7 +123,8 @@ def main():
                             formatter_class=argparse.RawDescriptionHelpFormatter).parse_args()
     module = load_pointers()
     project = module.project()
-    records = memories(STORE, "Shared") + memories(project_memory(project), "Project") + people() + pointers(module)
+    records = (memories(STORE, "Shared") + memories(project_memory(project), "Project")
+               + notes("people", "People") + notes("orgs", "Orgs") + pointers(module))
     records.sort(key=lambda r: r["time"], reverse=True)
     for r in records:
         r["date"] = time.strftime("%Y-%m-%d", time.localtime(r.pop("time")))
@@ -132,7 +142,7 @@ def main():
         return sum(r["kind"] == kind for r in records)
 
     print(f"{count('Shared')} shared memories, {count('Project')} of this project, "
-          f"{count('Pointers')} session pointers, {count('People')} people")
+          f"{count('Pointers')} session pointers, {count('People')} people, {count('Orgs')} orgs")
     problems = sum(bool(r["problem"]) for r in records)
     if problems:
         print(f"{problems} with a problem, listed under Problems")

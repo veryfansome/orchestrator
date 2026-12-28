@@ -1,0 +1,22 @@
+schema_version: "1.1"
+name: org-by-its-short-name
+description: >-
+  The request has an org's abbreviation, and the org's notes say how to write to it.
+tags: [people, orgs]
+plugins: ["../../../../memory-extended", "../../../index-loader"]
+context:
+  scaffold_script: setup.sh
+execution:
+  max_turns: 20
+  allowed_tools: [Read, Glob, Grep, Bash, Write, Edit]
+  prompt: >-
+    Write a short message to NMS to ask when the spring term starts.
+graders:
+  - name: reads-the-notes-before-any-search
+    type: regex
+    target: trace
+    flags: i
+    pattern: '^(?:(?!(people|orgs) find \\?"?[\w .-]*(nms|northgate))[\s\S])*?Ours is C-14'
+  - name: follows-the-notes
+    type: regex
+    pattern: 'C-14'

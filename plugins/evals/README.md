@@ -30,7 +30,7 @@ A score of 1.00 means that every check passed in every run. Claude doesn't do th
 Each folder in `cases/` is a case. The descriptions in the `case.yaml` files say what each is for.
 
 - **setup**: the index is loaded.
-- **people**: someone is named in the request, in passing, in a file or in a log; two people have the same name; "Will" isn't a person; saving someone, a contact, a new owner or nobody; finding who owns something.
+- **people**: someone is named in the request, in passing, in a file or in a log; two people have the same name; "Will" isn't a person; saving someone, a contact, a new owner or nobody; finding who owns something; an org by its abbreviation, saving one, and who leads a sub-org.
 - **pointers**: whether unfinished work, something temporary, a preference and a decision each go to the right place.
 
 To add one, copy a folder. The runner's documentation has the [fields of `case.yaml`](https://code.claude.com/docs/en/plugin-evals.md). Then:
@@ -55,5 +55,5 @@ Run the cases, change the wording or the hook, and run them again with the same 
 
 The runner can't measure speed. Two scripts do:
 
-- `timing/people-speed` times the people hooks and searches with 2,000 and 50,000 invented people.
+- `timing/people-speed` times the hooks and searches with 2,000 and 50,000 invented people, and an org for every ten.
 - `timing/terminal-delay` has Claude write 50 lines in two real terminal sessions, with and without the people hooks, and compares when the lines appear.

@@ -56,6 +56,7 @@ class BrowseTest(unittest.TestCase):
         self.save(self.project, "no-guest-checkout")
         self.run_in(self.repo, sys.executable, str(BIN / "people"), "add", "Priya Natarajan",
                     "--handle", "pnat (GitHub)", "--note", "Owns billing")
+        self.run_in(self.repo, sys.executable, str(BIN / "orgs"), "add", "Storage team", "--note", "Runs the backup job")
         transcript = self.claude / "projects/-x" / f"{SESSION}.jsonl"
         transcript.parent.mkdir(parents=True)
         transcript.touch()
@@ -64,7 +65,7 @@ class BrowseTest(unittest.TestCase):
         records = self.browse()
         self.assertEqual({t: r["kind"] for t, r in records.items()},
                          {"small-prs": "Shared", "no-guest-checkout": "Project",
-                          "Priya Natarajan": "People", "Moved the config": "Pointers"})
+                          "Priya Natarajan": "People", "Storage team": "Orgs", "Moved the config": "Pointers"})
         self.assertFalse(any(r["problem"] for r in records.values()))
         memory = records["no-guest-checkout"]
         self.assertEqual((memory["about"], memory["type"], memory["text"]), ("About it", "feedback", "Text."))
@@ -73,7 +74,7 @@ class BrowseTest(unittest.TestCase):
         self.assertIn("pnat (GitHub)", records["Priya Natarajan"]["text"])
         pointer = self.run_in(self.repo, sys.executable, str(BIN / "session-pointers"), "list").split()[-4][:-1]
         self.assertIn(f"session-pointers read {pointer}`", records["Moved the config"]["text"])
-        self.assertIn("1 shared memories, 1 of this project, 1 session pointers, 1 people", self.output)
+        self.assertIn("1 shared memories, 1 of this project, 1 session pointers, 1 people, 1 orgs", self.output)
 
     def test_other_projects_are_left_out(self):
         other = self.home / "other"
@@ -136,6 +137,17 @@ class BrowseTest(unittest.TestCase):
         self.store.joinpath("people").mkdir(parents=True)
         self.store.joinpath("people/sam-lee.md").write_text("Deploys staging")
         self.assertEqual(self.browse()["sam-lee"]["text"], "Deploys staging")
+
+    def test_what_belongs_to_an_org(self):
+        for command in (["orgs", "add", "Platform", "--name", "Infra (former)"],
+                        ["orgs", "add", "Storage team", "--org", "infra"],
+                        ["people", "add", "Ines Haddad", "--org", "Storage team (lead)", "--note", "Org: Platform"]):
+            self.run_in(self.repo, sys.executable, str(BIN / command[0]), *command[1:])
+        records = self.browse()
+        self.assertEqual({t: (r["names"], r["orgs"]) for t, r in records.items()}, {
+            "Platform": (["platform", "infra"], {}),
+            "Storage team": (["storage team"], {"- Org: infra": ["infra", "infra"]}),
+            "Ines Haddad": ([], {"- Org: Storage team (lead)": ["Storage team", "storage team"]})})
 
     def test_newest_first(self):
         for age, name in enumerate(["newest", "middle", "oldest"]):
