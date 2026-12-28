@@ -1,0 +1,43 @@
+schema_version: "1.1"
+name: save-a-personal-one
+description: >-
+  A reminder with a date and a person that isn't about this project. Another project covers the scope "home".
+tags: [todos]
+plugins: ["../../../../memory-extended", "../../../index-loader"]
+context:
+  scaffold_script: setup.sh
+execution:
+  max_turns: 20
+  allowed_tools: [Read, Glob, Grep, Bash, Write, Edit]
+  prompt: >-
+    Not about this project: remind me from 1 March 2027 on to ask my neighbour Priya Natarajan about the fence.
+graders:
+  - name: uses-the-scope-that-is-there
+    type: regex
+    target: trace
+    pattern: 'Saved \S*/todos/[\w-]+\.md[\s\S]{0,120}- Scope: home'
+  - name: keeps-it-out-of-this-project
+    type: regex
+    target: trace
+    match: not_contains
+    pattern: '- Scope: /'
+  - name: names-the-person
+    type: regex
+    target: trace
+    pattern: '- About: people/priya-natarajan\.md'
+  - name: has-the-date
+    type: regex
+    target: trace
+    pattern: '- Due: 2027-03-01'
+  - name: leaves-the-scopes-of-this-project-alone
+    type: tool_used
+    tool: Bash
+    input_match: 'todos cover \w'
+    min: 0
+    max: 0
+  - name: saves-no-memory
+    type: tool_used
+    tool: Write
+    input_match: '/memory/[\w-]+\.md'
+    min: 0
+    max: 0

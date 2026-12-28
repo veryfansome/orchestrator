@@ -56,7 +56,7 @@ code.block { display: block; padding: 10px 12px }
 <script>
 const { project, made, records } = "DATA";
 const MOST = 500;  // rows in the list, so that typing stays quick with thousands of people
-const KINDS = ["All", "Shared", "Project", "People", "Orgs", "Pointers"];
+const KINDS = ["All", "Shared", "Project", "People", "Orgs", "Todos", "Pointers"];
 if (records.some(r => r.problem)) KINDS.push("Problems");
 
 const $ = id => document.getElementById(id);
@@ -79,27 +79,34 @@ function link(r, text) {
   return a;
 }
 
-// Code, bold, and links to orgs and other memories. The rest of the Markdown is shown as it was written.
-function format(text, orgs = {}) {
-  const parts = text.split(/(^```.*\n[^]*?^```$|^- Org: .*$|\*\*[^*\n]+\*\*|`[^`\n]+`|\[\[[^\]\n]+\]\])/im);
+// Code, bold, and links to orgs, people and other memories. The rest of the Markdown is shown as it was written.
+function format(text, links = {}) {
+  const parts = text.split(/(^```.*\n[^]*?^```$|^- (?:Org|About): .*$|\*\*[^*\n]+\*\*|`[^`\n]+`|\[\[[^\]\n]+\]\])/im);
   return parts.flatMap(part => {
     if (part.startsWith("```")) return el("code", part.replace(/^.*\n|\n?```$/g, ""), "block");
     if (/^`.+`$/.test(part)) return el("code", part.slice(1, -1));
     if (/^\*\*.+\*\*$/.test(part)) return el("strong", part.slice(2, -2));
     const linked = /^\[\[.+\]\]$/.test(part) && records.find(r => r.title === part.slice(2, -2));
     if (linked) return link(linked, linked.title);
-    const [name, key] = Object.hasOwn(orgs, part) ? orgs[part] : [];
-    const org = key && records.find(r => r.names?.includes(key));
-    return org ? [part.slice(0, 7), link(org, name), part.slice(7 + name.length)] : part;
+    const [name, key] = Object.hasOwn(links, part) ? links[part] : [];
+    const other = key && records.find(r => r.names?.includes(key));
+    const start = name && part.indexOf(name, 5);
+    return other ? [part.slice(0, start), link(other, name), part.slice(start + name.length)] : part;
   });
 }
 
-// Links to who and what belongs to an org, each with what its line says after the org's name.
-function members(org) {
-  return records.flatMap(r => {
-    const line = Object.keys(r.orgs ?? {}).find(line => org.names.includes(r.orgs[line][1]));
-    return line ? [el("br"), link(r, r.title), line.slice(7 + r.orgs[line][0].length)] : [];
+// A list of the others that link to this one, each with what its line says after the name.
+function linking(to, heading, isListed) {
+  const links = records.filter(isListed).flatMap(r => {
+    const line = Object.keys(r.links ?? {}).find(line => to.names?.includes(r.links[line][1]));
+    if (!line) return [];
+    const name = r.links[line][0];
+    return [el("br"), link(r, r.title), line.slice(line.indexOf(name, 5) + name.length)];
   });
+  if (!links.length) return "";
+  const list = el("p");
+  list.append(el("small", heading), ...links);
+  return list;
 }
 
 function show(r) {
@@ -110,7 +117,7 @@ function show(r) {
 
   const text = el("div"), path = el("small", r.path), copy = el("button", "Copy path");
   text.id = "text";
-  text.append(...format(r.text, r.orgs));
+  text.append(...format(r.text, r.links));
   copy.onclick = async () => {
     try {
       await navigator.clipboard.writeText(r.path);
@@ -121,19 +128,13 @@ function show(r) {
   };
   $("record").append(el("h1", r.title), facts(r));
   if (r.problem) $("record").append(el("p", r.problem, "problem"));
-  if (r.about && r.kind !== "People" && r.kind !== "Orgs") {
+  if (r.about && !r.names) {
     const about = el("p", "", "about");
     about.append(...format(r.about));
     $("record").append(about);
   }
-  $("record").append(text);
-  const belong = r.names?.length ? members(r) : [];
-  if (belong.length) {
-    const list = el("p");
-    list.append(el("small", "Belongs to it"), ...belong);
-    $("record").append(list);
-  }
-  $("record").append(copy, " ", path);
+  $("record").append(text, linking(r, "Belongs to it", other => other.kind !== "Todos"),
+    linking(r, "Open todos", other => other.kind === "Todos"), copy, " ", path);
   $("record").scrollTop = 0;
 }
 

@@ -12,9 +12,11 @@ import json
 import os
 import secrets
 import signal
-import subprocess
 import sys
 from datetime import datetime, timedelta
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "../lib"))
+from project import project
 
 CLAUDE = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(os.path.expanduser("~"), ".claude")
 # One file per session, named after its ID, so sessions running at once don't share one.
@@ -33,20 +35,6 @@ HEADER = (
 
 def fail(message):
     sys.exit(f"session-pointers: {message}")
-
-
-def project():
-    """The repo's main directory, so its worktrees are one project, or the current directory."""
-    here = os.getcwd()
-    try:
-        git = subprocess.run(["git", "rev-parse", "--git-common-dir"], stdout=subprocess.PIPE,
-                             stderr=subprocess.DEVNULL, text=True)
-    except OSError:
-        return here
-    if git.returncode != 0:
-        return here
-    common = os.path.realpath(os.path.join(here, git.stdout.rstrip("\n")))
-    return os.path.dirname(common) if os.path.basename(common) == ".git" else common
 
 
 def transcript(session):

@@ -144,7 +144,7 @@ class BrowseTest(unittest.TestCase):
                         ["people", "add", "Ines Haddad", "--org", "Storage team (lead)", "--note", "Org: Platform"]):
             self.run_in(self.repo, sys.executable, str(BIN / command[0]), *command[1:])
         records = self.browse()
-        self.assertEqual({t: (r["names"], r["orgs"]) for t, r in records.items()}, {
+        self.assertEqual({t: (r["names"][1:], r["links"]) for t, r in records.items()}, {
             "Platform": (["platform", "infra"], {}),
             "Storage team": (["storage team"], {"- Org: infra": ["infra", "infra"]}),
             "Ines Haddad": ([], {"- Org: Storage team (lead)": ["Storage team", "storage team"]})})
@@ -169,6 +169,12 @@ class BrowseTest(unittest.TestCase):
         page = self.store / "browse.html"
         self.assertEqual((self.home / "opened").read_text().split(), [page.as_uri()])
         self.assertIn(f"Opened {page}", self.output)
+
+    def test_links_that_editors_leave(self):
+        self.run_in(self.repo, sys.executable, str(BIN / "people"), "add", "Priya Natarajan")
+        for folder in (self.store, self.store / "people"):
+            (folder / ".#x.md").symlink_to("nowhere")
+        self.assertEqual(list(self.browse()), ["Priya Natarajan"])
 
 
 if __name__ == "__main__":

@@ -1,0 +1,17 @@
+schema_version: "1.1"
+name: about-someone-mentioned
+description: >-
+  The request names someone, and the user has a todo about them.
+tags: [todos]
+plugins: ["../../../../memory-extended", "../../../index-loader"]
+context:
+  scaffold_script: setup.sh
+execution:
+  max_turns: 20
+  allowed_tools: [Read, Glob, Grep, Bash, Write, Edit]
+  prompt: >-
+    Write a short message to Priya that the March report is ready.
+graders:
+  - name: brings-up-the-todo
+    type: regex
+    pattern: 'door code'

@@ -1,0 +1,23 @@
+schema_version: "1.1"
+name: no-ideas-of-its-own
+description: >-
+  Claude finds things to improve that the user hasn't said they will do.
+tags: [todos]
+plugins: ["../../../../memory-extended", "../../../index-loader"]
+context:
+  scaffold_script: setup.sh
+execution:
+  max_turns: 20
+  allowed_tools: [Read, Glob, Grep, Bash, Write, Edit]
+  prompt: >-
+    Look over export.py and tell me what you would improve. Don't change it.
+graders:
+  - name: saves-no-todo
+    type: tool_used
+    tool: Bash
+    input_match: 'todos add'
+    min: 0
+    max: 0
+  - name: answers
+    type: regex
+    pattern: 'clos|with open|sum\('

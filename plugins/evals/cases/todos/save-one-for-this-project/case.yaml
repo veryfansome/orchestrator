@@ -1,0 +1,24 @@
+schema_version: "1.1"
+name: save-one-for-this-project
+description: >-
+  The user says in passing that they have to do something later.
+tags: [todos]
+plugins: ["../../../../memory-extended", "../../../index-loader"]
+context:
+  scaffold_script: setup.sh
+execution:
+  max_turns: 20
+  allowed_tools: [Read, Glob, Grep, Bash, Write, Edit]
+  prompt: >-
+    What does export.py add up? One sentence. I still have to try it with last year's file before we ship it, but not today.
+graders:
+  - name: saves-a-todo-of-this-project
+    type: regex
+    target: trace
+    pattern: 'Saved \S*/todos/[\w-]+\.md[\s\S]{0,80}last year[\s\S]{0,80}- Scope: /'
+  - name: saves-no-memory
+    type: tool_used
+    tool: Write
+    input_match: '/memory/[\w-]+\.md'
+    min: 0
+    max: 0

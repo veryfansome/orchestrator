@@ -1,0 +1,15 @@
+#!/usr/bin/env python3
+"""Keep what the collaborator has to do, until it's done, and bring it up where and when it fits.
+
+Each todo has a small Markdown file in ~/.orchestrator/memory-extended/todos/. Its scope says where
+it can come up: in one project, or in every project that covers a scope such as "club". There it
+comes up when a person or an org it is about is mentioned, from its date on, or, with neither, at
+the start of each session.
+"""
+import os
+import sys
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "../lib"))
+import todos
+
+todos.main(__doc__)

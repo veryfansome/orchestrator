@@ -160,6 +160,21 @@ class OrgsTest(StoreTest):
             with self.subTest(path):
                 self.assertEqual(path.stat().st_mode & 0o777, mode)
 
+    def test_a_person_and_an_org_with_one_file_name(self):
+        self.people("add", "Acme Jones", "--name", "Acme")
+        self.orgs("add", "Acme Jones")
+        out = self.tool("# Acme Jones", command=f"cat {self.store}/people/acme-jones.md")
+        self.assertIn("orgs/acme-jones.md", " ".join(out))
+        self.assertNotIn("people/acme-jones.md", " ".join(out))
+
+    def test_orgs_with_accents_and_curly_apostrophes(self):
+        for name in ("Crédit Lisboa", "Müller GmbH", "St. Mary\u2019s Hospital", "\u2122"):
+            self.orgs("add", name)
+        for number, text in enumerate(("I wrote to Crédit Lisboa", "I wrote to Credit Lisboa", "ask Müller GmbH",
+                                       "at St. Mary's Hospital", "at St. Mary\u2019s Hospital")):
+            with self.subTest(text):
+                self.assertTrue(self.prompt(text, session=str(number)))
+
 
 if __name__ == "__main__":
     unittest.main()

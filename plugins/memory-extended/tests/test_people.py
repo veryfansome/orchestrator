@@ -43,7 +43,7 @@ sqlite3.connect = lambda *args, **kwargs: connect(*args, factory=Connection, **k
 
 
 def hook_commands(event):
-    return [hook["command"] for entry in HOOKS[event] for hook in entry["hooks"] if "bin/people" in hook["command"]]
+    return [hook["command"] for entry in HOOKS[event] for hook in entry["hooks"] if "/recall" in hook["command"]]
 
 
 def code_blocks(path):
@@ -463,7 +463,7 @@ Email: see above.
     def test_a_long_text_without_a_break(self):
         self.write("priya-natarajan.md", PRIYA)
         self.start()
-        for unbroken in ("a", "1", "a@"):
+        for unbroken in ("a", "1", "a@", "a'"):
             with self.subTest(unbroken):
                 event = {"hook_event_name": "UserPromptSubmit", "session_id": unbroken,
                          "prompt": f"Priya {self.folder} " + unbroken * (200_000 // len(unbroken))}
@@ -680,6 +680,79 @@ Email: see above.
         for command in commands.splitlines():
             self.run_command(["sh", "-c", command])
         self.assertEqual((self.folder / "priya-natarajan.md").read_text(), text)
+
+    def test_home_with_a_space(self):
+        home = self.home / "my home"
+        home.mkdir()
+        self.env["HOME"] = str(home)
+        self.people("add", "Priya Natarajan")
+        self.assertEqual(len(self.prompt("ask Priya")), 1)
+
+    def test_other_endings_and_tabs(self):
+        self.people("add", "Priya Natarajan")
+        self.assertTrue(self.prompt("Priya'll know", session="1"))
+        self.assertTrue(self.prompt("Priya'd know", session="2"))
+        self.assertTrue(self.tool('{"row": "Name\\tPriya"}', session="3"))
+        self.people("add", "Frank Dean")
+        self.people("add", "Min Seo")
+        self.assertEqual(self.prompt("to be frank, the dean said 5 min", session="4"), [])
+        self.people("add", "Sa'd Haddad")
+        self.assertEqual(self.prompt("in the sa region", session="5"), [])
+
+    def test_other_tool_responses(self):
+        self.people("add", "Priya Natarajan")
+        for number, response in enumerate(({"a": 1}, ["x"], [{"type": "text", "text": None}])):
+            call = {"tool_name": "X", "tool_input": {}}
+            out = self.hook("PostToolBatch", session=str(number), tool_calls=[
+                {**call, "tool_response": response}, {**call, "tool_response": "ask Priya"}])
+            self.assertEqual(len(out), 1)
+
+    def test_national_and_international_numbers(self):
+        for number, (saved, other) in enumerate((("+33 6 12 34 56 78", "06 12 34 56 78"), ("+61 412 345 678", "0412 345 678"),
+                                  ("+49 30 1234567", "030 1234567"), ("+1 415 555 0134", "(415) 555-0134"))):
+            with self.subTest(saved):
+                self.people("add", "Person " + "ABCD"[number] * 3, "--phone", saved)
+                self.assertEqual(len(self.found(other)), 1)
+                self.assertEqual(len(self.prompt("call " + other)), 1)
+
+    def test_a_symlinked_file_stays_one(self):
+        real = self.home / "hanna.md"
+        real.write_text("# Hanna Huber\n")
+        real.chmod(0o600)
+        (self.store / "people").mkdir(parents=True)
+        (self.store / "people/hanna-huber.md").symlink_to(real)
+        self.people("update", "hanna-huber", "--note", "Prefers chat")
+        self.assertIn("Prefers chat", real.read_text())
+        self.assertEqual(real.stat().st_mode & 0o777, 0o600)
+
+    def test_numbers_that_are_alike_are_all_kept(self):
+        for name, first, second, saved in (
+                ("Dan Zed", "212-555-0100 (NY)", "312-555-0100 (Chicago)", ["212-555-0100 (NY)", "312-555-0100 (Chicago)"]),
+                ("Bo Lund", "138 1234 5678", "158 1234 5678", ["138 1234 5678", "158 1234 5678"]),
+                ("Al Kim", "+1 415 555 0134", "555-0134", ["+1 415 555 0134", "555-0134"]),
+                # One number, of which the country code is kept.
+                ("Ida Roux", "+33 6 12 34 56 78", "06 12 34 56 78 (mobile)", ["+33 6 12 34 56 78 (mobile)"]),
+                ("Max Roux", "06 12 34 56 79 (home)", "+33 6 12 34 56 79", ["+33 6 12 34 56 79 (home)"]),
+                ("Pia Roux", "06 12 34 56 70 (home)", "+33 6 12 34 56 70 (old)", ["+33 6 12 34 56 70 (home, old)"])):
+            with self.subTest(name):
+                self.people("add", name, "--phone", first)
+                out = self.people("update", name.lower().replace(" ", "-"), "--phone", second)
+                self.assertEqual([line[9:] for line in out.split("\n") if line.startswith("- Phone: ")], saved)
+
+    def test_a_label_goes_to_the_number_as_it_was_given(self):
+        self.write("ana-cruz.md", "# Ana Cruz\n\n- Phone: 415-555-0134\n- Phone: +1 415 555 0134\n")
+        self.assertIn("- Phone: 415-555-0134\n- Phone: +1 415 555 0134 (former)\n",
+                      self.people("update", "ana-cruz", "--phone", "+1 415 555 0134 (former)"))
+
+    def test_an_email_with_an_apostrophe(self):
+        self.people("add", "Sean O'Brien", "--email", "sean.o'brien@example.com")
+        self.assertEqual(len(self.prompt("write to sean.o'brien@example.com")), 1)
+        self.people("add", "Ana Cruz", "--email", "ana@example.com")
+        self.assertEqual(len(self.prompt("write to 'ana@example.com'")), 1)
+
+    def test_notes_in_lower_case(self):
+        self.write("sam-lee.md", "# Sam Lee\n\n## notes\n- Runs billing\n")
+        self.assertNotIn("## Notes", self.people("update", "sam-lee", "--note", "Likes tea"))
 
 
 if __name__ == "__main__":

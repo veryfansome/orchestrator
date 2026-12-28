@@ -22,6 +22,7 @@ HOME=$T $P/memory-extended-init
   env HOME=$T CLAUDE_CONFIG_DIR="${CLAUDE_CONFIG_DIR:-$HOME/.claude}" $P/session-pointers add "Trying it"
   ```
 - **`people recall`** is what the hooks run, with the event on stdin. It tells each match once per `session_id`.
+- **`todos`** depends on the project, which is the repo or folder it runs in. To see scopes work, run it in two folders under `$T`, with `todos cover <scope>` in one of them. `todos` also comes up through `people recall`, on `SessionStart` too, and what the user sees is in `systemMessage`.
 - **`memory-extended-init`** leaves the memories and index of an existing store alone, so a change in `templates/` only reaches new ones.
 - **`memory-browse`** opens the page in the user's browser, unless `BROWSER` is `/usr/bin/true`. The tests don't cover the page itself, so look at it in a headless browser and try the search and the links.
 - **`plugins/evals/timing/people-speed`** shows in 20 seconds whether matching or the index got slower.
@@ -33,6 +34,7 @@ A changed memory, index line, hint or `hooks.json` has to be tried on Claude. Th
 ```
 plugins/evals/run --tag people --keep-temp      # notes on people, and the hooks
 plugins/evals/run --tag pointers --keep-temp    # session pointers, and what belongs in shared memory
+plugins/evals/run --tag todos --keep-temp       # todos: which are saved, with which scope, and one coming up
 ```
 
 - Each case runs three times, at about $0.12 of the user's plan per run. Run only the cases that the change can affect, with `--case <name or pattern>`, once per call: when it's repeated, only the last one counts. Ask the user before going over 20 runs.
