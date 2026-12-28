@@ -13,7 +13,7 @@
     {
       "name": "memory-extended",
       "source": "./plugins/memory-extended",
-      "description": "Extends auto memory with a shared store that loads in every session of every project"
+      "description": "Extends auto memory with shared memories, session pointers, notes on people and orgs, and todos, each of which comes up when it matters"
     }
   ]
 }
