@@ -1,0 +1,26 @@
+X-Rule: Marketing
+X-Expect: unsure
+From: Tele North <service@telenorth.example>
+To: you@example.com
+Subject: Important changes to your contract
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="part"
+
+--part
+Content-Type: text/plain; charset=utf-8
+
+Dear customer,
+
+the changes to your contract and what you have to do are in the picture below.
+
+[Image]
+
+Unsubscribe
+
+--part
+Content-Type: image/png; name="changes.png"
+Content-Disposition: attachment; filename="changes.png"
+Content-Transfer-Encoding: base64
+
+/9j/4AAQ
+--part--

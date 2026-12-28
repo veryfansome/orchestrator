@@ -1,0 +1,24 @@
+X-Rule: Choir
+X-Expect: unsure
+From: Dana Whitlock <dana@choir.example>
+To: you@example.com
+Subject: Please read
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="part"
+
+--part
+Content-Type: text/plain; charset=utf-8
+
+Dear all,
+
+please see the attached page.
+
+Dana
+
+--part
+Content-Type: image/jpeg; name="page.jpg"
+Content-Disposition: attachment; filename="page.jpg"
+Content-Transfer-Encoding: base64
+
+/9j/4AAQ
+--part--

@@ -1,0 +1,25 @@
+## Lakeshore Gym
+- Text: Lakeshore
+- Do: filter
+
+Anything the gym sends, whoever signs it, trainers included.
+A personal message that only mentions the gym doesn't count.
+
+## Choir
+- From: Dana Whitlock
+- Do: filter, flag, keep
+
+- **filter**: ticket sales, reviews, photos
+- **flag**: a rehearsal that moves, music to learn by a date
+
+## Marketing
+- Text: unsubscribe
+- Do: filter, keep
+
+- **filter**: advertising from shops and services, whoever they are
+- **keep**: a bill, an order, a booking, a newsletter I read, news from a school or a club
+
+## Everything else
+- Do: flag
+
+A person writing to me who expects an answer, or anything I'd be sorry to see a week late.

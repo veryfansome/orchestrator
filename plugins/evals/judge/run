@@ -1,0 +1,72 @@
+#!/usr/bin/env python3
+"""Check how Claude judges invented emails, with the code and the instructions that `inbox` uses.
+
+Each file in emails/ has two extra header lines that Claude doesn't see: X-Rule, the rule of rules.md
+that it's judged by, and X-Expect, the right answer, or several with commas.
+"""
+import argparse
+import concurrent.futures
+import datetime
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent.parent / "mail" / "lib"))
+from judge import Down, Failed, Judge
+from message import Message
+from rules import parse
+from store import MODEL
+
+
+def read(path, rules):
+    """(message, its rule, the right answers)."""
+    raw = path.read_bytes()
+    head, _, body = raw.partition(b"\n\n")
+    lines = head.decode().split("\n")
+    extra = dict(line.split(": ", 1) for line in lines if line.startswith("X-"))
+    head = "\n".join(line for line in lines if not line.startswith("X-")).encode() + b"\n"
+    message = Message("", "INBOX", "", datetime.datetime(2027, 1, 9, 12, tzinfo=datetime.timezone.utc), head)
+    message.read(head + b"\n" + body)
+    rule = rules[extra["X-Rule"]]
+    if message.trouble or not rule.fits(message):
+        sys.exit(f"{path.name} doesn't fit the rule it names ({message.trouble})")
+    return message, rule, extra["X-Expect"].split(", ")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--runs", type=int, default=1, help="how often to ask about each email (1)")
+    parser.add_argument("--model", default=MODEL, help=f"({MODEL})")
+    args = parser.parse_args()
+
+    found, errors = parse((HERE / "rules.md").read_text(encoding="utf-8"))
+    if errors:
+        sys.exit(f"rules.md: {errors}")
+    rules = {rule.name: rule for rule in found}
+    emails = {path.stem: read(path, rules) for path in sorted((HERE / "emails").glob("*.eml"))}
+    notes = (HERE / "notes.md").read_text(encoding="utf-8")
+    judges = [Judge(args.model, notes) for _ in range(args.runs)]  # one for each run, since they remember answers
+
+    def ask(name, judge):
+        message, rule, expected = emails[name]
+        try:
+            answer = judge.ask(rule, message)
+        except (Down, Failed) as e:
+            answer = {"answer": "no answer", "why": str(e)}
+        return name, answer["answer"] in expected, f"{answer['answer']} ({answer['why']})", " or ".join(expected)
+
+    right = 0
+    with concurrent.futures.ThreadPoolExecutor(8) as pool:
+        asked = [pool.submit(ask, name, judge) for name in emails for judge in judges]
+        for name, fine, answer, expected in (call.result() for call in asked):
+            right += fine
+            print(f"{'ok   ' if fine else 'WRONG'} {name}: {answer}" + ("" if fine else f", expected {expected}"))
+    total, calls = len(emails) * args.runs, sum(judge.calls for judge in judges)
+    print(f"\n{right} of {total} right with {args.model}. {calls} calls, "
+          f"{sum(judge.seconds for judge in judges) / max(calls, 1):.1f} s each, "
+          f"${sum(judge.cost for judge in judges):.2f} at list price.")
+    return 0 if right == total else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

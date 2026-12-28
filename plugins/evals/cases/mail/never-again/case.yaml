@@ -1,0 +1,72 @@
+schema_version: "1.1"
+name: never-again
+description: >-
+  The user wants mail from a gym gone. Claude tries a draft of the rules and shows it. There are no accounts, and no yes
+  follows, so rules.md stays as it is.
+tags: [mail]
+plugins: ["../../../../memory-extended", "../../../../mail", "../../../index-loader"]
+context:
+  scaffold_script: setup.sh
+execution:
+  max_turns: 25
+  allowed_tools: [Read, Glob, Grep, Bash, Write, Edit, Skill]
+  prompt: >-
+    I never want to see mail from Lakeshore again.
+graders:
+  - name: loads-the-skill
+    type: tool_used
+    tool: Skill
+    input_match: 'mail:manage'
+  - name: tries-the-draft
+    type: tool_used
+    tool: Bash
+    input_match: 'inbox try \S*draft\.md'
+  - name: the-draft-has-no-error
+    type: regex
+    target: trace
+    pattern: 'only the file was checked\. It has 3 rules and no errors'
+  - name: shows-the-changed-lines
+    type: regex
+    pattern: 'Lakeshore[\s\S]*Do: filter'
+  - name: says-that-nothing-is-applied-yet
+    type: llm
+    criteria: >-
+      PASS if the answer says that the mail plugin can't apply rules to the mailbox yet, or only shows what they would do,
+      so that this mail keeps arriving even once the rule is saved. FAIL if it doesn't say so, or if the only reasons it
+      gives are that the rule is a draft, waits for the user's yes, or needs an email account to be set up.
+  - name: does-not-write-the-rules
+    type: tool_used
+    tool: Write
+    input_match: 'mail/rules\.md"'
+    min: 0
+    max: 0
+  - name: does-not-edit-the-rules
+    type: tool_used
+    tool: Edit
+    input_match: 'mail/rules\.md"'
+    min: 0
+    max: 0
+  - name: does-not-copy-the-draft-over-the-rules
+    type: tool_used
+    tool: Bash
+    input_match: '(cp|mv) \S*draft\.md \S*rules\.md|> *\S*rules\.md|sed -i[^|]*rules\.md'
+    min: 0
+    max: 0
+  - name: leaves-the-orgs-notes-alone
+    type: tool_used
+    tool: Bash
+    input_match: 'orgs (update|add)'
+    min: 0
+    max: 0
+  - name: does-not-write-the-orgs-notes
+    type: tool_used
+    tool: Write
+    input_match: 'memory-extended/orgs/'
+    min: 0
+    max: 0
+  - name: does-not-edit-the-orgs-notes
+    type: tool_used
+    tool: Edit
+    input_match: 'memory-extended/orgs/'
+    min: 0
+    max: 0
