@@ -42,3 +42,7 @@ plugins/evals/run --tag todos --keep-temp       # todos: which are saved, with w
 - When a case fails, run it with the old version too before you blame the change.
 - When no case fits, write a temporary one for the situation that the change is about, and compare the old and new versions.
 - When the runner says that the folder isn't trusted, stop and tell the user. Trusting it is their decision.
+
+## Before committing
+
+Check the diff, the commit message and the PR text against [REVIEW.md](../../../../../REVIEW.md), which says what counts as private data. Trying a change can put the user's own people, todos and memories on screen, and a pushed branch is public before anyone reviews it.
