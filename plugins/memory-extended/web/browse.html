@@ -1,0 +1,158 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>Memories</title>
+<style>
+:root {
+  color-scheme: light dark;
+  --back: light-dark(#fff, #1c1c1c);
+  --line: light-dark(#ddd, #3a3a3a);
+  --soft: light-dark(#666, #a5a5a5);
+  --pick: light-dark(#e8eefb, #26334d);
+  --warn: light-dark(#9a4b00, #f0b070);
+}
+* { box-sizing: border-box }
+body {
+  margin: 0; height: 100vh; display: grid; grid-template: auto minmax(0, 1fr) / minmax(280px, 380px) minmax(0, 1fr);
+  font: 15px/1.5 system-ui, sans-serif; background: var(--back);
+}
+header {
+  grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center;
+  padding: 12px 16px; border-bottom: 1px solid var(--line);
+}
+input { flex: 1 1 220px; padding: 6px 10px }
+button { padding: 5px 10px; cursor: pointer }
+input, button { font: inherit; border: 1px solid var(--line); border-radius: 6px; background: transparent }
+button[aria-pressed=true], li[aria-selected=true] { background: var(--pick) }
+#kinds { display: flex; flex-wrap: wrap; gap: 6px }
+small, .about { color: var(--soft) }
+.problem { color: var(--warn) }
+ul { margin: 0; padding: 0; list-style: none; overflow: auto; border-right: 1px solid var(--line) }
+li { padding: 10px 16px; border-bottom: 1px solid var(--line) }
+li[role=option] { cursor: pointer }
+li b { display: block; overflow-wrap: anywhere }
+li p {
+  margin: 2px 0 0; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+}
+main { overflow: auto; padding: 20px 28px }
+main > * { max-width: 72ch }
+h1 { margin: 0 0 4px; font-size: 21px; overflow-wrap: anywhere }
+#text { margin: 18px 0; white-space: pre-wrap; overflow-wrap: anywhere }
+code { font: 13px ui-monospace, monospace; background: var(--pick); padding: 1px 4px; border-radius: 4px }
+code.block { display: block; padding: 10px 12px }
+@media (max-width: 700px) { body { grid-template: auto 35vh minmax(0, 1fr) / minmax(0, 1fr) } }
+</style>
+
+<header>
+  <input id="search" type="search" placeholder="Search everything" aria-label="Search everything" autofocus>
+  <span id="kinds"></span>
+  <small id="info"></small>
+</header>
+<ul id="list" role="listbox" aria-label="Records"></ul>
+<main id="record"></main>
+
+<script>
+const { project, made, records } = "DATA";
+const MOST = 500;  // rows in the list, so that typing stays quick with thousands of people
+const KINDS = ["All", "Shared", "Project", "People", "Pointers"];
+if (records.some(r => r.problem)) KINDS.push("Problems");
+
+const $ = id => document.getElementById(id);
+let kind = "All", current, shown = [];
+
+function el(tag, text, className) {
+  const e = document.createElement(tag);
+  if (text) e.textContent = text;
+  if (className) e.className = className;
+  return e;
+}
+
+const isKind = (r, kind) => kind === "All" || (kind === "Problems" ? r.problem : r.kind === kind);
+const facts = r => el("small", [r.kind, r.type !== r.kind.toLowerCase() && r.type, r.date].filter(Boolean).join(" · "));
+
+// Code, bold, and links to other memories. The rest of the Markdown is shown as it was written.
+function format(text) {
+  const parts = text.split(/(^```.*\n[^]*?^```$|\*\*[^*\n]+\*\*|`[^`\n]+`|\[\[[^\]\n]+\]\])/m);
+  return parts.map(part => {
+    if (part.startsWith("```")) return el("code", part.replace(/^.*\n|\n?```$/g, ""), "block");
+    if (/^`.+`$/.test(part)) return el("code", part.slice(1, -1));
+    if (/^\*\*.+\*\*$/.test(part)) return el("strong", part.slice(2, -2));
+    const linked = /^\[\[.+\]\]$/.test(part) && records.find(r => r.title === part.slice(2, -2));
+    if (!linked) return part;
+    const a = el("a", linked.title);
+    a.href = "#";
+    a.onclick = event => { event.preventDefault(); show(linked) };
+    return a;
+  });
+}
+
+function show(r) {
+  current = r;
+  for (const row of $("list").children) row.ariaSelected = row.record === r;
+  $("record").replaceChildren();
+  if (!r) return $("record").append(el("small", records.length ? "Nothing matches." : "Nothing is saved yet."));
+
+  const text = el("div"), path = el("small", r.path), copy = el("button", "Copy path");
+  text.id = "text";
+  text.append(...format(r.text));
+  copy.onclick = async () => {
+    try {
+      await navigator.clipboard.writeText(r.path);
+      copy.textContent = "Copied";
+    } catch {
+      getSelection().selectAllChildren(path);  // to copy by hand
+    }
+  };
+  $("record").append(el("h1", r.title), facts(r));
+  if (r.problem) $("record").append(el("p", r.problem, "problem"));
+  if (r.about && r.kind !== "People") {
+    const about = el("p", "", "about");
+    about.append(...format(r.about));
+    $("record").append(about);
+  }
+  $("record").append(text, copy, " ", path);
+  $("record").scrollTop = 0;
+}
+
+function draw() {
+  const words = $("search").value.toLowerCase().split(/\s+/).filter(Boolean);
+  const found = records.filter(r => {
+    const text = `${r.title} ${r.about} ${r.text}`.toLowerCase();
+    return words.every(word => text.includes(word));
+  });
+  shown = found.filter(r => isKind(r, kind)).slice(0, MOST);
+
+  $("kinds").replaceChildren(...KINDS.map(k => {
+    const button = el("button", `${k} ${found.filter(r => isKind(r, k)).length}`);
+    button.ariaPressed = k === kind;
+    button.onclick = () => { kind = k; draw() };
+    return button;
+  }));
+  $("list").replaceChildren(...shown.map(r => {
+    const row = el("li");
+    row.record = r;
+    row.role = "option";
+    row.append(el("b", r.title), facts(r));
+    if (r.problem || r.about) row.append(el("p", r.problem || r.about, r.problem ? "problem" : "about"));
+    row.onclick = () => show(r);
+    return row;
+  }));
+  if (shown.length === MOST) $("list").append(el("li", `Only the first ${MOST} are listed. Search to find the others.`, "about"));
+  show(shown.includes(current) ? current : shown[0]);
+}
+
+$("info").textContent = `${project}, as of ${made}`;
+$("search").oninput = draw;
+document.onkeydown = event => {
+  const step = { ArrowDown: 1, ArrowUp: -1 }[event.key];
+  const next = step && shown[shown.indexOf(current) + step];
+  if (!next) return;
+  event.preventDefault();
+  show(next);
+  [...$("list").children].find(row => row.record === next).scrollIntoView({ block: "nearest" });
+};
+draw();
+</script>
+</html>

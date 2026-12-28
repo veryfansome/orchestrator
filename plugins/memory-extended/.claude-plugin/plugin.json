@@ -1,7 +1,7 @@
 {
   "name": "memory-extended",
   "description": "Extends auto memory with a shared store that loads in every session of every project",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "author": {
     "name": "veryfansome"
   },

@@ -27,6 +27,7 @@ Setup does three things, and is safe to re-run:
 ├── MEMORY.md          index, one line per memory
 ├── <memory>.md
 ├── people/            notes on people, one file each
+├── browse.html        the page of the last `/memory-extended:browse`
 └── session-pointers/  pointers to recent sessions, listed for 30 days
 ```
 
@@ -91,6 +92,14 @@ You can edit or delete these files by hand; the next session, or the next `peopl
 A first name is enough. In tool results it has to be capitalised. Names that are also ordinary words, such as Will or Grace, have to be capitalised in a message and need the full name in tool results, and a few, such as Can or Do, need the full name everywhere.
 
 Until someone is saved there is no `people/` folder and the hooks do nothing. To turn this off and keep the notes, rename the folder and delete the "Notes on people" line from `MEMORY.md`. The files stay on this machine, and what Claude reads from them becomes part of the conversation.
+
+## Browse
+
+`/memory-extended:browse` opens a page in your browser with the shared memories, the notes on people, and the current project's memories and session pointers. You can search and filter it, read each record, and copy its file's path to edit it. Memories of other projects are left out.
+
+It also marks memories that `MEMORY.md` doesn't list, which Claude may not find, and lines in `MEMORY.md` whose file is gone.
+
+The page is a snapshot, so run it again after a change. It is one file, `~/.orchestrator/memory-extended/browse.html`, which only you can read and which loads nothing from elsewhere. It is replaced each time, and you can delete it.
 
 ## Uninstall
 
