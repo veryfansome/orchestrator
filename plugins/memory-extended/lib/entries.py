@@ -290,7 +290,9 @@ def edit(file, text, values, notes):
         longer = kind == "phone" and same and len(digits(value)) > max(len(digits(v)) for v in same.values())
         if same and not label and not longer:
             continue
-        labelled = [number for number in same if number not in heading]
+        # A number can be there twice, with and without its country code.
+        labelled = sorted((number for number in same if number not in heading),
+                          key=lambda number: digits(same[number]) != digits(value))
         if labelled:  # a second label joins the first, as in "pnat (GitHub, Slack)"
             labels = ", ".join(filter(None, (LINE.match(lines[labelled[0]])[3], label)))
             label = ", ".join(dict.fromkeys(labels.split(", ")))

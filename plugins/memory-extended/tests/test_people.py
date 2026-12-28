@@ -739,6 +739,11 @@ Email: see above.
                 out = self.people("update", name.lower().replace(" ", "-"), "--phone", second)
                 self.assertEqual([line[9:] for line in out.split("\n") if line.startswith("- Phone: ")], saved)
 
+    def test_a_label_goes_to_the_number_as_it_was_given(self):
+        self.write("ana-cruz.md", "# Ana Cruz\n\n- Phone: 415-555-0134\n- Phone: +1 415 555 0134\n")
+        self.assertIn("- Phone: 415-555-0134\n- Phone: +1 415 555 0134 (former)\n",
+                      self.people("update", "ana-cruz", "--phone", "+1 415 555 0134 (former)"))
+
     def test_an_email_with_an_apostrophe(self):
         self.people("add", "Sean O'Brien", "--email", "sean.o'brien@example.com")
         self.assertEqual(len(self.prompt("write to sean.o'brien@example.com")), 1)
