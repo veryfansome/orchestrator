@@ -23,6 +23,7 @@ HOME=$T $P/memory-extended-init
   ```
 - **`people recall`** is what the hooks run, with the event on stdin. It tells each match once per `session_id`.
 - **`memory-extended-init`** leaves the memories and index of an existing store alone, so a change in `templates/` only reaches new ones.
+- **`memory-browse`** opens the page in the user's browser, unless `BROWSER` is `/usr/bin/true`. The tests don't cover the page itself, so look at it in a headless browser and try the search and the links.
 - **`plugins/evals/timing/people-speed`** shows in 20 seconds whether matching or the index got slower.
 
 ## What Claude does
