@@ -1,0 +1,9 @@
+{
+  "name": "mail",
+  "description": "One set of rules for the email of all your accounts, from plain matches to policies in ordinary words that Claude judges, and a way to try them on recent mail without changing it",
+  "version": "0.1.0",
+  "author": {
+    "name": "veryfansome"
+  },
+  "repository": "https://github.com/veryfansome/orchestrator"
+}

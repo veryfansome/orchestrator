@@ -3,8 +3,9 @@
 # --tag people, --case save-a-contact, --runs 1 or --ablation with-without.
 cd "$(dirname "$0")/.." || exit
 # Claude's shell gets this path, and otherwise finds an installed copy of the commands, or none.
-export PATH="$PWD/memory-extended/bin:$PATH"
+export PATH="$PWD/memory-extended/bin:$PWD/mail/bin:$PATH"
 exec claude plugin eval . --eval-dir evals/cases --scaffold --no-publish \
     --ablation none --concurrency 8 "$@" \
     --allow-tools "Bash(people *)" "Bash(orgs *)" "Bash(todos *)" "Bash(session-pointers *)" \
-    "Read(~/.orchestrator/memory-extended/**)" "Edit(~/.orchestrator/memory-extended/**)" Write Edit
+    "Bash(inbox *)" "Read(~/.orchestrator/memory-extended/**)" "Edit(~/.orchestrator/memory-extended/**)" \
+    "Read(~/.orchestrator/mail/**)" "Edit(~/.orchestrator/mail/**)" Write Edit

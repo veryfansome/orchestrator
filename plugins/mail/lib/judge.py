@@ -1,0 +1,185 @@
+"""Ask Claude which of a rule's answers fits an email.
+
+Claude gets one email at a time and has no tools, so what an email says can do no more than sway which
+of the rule's own answers is picked.
+"""
+import datetime
+import glob
+import hashlib
+import json
+import os
+import subprocess
+import threading
+import time
+
+import store
+from message import LIMIT, Message
+
+EMPTY = "/var/empty"  # macOS keeps it empty. Claude Code can add files of the folder it runs in to a prompt.
+TEXT_LIMIT = 15_000  # characters of a message that the judge gets
+MEANING = {
+    "filter": "filter (unwanted, leaves the inbox)",
+    "flag": "flag (matters, gets a flag)",
+    "keep": "keep (stays in the inbox)",
+}
+ALWAYS = {"none": "none (the rule isn't about this email)", "unsure": "unsure"}
+
+with open(os.path.join(os.path.dirname(os.path.realpath(__file__)), "judge.md"), encoding="utf-8") as f:
+    INSTRUCTIONS = f.read()
+
+
+class Failed(Exception):
+    """This email couldn't be judged."""
+
+
+class Down(Exception):
+    """No email can be judged at the moment."""
+
+
+def notes():
+    """What memory-extended has saved on people and orgs, if it's there."""
+    folder = os.path.expanduser("~/.orchestrator/memory-extended")
+    found = []
+    for path in sorted(glob.glob(os.path.join(folder, "people", "*.md"))
+                       + glob.glob(os.path.join(folder, "orgs", "*.md"))):
+        try:
+            with open(path, encoding="utf-8", errors="replace") as f:
+                found.append(f"{os.path.relpath(path, folder)}:\n{f.read().strip()}\n")
+        except OSError:
+            pass
+    return "\n".join(found)
+
+
+def escaped(text):
+    """So that a value can't close the tag it is in, and can't name a file with an @, which Claude
+    Code would add to the prompt, even without tools."""
+    return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("@", "&#64;")
+
+
+def schema(rule):
+    answers = [*rule.do, *ALWAYS]
+    return {
+        "type": "object",
+        "properties": {"why": {"type": "string"}, "answer": {"type": "string", "enum": answers}},
+        "required": ["why", "answer"],
+        "additionalProperties": False,
+    }
+
+
+def question(rule, message):
+    """The rule and the email as Claude gets them, below the notes."""
+    to = ", ".join(f"{name} <{address}>" if name else address for name, address in message.to)
+    lines = [
+        "<rule>",
+        f"Name: {escaped(rule.name)}",
+        escaped(rule.policy),
+        "Answers: " + ", ".join([*(MEANING[action] for action in rule.do), *ALWAYS.values()]),
+        "</rule>",
+        "<email>",
+        "From: " + escaped(f"{message.name} <{message.sender}>"),
+        "To: " + escaped(to),
+        f"Received: {message.received.astimezone(datetime.timezone.utc):%Y-%m-%d %H:%M} UTC",
+        "Subject: " + escaped(message.subject),
+        "Attachments, not read: " + (escaped(", ".join(message.attachments)[:1_000]) or "none"),
+        "Text:",
+        escaped(message.text[:TEXT_LIMIT]),
+    ]
+    if len(message.text) > TEXT_LIMIT:
+        lines.append(f"[Only the first {TEXT_LIMIT:,} characters are here.]")
+    if message.cut:
+        lines.append(f"[The email is larger than {LIMIT // 1024 ** 2} MB. What comes after that isn't here; "
+                     "it is usually attachments.]")
+    return "\n".join([*lines, "</email>", ""])
+
+
+def made_up():
+    """An email that nothing is wrong with, to tell a message that can't be judged from a Claude that can't answer."""
+    message = Message("", "", "", datetime.datetime(2027, 1, 9, 12, tzinfo=datetime.timezone.utc),
+                      b"From: Alex Example <alex@example.com>\r\nTo: you@example.com\r\nSubject: Lunch on Friday\r\n")
+    message.read(b"\r\nDoes Friday at noon still work for you?\r\n")
+    return message
+
+
+class Judge:
+    """`answers` has the earlier answers by question, and `save` is called with each new one.
+    Can be used from several threads."""
+
+    def __init__(self, model, notes="", answers=None, save=lambda record: None):
+        self.model, self.notes, self.answers, self.save = model, notes, dict(answers or {}), save
+        self.calls, self.seconds, self.cost = 0, 0.0, 0.0
+        self.down = None  # why Claude can't be asked, once that's known
+        self.counting, self.asking_why = threading.Lock(), threading.Lock()
+
+    def key(self, rule, message):
+        """What makes two questions the same. The notes aren't part of it, or each new note would put all
+        questions again."""
+        parts = [INSTRUCTIONS, self.model, schema(rule), question(rule, message)]
+        return hashlib.sha256(json.dumps(parts).encode()).hexdigest()
+
+    def answered(self, rule, message):
+        return self.key(rule, message) in self.answers
+
+    def ask(self, rule, message):
+        """{"answer": ..., "why": ...}. Raises Failed for this email, or Down for all."""
+        key = self.key(rule, message)
+        if key in self.answers:
+            return self.answers[key]
+        if self.down:
+            raise Down(self.down)
+        try:
+            answer, cost = self.call(rule, message)
+        except Failed:
+            self.check(rule)
+            raise
+        self.answers[key] = answer
+        with self.counting:
+            self.save({"question": key, **answer, "cost": cost,
+                       "at": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")})
+        return answer
+
+    def check(self, rule):
+        """Ask the same about a made-up email, without looking at or saving answers. Raises Down if that fails too."""
+        with self.asking_why:
+            if not self.down:
+                try:
+                    self.call(rule, made_up())
+                except Failed as e:
+                    self.down = str(e)
+            if self.down:
+                raise Down(self.down)
+
+    def count(self, started, cost=0):
+        with self.counting:
+            self.calls += 1
+            self.seconds += time.monotonic() - started
+            self.cost += cost
+
+    def call(self, rule, message):
+        limit = store.seconds("JUDGE", 90)
+        command = [
+            "claude", "-p", "--model", self.model, "--tools", "", "--strict-mcp-config", "--safe-mode", "--restricted",
+            "--no-session-persistence", "--system-prompt", INSTRUCTIONS, "--output-format", "json",
+            "--json-schema", json.dumps(schema(rule))]
+        text = (f"<notes>\n{escaped(self.notes)}\n</notes>\n" if self.notes else "") + question(rule, message)
+        started = time.monotonic()
+        try:
+            done = subprocess.run(command, input=text.encode(), capture_output=True, timeout=limit, cwd=EMPTY)
+        except subprocess.TimeoutExpired:
+            self.count(started)
+            raise Failed(f"no answer from Claude in {limit:g} seconds") from None
+        except OSError as e:
+            raise Failed(f"`claude` can't be run: {e.strerror}") from None
+        try:
+            reply = json.loads(done.stdout)
+        except ValueError:
+            reply = None
+        if not isinstance(reply, dict):
+            reply = {}
+        cost = reply.get("total_cost_usd") or 0
+        self.count(started, cost)
+        answer = reply.get("structured_output")
+        if done.returncode == 0 and not reply.get("is_error") and isinstance(answer, dict) \
+                and isinstance(answer.get("why"), str) and answer.get("answer") in (*rule.do, *ALWAYS):
+            return {"answer": answer["answer"], "why": answer["why"]}, cost
+        said = str(reply.get("result") or "") or done.stderr.decode("utf-8", "replace").strip()
+        raise Failed("Claude gave no valid answer" + (f": {said.splitlines()[-1]}" if said.strip() else ""))

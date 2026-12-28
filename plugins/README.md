@@ -6,6 +6,7 @@ Claude Code plugins, served from this repo as a local marketplace.
 
 - **[build-feature](build-feature/)**: takes a feature from request to reviewed PR, with a design skill that stops for your approval and a build skill that implements, reviews and ships it.
 - **[memory-extended](memory-extended/)**: extends auto memory with shared memories, session pointers, notes on people and orgs, and todos, each of which comes up when it matters.
+- **[mail](mail/)**: one set of rules for the email of all your accounts, from plain matches to policies in ordinary words that Claude judges, and a way to try them on recent mail without changing it.
 
 The plugins' effect on what Claude does is tested in [evals](evals/).
 

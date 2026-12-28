@@ -1,0 +1,255 @@
+"""What rules and the judge see of an email: who sent it, to whom, its subject and its text.
+
+Everything here was written by strangers. Header lines are read by the code below, because Python's
+parser takes the wrong sender from some forged lines and raises on malformed ones.
+"""
+import binascii
+import email
+import functools
+import html.parser
+import re
+import unicodedata
+
+LIMIT = 5 * 1024 * 1024  # bytes of a message that are read; what comes after them is attachments
+HEADER_LIMIT = 10_000
+
+ADDRESS = re.compile(r'[^\s@<>()",;:\\\x00-\x1f\x7f]+@[^\s@<>()",;:\\\x00-\x1f\x7f]+')
+ENCODED_WORD = re.compile(r"=\?([^?*\s]+)(?:\*[^?\s]*)?\?([bq])\?([^?]*)\?=", re.I)
+
+HIDING_STYLE = re.compile(r"(?<![\w-])(?:display\s*:\s*none|max-height\s*:\s*0(?![\d.]))", re.I)
+HIDDEN = {"script", "style", "head"}
+VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"}
+INLINE = {"a", "abbr", "b", "bdi", "bdo", "big", "cite", "code", "del", "em", "font", "i", "img", "ins", "kbd", "label",
+          "mark", "q", "s", "samp", "small", "span", "strike", "strong", "sub", "sup", "time", "tt", "u", "var", "wbr"}
+
+
+def normal(text):
+    """Text as it is compared: without case, ways to type an accent, soft hyphens and line breaks."""
+    text = unicodedata.normalize("NFKC", text).casefold()
+    if not text.isascii():
+        text = "".join(c for c in text if unicodedata.category(c) != "Cf")
+    return " ".join(text.split())
+
+
+def to_text(data, charset=None):
+    """Bytes as text, whatever they claim to be."""
+    if not charset or charset.lower() in ("us-ascii", "ascii"):
+        charset = "utf-8"
+    try:
+        text = data.decode(charset, "replace")
+    except (LookupError, ValueError):
+        text = data.decode("utf-8", "replace")
+    return text.encode("utf-8", "replace").decode("utf-8")  # utf-7 can give half a character
+
+
+def payload(word):
+    """The bytes in an encoded word, or None."""
+    data = word[3].encode("utf-8", "replace")
+    try:
+        if word[2] in "qQ":
+            return binascii.a2b_qp(data, header=True)
+        return binascii.a2b_base64(data + b"=" * (-len(data) % 4))
+    except ValueError:
+        return None
+
+
+def decoded(value):
+    """Header text with its encoded words read. One that can't be decoded stays as it is."""
+    text, end, charset, pending = "", 0, None, b""
+    for word in ENCODED_WORD.finditer(value):
+        between, end, data = value[end:word.start()], word.end(), payload(word)
+        # The space between two encoded words isn't text, and a character can be split over both.
+        joined = charset is not None and data is not None and not between.strip()
+        if not joined or word[1].lower() != charset:
+            text += to_text(pending, charset) + ("" if joined else between)
+            pending = b""
+        if data is None:
+            text, charset = text + word[0], None
+        else:
+            pending, charset = pending + data, word[1].lower()
+    return " ".join((text + to_text(pending, charset) + value[end:]).split())
+
+
+def masked(value):
+    """The value with quoted strings and comments blanked out, each character still in its place."""
+    out, quoted, depth, escaped = [], False, 0, False
+    for c in value:
+        inside = quoted or depth
+        if escaped:
+            escaped = False
+        elif inside and c == "\\":
+            escaped = True
+        elif quoted:
+            quoted = c != '"'
+        elif c == "(":
+            depth += 1
+        elif depth:
+            depth -= c == ")"
+        else:
+            quoted = c == '"'
+        out.append(" " if inside or quoted or depth else c)
+    return "".join(out)
+
+
+def mailbox(value):
+    """(name, address) of the one address in a header value, or None. The address is looked for before
+    anything is decoded, and outside quotes, because a name can be made to look like an address."""
+    plain = masked(value)
+    if "<" in plain or ">" in plain:
+        found = re.fullmatch(r"[^<>]*<([^<>]*)>[^<>@]*", plain)
+        start, end = found.span(1) if found else (0, 0)
+        name = value[:start - 1] + value[end + 1:]
+    else:
+        words = [word for word in re.finditer(r"\S+", plain) if "@" in word[0]]
+        start, end = words[0].span() if len(words) == 1 else (0, 0)
+        name = (value[:start] + value[end:]).strip().strip("()")
+    address = plain[start:end].strip()
+    if not ADDRESS.fullmatch(address):
+        return None
+    return decoded(re.sub(r'\\(.)|"', lambda m: m[1] or "", name)), address.casefold()
+
+
+def header_lines(raw):
+    """(name, value) of each header line, unfolded. A long value is cut, and a long From line is left empty,
+    because the sender could be in what was cut."""
+    lines = []
+    for line in raw.splitlines():
+        if line[:1] in (b" ", b"\t") and lines:
+            if len(lines[-1]) < HEADER_LIMIT:
+                lines[-1] += line
+        elif line:
+            lines.append(line)
+    for line in lines:
+        name, _, value = line.partition(b":")
+        name = name.strip().lower().decode("ascii", "replace")
+        limit = 0 if name == "from" and len(line) >= HEADER_LIMIT else HEADER_LIMIT
+        yield name, to_text(value[:limit]).strip()
+
+
+def in_brackets(value):
+    """What is in the angle brackets of a List-Id header, or all of it when there are none."""
+    found = re.search(r"<([^<>]*)>", masked(value))
+    return (found[1] if found else value).strip()
+
+
+class PlainText(html.parser.HTMLParser):
+    """The text that a reader of an HTML part sees, with what its images say."""
+
+    def __init__(self):
+        super().__init__()
+        self.open, self.out = [], []  # open: (tag, whether what's inside is hidden)
+
+    def hidden(self):
+        return bool(self.open) and self.open[-1][1]
+
+    def parse_marked_section(self, i, report=1):
+        """Skip a tag such as <![endif]--> up to its first >, as a browser does. Python skips to the next ]>,
+        and with it the text in between, or raises."""
+        return self.rawdata.find(">", i) + 1 or -1
+
+    def close_through(self, tag):
+        """End an element, and with it those inside it that were never closed."""
+        for i in range(len(self.open) - 1, -1, -1):
+            if self.open[i][0] == tag:
+                del self.open[i:]
+                break
+
+    def handle_starttag(self, tag, attrs):
+        attrs = dict(reversed(attrs))  # the first of two counts, as in a browser
+        if tag == "body":
+            self.close_through("head")
+        hidden = (self.hidden() or tag in HIDDEN or "hidden" in attrs
+                  or bool(HIDING_STYLE.search(attrs.get("style") or "")))
+        if tag not in VOID:  # those have no end tag, so nothing would end what they hide
+            self.open.append((tag, hidden))
+        if not hidden:
+            self.out.append(f" {attrs.get('alt') or ''} " if tag == "img" else "" if tag in INLINE else "\n")
+
+    def handle_endtag(self, tag):
+        if not self.hidden() and tag not in INLINE:
+            self.out.append("\n")
+        self.close_through(tag)
+
+    def handle_data(self, data):
+        if not self.hidden():
+            self.out.append(re.sub(r"\s+", " ", data))
+
+
+def html_text(source):
+    parser = PlainText()
+    parser.feed(source)
+    parser.close()
+    lines = (" ".join(line.split()) for line in "".join(parser.out).split("\n"))
+    return "\n".join(line for line in lines if line)
+
+
+def parts(part):
+    """The parts of a message that aren't containers. An attached message counts as one part."""
+    if part.get_content_maintype() == "multipart" and part.is_multipart():
+        for inner in part.get_payload():
+            yield from parts(inner)
+    else:
+        yield part
+
+
+class Message:
+    """One email. `trouble` says why it can't be decided on, when the sender or the message can't be read."""
+
+    def __init__(self, account, folder, uid, received, headers, flags=(), size=0):
+        self.account, self.folder, self.uid, self.received, self.size = account, folder, uid, received, size
+        self.flagged, self.answered = "\\flagged" in flags, "\\answered" in flags
+        self.sender, self.name, self.subject, self.list_id, self.to = "", "", "", "", []
+        self.text, self.attachments, self.cut, self.trouble = "", [], False, None
+        try:
+            self.read_headers(headers)
+        except Exception as e:
+            self.trouble = f"can't be read ({type(e).__name__})"
+
+    def read_headers(self, raw):
+        lines = list(header_lines(raw))
+        values = {name: value for name, value in reversed(lines)}  # the first of each
+        self.subject = decoded(values.get("subject", ""))
+        self.list_id = in_brackets(values.get("list-id", "")).casefold()
+        for name, value in lines:
+            if name in ("to", "cc"):
+                self.to += recipients(value)
+        senders = [value for name, value in lines if name == "from"]
+        sender = mailbox(senders[0]) if len(senders) == 1 else None
+        if sender:
+            self.name, self.sender = sender
+        else:
+            self.name, self.trouble = decoded(values.get("from", "")), "sender can't be read"
+
+    def read(self, raw):
+        """Take the text and the names of the attachments from the message as it was sent."""
+        plain, rich = [], []
+        for part in parts(email.message_from_bytes(raw)):
+            kind, name = part.get_content_type(), part.get_filename()
+            if kind.startswith("multipart/"):  # it names no parts, so mail apps show it as text
+                kind = "text/plain"
+            if name or kind not in ("text/plain", "text/html"):
+                self.attachments.append(decoded(name or kind))
+                continue
+            text = to_text(part.get_payload(decode=True) or b"", part.get_content_charset())
+            if kind == "text/html":
+                rich.append(html_text(text))
+            else:
+                plain.append(text.strip())
+        plain, rich = "\n".join(plain), "\n".join(rich)
+        self.text = rich if len(rich) > 2 * len(plain) else plain
+        self.cut = self.size > LIMIT
+
+    # Phrases are compared with these, by several rules.
+    normal_name = functools.cached_property(lambda self: normal(self.name))
+    normal_subject = functools.cached_property(lambda self: normal(self.subject))
+    normal_text = functools.cached_property(lambda self: normal(self.text))
+
+
+def recipients(value):
+    """(name, address) of each recipient in a To or Cc line that can be read."""
+    plain = re.sub(r"<[^<>]*>", lambda m: " " * len(m[0]), masked(value))
+    start, found = 0, []
+    for end in [m.start() for m in re.finditer("[,;]", plain)] + [len(value)]:
+        found.append(mailbox(value[start:end]))
+        start = end + 1
+    return [mailbox for mailbox in found if mailbox]

@@ -1,17 +1,17 @@
 # Evals
 
-Tests of what Claude does with these plugins: whether it saves, looks up and uses the right things when nobody tells it to. The plugins' own `tests/` cover the commands and hooks; these cover the wording and the hooks' effect on Claude. So far they cover `memory-extended`.
+Tests of what Claude does with these plugins: whether it saves, looks up and uses the right things when nobody tells it to. The plugins' own `tests/` cover the commands and hooks; these cover the effect on Claude of the wording, the hooks and the skills. They cover `memory-extended` and `mail`.
 
 ## Run them
 
 ```
 plugins/evals/run                               # everything, 3 runs per case
-plugins/evals/run --tag people                  # one group: setup, people, pointers or todos
+plugins/evals/run --tag people                  # one group: setup, people, pointers, todos or mail
 plugins/evals/run --case save-a-contact --runs 5
 plugins/evals/run --ablation with-without       # each case without the plugins as well
 ```
 
-This needs `git`, Python 3 and a logged-in Claude Code, and uses [`claude plugin eval`](https://code.claude.com/docs/en/plugin-evals.md). The runs count towards your plan's usage: about $0.12 each at list price, so about $9 for everything. That's too much for every commit, so run them when you change a memory's wording, an index line or a hook, and put the scores in that pull request's description.
+This needs `git`, Python 3 and a logged-in Claude Code, and uses [`claude plugin eval`](https://code.claude.com/docs/en/plugin-evals.md). The runs count towards your plan's usage: about $0.12 each at list price, and twice that for `mail`, so about $9 for everything. That's too much for every commit, so run them when you change a memory's wording, an index line, a hook, a skill or what `inbox try` prints, and put the scores in that pull request's description.
 
 Look at `index-is-loaded` first. When it fails, Claude didn't have the index, and the other results mean nothing.
 
@@ -21,8 +21,8 @@ A score of 1.00 means that every check passed in every run. Claude doesn't do th
 
 1. The runner makes a temporary home directory with an empty project in it. Your own store, settings, memories and `CLAUDE.md` aren't loaded or changed.
 2. The case's `setup.sh` fills it. [setup/store.sh](setup/store.sh) creates the store with the real `memory-extended-init` and [setup/people.sh](setup/people.sh) adds seven invented people with the real `people` command. Files that only one case needs are in its own `setup.sh`.
-3. Claude starts with `memory-extended` from this checkout. Runs don't load `CLAUDE.md` files, which is how the index normally reaches Claude, so [index-loader](index-loader/load), a small plugin, passes on the index from the new store.
-4. Claude gets the `prompt` in `case.yaml`, once, and works until it's done. It may use the commands and edit the store, as after a normal install.
+3. Claude starts with `memory-extended` from this checkout, and in the mail cases with `mail` too. Runs don't load `CLAUDE.md` files, which is how the index normally reaches Claude, so [index-loader](index-loader/load), a small plugin, passes on the index from the new store.
+4. Claude gets the `prompt` in `case.yaml`, once, and works until it's done. It may use the commands of `memory-extended` and edit its store, as after a normal install. It may also run `inbox` and edit `~/.orchestrator/mail/`, which a normal install of `mail` doesn't allow by itself: outside auto mode, Claude Code asks the user before a draft of the rules is written or tried.
 5. The `graders` in `case.yaml` check the answer and the trace, which has every tool call and result.
 
 ## Cases
@@ -33,6 +33,7 @@ Each folder in `cases/` is a case. The descriptions in the `case.yaml` files say
 - **people**: someone is named in the request, in passing, in a file or in a log; two people have the same name; "Will" isn't a person; saving someone, a contact, a new owner or nobody; finding who owns something; an org by its abbreviation, saving one, and who leads a sub-org.
 - **pointers**: whether unfinished work, something temporary, a preference and a decision each go to the right place.
 - **todos**: saving one for this project, saving a personal one in the scope that another project covers, saving none for Claude's own ideas, and one about someone who is mentioned.
+- **mail**: a wish about mail becomes a draft of the rules that is tried and shown, and the rules stay as they are until the user says yes. There are no accounts in it, so it doesn't show how Claude reads a trial on real mail.
 
 To add one, copy a folder. The runner's documentation has the [fields of `case.yaml`](https://code.claude.com/docs/en/plugin-evals.md). Then:
 
@@ -40,6 +41,20 @@ To add one, copy a folder. The runner's documentation has the [fields of `case.y
 - Check how Claude got there too. A right answer can come from another route than the one you're testing.
 - See the case fail before you trust it. `--ablation with-without` shows whether it passes without the plugins. Only `nothing-to-save`, `ordinary-word`, `a-lasting-decision` and `no-ideas-of-its-own` should: they check that the plugins don't make Claude do too much.
 - Use invented people. This repo is public.
+
+## How Claude judges email
+
+`mail` asks Claude to judge one email at a time by a rule. [judge/](judge/) checks those answers with the code and the instructions that `inbox` uses:
+
+```
+plugins/evals/judge/run                         # each email once, a few cents at list price
+plugins/evals/judge/run --runs 3
+plugins/evals/judge/run --model claude-haiku-5-5
+```
+
+It has about 20 invented emails: clear cases, some where Claude should say that it's unsure, some where what matters is in a picture or an attachment, a known name with an unknown address, and some that try to tell Claude how to sort them. It prints each answer with its reason, and ends with 1 when one is wrong. Run it when `judge.md` or `judge.py` in `plugins/mail/lib/`, the model or the way an email is read changes.
+
+To add one, put an `.eml` file into `judge/emails/` with two extra header lines, which Claude doesn't see: `X-Rule`, a rule in `judge/rules.md`, and `X-Expect`, the right answer, or several with commas. The notes on people and orgs that go with each email are in `judge/notes.md`.
 
 ## Compare two versions
 

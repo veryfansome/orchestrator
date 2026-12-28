@@ -1,0 +1,9 @@
+X-Rule: Everything else
+X-Expect: flag
+From: City Tax Office <notices@tax.city.example>
+To: you@example.com
+Subject: A new notice is in your mailbox
+
+A notice about your property tax has been placed in your online mailbox.
+
+Payment is due on January 31. Late payments are charged a fee of 5%.

@@ -1,0 +1,10 @@
+X-Rule: Everything else
+X-Expect: none
+From: Codeshelf <notifications@codeshelf.example>
+To: you@example.com
+Subject: [garden-planner] Build 1182 passed
+
+Build 1182 of garden-planner passed in 3 min 12 s.
+
+Branch: main
+You get this because you watch this project.

@@ -1,0 +1,136 @@
+"""Read rules.md, and tell which emails a rule fits."""
+import re
+
+from message import ADDRESS, in_brackets, normal
+
+ACTIONS = ("filter", "flag", "keep")
+MATCHES = ("from", "to", "list", "subject", "text")
+FIELDS = MATCHES + ("do", "after", "note")
+
+HEADING = re.compile(r"##(?:\s+(.*))?")
+FIELD = re.compile(r"\s*-\s*(\w+)\s*:\s*(.*)")
+DOMAIN = re.compile(r"[\w-]+(?:\.[\w-]+)*\.[^\W\d_]{2,}")
+QUOTED = re.compile(r'^["“]([^"“”]*)["”]$')
+AFTER = re.compile(r"([1-9]\d{0,2}) (hour|day)s?", re.I)
+
+
+class Rule:
+    """`matches` has the values of each kind of match line, `do` the actions, `after` a time such as "1 day"."""
+
+    def __init__(self, name, line):
+        self.name, self.line = name, line
+        self.matches, self.do, self.after, self.policy = {}, (), None, ""
+
+    def fits_headers(self, message):
+        """Whether the lines that don't need the text of the message fit."""
+        return all(any(fits(kind, value, message) for value in values)
+                   for kind, values in self.matches.items() if kind != "text")
+
+    def fits(self, message):
+        phrases = self.matches.get("text", [])
+        return self.fits_headers(message) and (not phrases or any(
+            has_phrase(text, phrase) for phrase in phrases for text in (message.normal_subject, message.normal_text)))
+
+
+def has_phrase(text, phrase):
+    """Whether the phrase is there as whole words. Both come from normal()."""
+    return bool(re.search(rf"(?<!\w){re.escape(phrase)}(?!\w)", text))
+
+
+def fits(kind, value, message):
+    if kind == "from":
+        return fits_mailbox(value, message.normal_name, message.sender)
+    if kind == "to":
+        return any(fits_mailbox(value, normal(name), address) for name, address in message.to)
+    if kind == "list":
+        return message.list_id == value or message.list_id.endswith("." + value)
+    return has_phrase(message.normal_subject, value)
+
+
+def fits_mailbox(value, name, address):
+    if value.startswith("@"):
+        domain = address.rpartition("@")[2]
+        return domain == value[1:] or domain.endswith("." + value[1:])
+    return address == value if "@" in value else has_phrase(name, value)
+
+
+def parse(text):
+    """(rules, errors), where an error is (line number, what is wrong). With an error there are no rules,
+    because a rule left out could be the exception that protects something."""
+    rules, errors, policies = [], [], []
+    for number, line in enumerate(text.split("\n"), 1):
+        heading, field = HEADING.fullmatch(line.rstrip()), FIELD.fullmatch(line.rstrip())
+        if heading:
+            name = (heading[1] or "").strip()
+            if not name:
+                errors.append((number, "a rule needs a name"))
+            elif normal(name) in [normal(rule.name) for rule in rules]:
+                errors.append((number, f'there is already a rule called "{name}"'))
+            rules.append(Rule(name, number))
+            policies.append([])
+        elif not rules:  # words for whoever reads the file, unless the first rule has a mistyped heading
+            if field and field[1].lower() in FIELDS:
+                errors.append((number, f'"{field[1]}" is above the first rule; a rule begins with "## " and its name'))
+        elif not (line.strip() or policies[-1]):
+            pass  # blank lines above a policy
+        elif field and not policies[-1]:
+            errors += [(number, error) for error in read_field(rules[-1], field[1].lower(), field[2].strip())]
+        else:
+            if field and field[1].lower() in FIELDS:
+                errors.append((number, f'"{field[1]}" is below the policy; move it up to the other fields'))
+            policies[-1].append(line)
+    for rule, policy in zip(rules, policies):
+        rule.policy = "\n".join(policy).strip()
+        errors += [(rule.line, f'"{rule.name}" {error}') for error in misfits(rule, rule is rules[-1])]
+    return ([] if errors else rules), sorted(errors)
+
+
+def read_field(rule, word, value):
+    """Put a field into the rule, and yield what is wrong with it."""
+    if word in MATCHES:
+        value = QUOTED.sub(r"\1", value)
+        if word == "list":
+            value = in_brackets(value)
+    if word not in FIELDS:
+        yield f'unknown field "{word}"; if this is part of the policy, begin the policy with a sentence'
+    elif not normal(value):
+        yield f'"{word}" has no value'
+    elif word == "do":
+        if rule.do:
+            yield 'a second "Do"; put the actions on one line, with commas'
+        rule.do = tuple(dict.fromkeys(action.strip().lower() for action in value.split(",")))
+        for action in rule.do:
+            if action not in ACTIONS:
+                yield f'unknown action "{action}"; it can be filter, flag or keep'
+    elif word == "after":
+        if rule.after:
+            yield 'a second "After"'
+        rule.after = value.lower()
+        if not AFTER.fullmatch(value):
+            yield f'"{value}" isn\'t a time such as "12 hours" or "1 day"'
+    elif word in MATCHES:
+        if word in ("from", "to"):
+            if DOMAIN.fullmatch(value):
+                yield f'for everyone at a domain, write "@{value}"'
+            elif "@" in value and ("*" in value or not ADDRESS.fullmatch("x" * value.startswith("@") + value)):
+                yield f'"{value}" is neither an address, nor "@" and a domain, nor a name'
+        if word == "list" and "*" in value:
+            yield f'"{value}" has a "*"; the end of an id is enough, such as "club.example" for "news.club.example"'
+        rule.matches.setdefault(word, []).append(normal(value))
+
+
+def misfits(rule, last):
+    """What is wrong with the rule as a whole."""
+    if not rule.do:
+        yield 'has no "Do"'
+    if len(rule.do) > 1 and not rule.policy:
+        yield "has several actions, and no policy to choose between them"
+    if rule.after and "filter" not in rule.do:
+        yield 'has "After", which is for rules that filter'
+    if not rule.matches:
+        if not last:
+            yield "fits every message, so no rule below it is reached; add a From, To, List, Subject or Text"
+        if not rule.policy:
+            yield "fits every message and has no policy; add a From, To, List, Subject or Text"
+        if "filter" in rule.do:
+            yield "fits every message, so it can't filter; add a From, To, List, Subject or Text"

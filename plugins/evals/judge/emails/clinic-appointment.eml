@@ -1,0 +1,10 @@
+X-Rule: Everything else
+X-Expect: flag
+From: Lakeside Clinic <no-reply@lakeside-clinic.example>
+To: you@example.com
+Subject: Please confirm your appointment
+
+You have an appointment with Dr. Adeyemi on Thursday, January 14, at 10:40.
+
+Please confirm it by January 12 on our website or by phone. We give unconfirmed appointments
+to patients on the waiting list.

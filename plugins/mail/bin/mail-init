@@ -1,0 +1,113 @@
+#!/usr/bin/env python3
+"""Set up your email accounts for the mail rules, or remove what setup made.
+
+  mail-init <address>... [--host <host>]    add accounts, and say how to store their passwords
+  mail-init --uninstall                     remove the passwords, the accounts and the saved answers
+
+Setup creates ~/.orchestrator/mail/ with rules.md to start from. It is safe to run again: rules and
+accounts that are there stay as they are, except for a host that you name with --host. The host of
+iCloud and Gmail addresses is known. Another domain needs --host, which can end in :<port>.
+"""
+import argparse
+import os
+import re
+import shutil
+import sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+sys.path.insert(0, os.path.join(ROOT, "lib"))
+import store
+from store import Trouble
+
+ICLOUD = ("icloud", "imap.mail.me.com", "https://account.apple.com, under Sign-In and Security")
+GMAIL = ("gmail", "imap.gmail.com", "https://myaccount.google.com/apppasswords")
+PROVIDERS = {"icloud.com": ICLOUD, "me.com": ICLOUD, "mac.com": ICLOUD, "gmail.com": GMAIL}
+
+ADDRESS = re.compile(r"[\w.+'-]+@([\w-]+(?:\.[\w-]+)+)", re.A)
+HOST = re.compile(r"[\w.-]+(:\d+)?", re.A)
+
+
+def domain(address):
+    return address.rpartition("@")[2].lower()
+
+
+def setup(addresses, host):
+    config = store.config()  # before anything is written, since it can't be replaced when it can't be read
+    known = {account["address"].lower(): account for account in config["accounts"]}
+    names = {account["name"] for account in config["accounts"]}
+    for address in dict.fromkeys(addresses):
+        if address.lower() in known:
+            known[address.lower()]["host"] = host or known[address.lower()]["host"]
+            continue
+        name, usual_host, _ = PROVIDERS.get(domain(address), (domain(address), None, None))
+        if name in names:
+            name = address
+        names.add(name)
+        known[address.lower()] = account = {"name": name, "address": address, "host": host or usual_host}
+        config["accounts"].append(account)
+    store.save_config(config)
+    rules = store.path("rules.md")
+    if not os.path.exists(rules):
+        shutil.copyfile(os.path.join(ROOT, "templates", "rules.md"), rules)
+        print(f"Created {rules}")
+    for address in dict.fromkeys(addresses):
+        account = known[address.lower()]
+        page = PROVIDERS.get(domain(address), (None, None, "your provider's website"))[2]
+        print(f"\n{account['name']} ({account['host']})\n"
+              f"  1. Create an app-specific password: {page}\n"
+              "  2. In your own terminal, run this and paste the password when it asks:\n"
+              f"     {store.add_command(account['address'])}")
+    print("\nThen `inbox check` shows whether it works.")
+    return 0
+
+
+def uninstall():
+    """The passwords first. They are found by the service, so one of an account that isn't in config.json goes too."""
+    done = 0
+    for _ in range(50):
+        code, _, error = store.security("delete-generic-password", "-s", store.SERVICE, limit=60)
+        if code != 0:
+            break
+        done += 1
+    print(f"Removed {done} {'password' if done == 1 else 'passwords'} from the keychain.")
+    refused = code != store.NO_ITEM
+    if refused:
+        print(f'The keychain has more items called "{store.SERVICE}" and didn\'t remove them ({error}). '
+              "You can delete them in Keychain Access.")
+    for name in ("config.json", "answers.jsonl", "draft.md"):
+        if os.path.exists(store.path(name)):
+            os.remove(store.path(name))
+            print(f"Removed {store.path(name)}")
+    print(f"Your rules stay in {store.path('rules.md')}. The app-specific passwords still work until you revoke them "
+          "at your provider.")
+    return 1 if refused else 0
+
+
+def main():
+    parser = argparse.ArgumentParser(prog="mail-init", description=__doc__, usage=argparse.SUPPRESS,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("addresses", nargs="*", metavar="address")
+    parser.add_argument("--host", help="the IMAP server, for one address")
+    parser.add_argument("--uninstall", action="store_true", help="remove what setup made, but not your rules")
+    args = parser.parse_args()
+    if args.uninstall and not args.addresses and not args.host:
+        return uninstall()
+    if args.uninstall or not args.addresses:
+        parser.error("give one or more addresses, or --uninstall alone")
+    for address in args.addresses:
+        if not ADDRESS.fullmatch(address):
+            parser.error(f"{address} isn't an email address")
+        if not args.host and domain(address) not in PROVIDERS:
+            parser.error(f"the server of {domain(address)} isn't known; name it with --host")
+    if args.host and len(args.addresses) > 1:
+        parser.error("--host is for one address at a time")
+    if args.host and not HOST.fullmatch(args.host):
+        parser.error(f"{args.host} isn't a host, or a host and :<port>")
+    return setup(args.addresses, args.host)
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except (Trouble, OSError) as e:
+        sys.exit(f"mail-init: {e}")
