@@ -363,7 +363,8 @@ class TodosTest(StoreTest):
         page = (self.store / "browse.html").read_text()
         [data] = [line for line in page.split("\n") if line.startswith("const { project, made, records } = ")]
         records = {r["title"]: r for r in json.loads(data.partition(" = ")[2].rstrip(";"))["records"]}
-        self.assertEqual(set(records), {"Priya Natarajan", "Ask about the schedule", "Fix the build"})
+        self.assertEqual({title for title, r in records.items() if r["kind"] != "Usage"},
+                         {"Priya Natarajan", "Ask about the schedule", "Fix the build"})
         todo = records["Ask about the schedule"]
         self.assertEqual((todo["kind"], todo["about"]), ("Todos", "Due 2027-03-01 · Soon"))
         self.assertEqual(todo["links"], {"- About: people/priya-natarajan.md": ["people/priya-natarajan.md"] * 2})

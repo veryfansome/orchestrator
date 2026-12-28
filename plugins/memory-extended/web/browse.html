@@ -57,7 +57,8 @@ code.block { display: block; padding: 10px 12px }
 const { project, made, records } = "DATA";
 const MOST = 500;  // rows in the list, so that typing stays quick with thousands of people
 const KINDS = ["All", "Shared", "Project", "People", "Orgs", "Todos", "Pointers"];
-if (records.some(r => r.problem)) KINDS.push("Problems");
+for (const [kind, isIn] of [["Usage", r => r.kind === "Usage"], ["Problems", r => r.problem]])
+  if (records.some(isIn)) KINDS.push(kind);
 
 const $ = id => document.getElementById(id);
 let kind = "All", current, shown = [];
@@ -69,7 +70,7 @@ function el(tag, text, className) {
   return e;
 }
 
-const isKind = (r, kind) => kind === "All" || (kind === "Problems" ? r.problem : r.kind === kind);
+const isKind = (r, kind) => kind === "Problems" ? r.problem : kind === "All" ? r.kind !== "Usage" : r.kind === kind;
 const facts = r => el("small", [r.kind, r.type !== r.kind.toLowerCase() && r.type, r.date].filter(Boolean).join(" · "));
 
 function link(r, text) {
@@ -86,7 +87,7 @@ function format(text, links = {}) {
     if (part.startsWith("```")) return el("code", part.replace(/^.*\n|\n?```$/g, ""), "block");
     if (/^`.+`$/.test(part)) return el("code", part.slice(1, -1));
     if (/^\*\*.+\*\*$/.test(part)) return el("strong", part.slice(2, -2));
-    const linked = /^\[\[.+\]\]$/.test(part) && records.find(r => r.title === part.slice(2, -2));
+    const linked = /^\[\[.+\]\]$/.test(part) && records.find(r => [r.title, r.names?.[0]].includes(part.slice(2, -2)));
     if (linked) return link(linked, linked.title);
     const [name, key] = Object.hasOwn(links, part) ? links[part] : [];
     const other = key && records.find(r => r.names?.includes(key));
@@ -133,6 +134,7 @@ function show(r) {
     about.append(...format(r.about));
     $("record").append(about);
   }
+  if (r.usage) $("record").append(el("p", r.usage, "about"));
   $("record").append(text, linking(r, "Belongs to it", other => other.kind !== "Todos"),
     linking(r, "Open todos", other => other.kind === "Todos"), copy, " ", path);
   $("record").scrollTop = 0;

@@ -2,7 +2,8 @@
 """Open a page with the shared memories, people, orgs, and this project's memories, todos and pointers.
 
 The page is a snapshot, made anew each time in ~/.orchestrator/memory-extended/browse.html. It has
-everything in it and loads nothing. Memories and todos of other projects are left out.
+everything in it and loads nothing. Memories and todos of other projects are left out. How often people
+and orgs come up is counted from the transcripts of all projects.
 """
 import argparse
 import importlib.machinery
@@ -20,6 +21,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "lib"))
 import entries
 import todos
+import usage
 
 STORE = Path.home() / ".orchestrator/memory-extended"
 PAGE = STORE / "browse.html"
@@ -126,14 +128,34 @@ def pointers(module):
             for p in module.recent()]
 
 
+def usage_records(found):
+    """What is known about usage. Those that were found each get the line about them."""
+    if not any(map(entries.is_there, entries.FOLDERS)):
+        return []
+    now = time.time()
+    try:
+        about, summaries = usage.usage(CLAUDE)
+    except Exception as error:  # whatever it is, the rest of the page is still useful
+        known = isinstance(error, usage.Uncounted)
+        problem = str(error) if known else f"Can't count ({type(error).__name__}: {error})."
+        return [record("Usage", "Usage", usage.SAVED, "", when=now, problem=problem)]
+    for r in found:
+        r["usage"] = about.get(r["names"][0], "")
+    return [record("Usage", title, usage.SAVED, text, summary, when=now) for title, summary, text in summaries]
+
+
 def main():
     argparse.ArgumentParser(prog="memory-browse", description=__doc__,
                             formatter_class=argparse.RawDescriptionHelpFormatter).parse_args()
     module = load_pointers()
     project = module.project()
-    records = (memories(STORE, "Shared") + memories(project_memory(project), "Project")
-               + notes("people", "People") + notes("orgs", "Orgs")
-               + notes("todos", "Todos", todos.covered(project)) + pointers(module))
+    known = notes("people", "People") + notes("orgs", "Orgs")
+    records = memories(STORE, "Shared") + memories(project_memory(project), "Project") + known
+    for r in records:
+        date = usage.passed(f"{r['about']}\n{r['text']}", r["time"])
+        if date and not r["problem"]:
+            r["problem"] = f"Mentions {date}, which has passed since this was last changed."
+    records += notes("todos", "Todos", todos.covered(project)) + pointers(module) + usage_records(known)
     records.sort(key=lambda r: r["time"], reverse=True)
     for r in records:
         r["date"] = time.strftime("%Y-%m-%d", time.localtime(r.pop("time")))
@@ -142,10 +164,7 @@ def main():
     # Without "<", nothing in a memory can end the script that holds the data.
     page = read(HERE.parent / "web/browse.html").replace('"DATA"', data.replace("<", "\\u003c"))
     STORE.mkdir(parents=True, exist_ok=True)
-    if PAGE.exists():
-        PAGE.unlink()
-    with open(os.open(PAGE, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w", encoding="utf-8") as f:
-        f.write(page)
+    usage.write(PAGE, page)
 
     def count(kind):
         return sum(r["kind"] == kind for r in records)

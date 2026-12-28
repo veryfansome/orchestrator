@@ -513,9 +513,9 @@ def recall():
             new[query] = rest
     hints = lines(new) if delivers else []
     # Text that is only displayed can name a file, but can't bring up the todos about it.
-    done = [query for query in hits if query not in new and delivers]
-    done += [query for _, queries in hints[:MAX_LISTED] for query in queries]
-    rows = [(*query, 1) for query in done] + [(*query, 0) for query in new if not delivers]
+    seen_itself = [query for query in hits if query not in new and delivers]
+    rows = [(*query, 1) for _, queries in hints[:MAX_LISTED] for query in queries]
+    rows += [(*query, 2) for query in seen_itself] + [(*query, 0) for query in new if not delivers]
     open_todos = []
     if delivers:
         about = {file for files in hits.values() if len(files) <= MAX_LISTED for file in files}
