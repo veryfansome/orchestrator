@@ -53,12 +53,16 @@ def private_file(name, flags):
     return os.fdopen(os.open(path(name), flags | os.O_WRONLY | os.O_CREAT, 0o600), "w", encoding="utf-8")
 
 
-def save_config(config):
+def replace(name, text):
+    """Write a file in one step, so that it's never there in part."""
     make_folder()
-    with private_file("config.json.tmp", os.O_TRUNC) as f:
-        json.dump(config, f, indent=2, ensure_ascii=False)
-        f.write("\n")
-    os.replace(path("config.json.tmp"), path("config.json"))
+    with private_file(name + ".tmp", os.O_TRUNC) as f:
+        f.write(text)
+    os.replace(path(name + ".tmp"), path(name))
+
+
+def save_config(config):
+    replace("config.json", json.dumps(config, indent=2, ensure_ascii=False) + "\n")
 
 
 def security(*args, limit):

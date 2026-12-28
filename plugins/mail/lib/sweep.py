@@ -16,15 +16,6 @@ class Decision:
         self.outcome, self.rule, self.why, self.asked, self.down = outcome, rule, why, asked, down
 
 
-def needs_text(message, rules):
-    """Whether the rules can't be told without the text. If the first rule whose headers fit doesn't fit
-    after all, the text is there for those below it."""
-    for rule in rules:
-        if rule.fits_headers(message):
-            return bool(rule.policy or "text" in rule.matches)
-    return False
-
-
 def first_fit(message, rules):
     """The first rule that fits, before any policy is asked."""
     return next((rule for rule in rules if rule.fits(message)), None)

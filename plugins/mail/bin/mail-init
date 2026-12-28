@@ -74,7 +74,7 @@ def uninstall():
     if refused:
         print(f'The keychain has more items called "{store.SERVICE}" and didn\'t remove them ({error}). '
               "You can delete them in Keychain Access.")
-    for name in ("config.json", "answers.jsonl", "draft.md"):
+    for name in ("config.json", "answers.jsonl", "draft.md", "mail.json", "mail.json.tmp"):
         if os.path.exists(store.path(name)):
             os.remove(store.path(name))
             print(f"Removed {store.path(name)}")

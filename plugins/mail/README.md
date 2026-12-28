@@ -105,14 +105,17 @@ A person writing to me who expects an answer, or anything I'd be sorry to see a 
 inbox try                                       # the last 7 days
 inbox try --days 14
 inbox try ~/.orchestrator/mail/draft.md         # what a changed copy would do differently
+inbox try --download                            # get the mail again
 inbox try --fresh                               # ask Claude again about messages it has judged
 ```
 
-It reads the inbox and the Trash of each account, because the Trash has what you threw away yourself, and lists the messages by what would happen to them. The costly mistakes come first: what would be filtered and is still in your inbox. Then come those that Claude was unsure about and those that couldn't be judged, which stay where they are.
+The first trial downloads the inbox and the Trash of each account, because the Trash has what you threw away yourself. That can take a few minutes. Later trials run on that copy, without asking the servers, so a difference between two trials comes from the rules and not from new mail. Each says when the mail was downloaded. It's downloaded again with `--download`, and when you ask for more days or have added an account.
+
+A trial lists the messages by what would happen to them. The costly mistakes come first: what would be filtered and is still in your inbox. Then come those that Claude was unsure about and those that couldn't be judged, which stay where they are.
 
 With a changed copy it shows the lines that differ and the messages that would end up differently.
 
-Claude's answers are saved, so trying again asks only what it hasn't answered yet: about new messages, and where a rule's name, `Do` or policy changed or a message reaches it for the first time. The mail itself is read again each time, which can take a few minutes for two weeks. A note that you add on someone counts for mail that hasn't been judged yet, unless you use `--fresh`.
+Claude's answers are saved, so trying again asks only what it hasn't answered yet: about new messages, and where a rule's name, `Do` or policy changed or a message reaches it for the first time. A note that you add on someone counts for mail that hasn't been judged yet, unless you use `--fresh`.
 
 When you tell Claude to change a rule, it writes a draft, tries it, and shows you both before it changes `rules.md`.
 
@@ -131,14 +134,15 @@ To send less, put plain rules above the policies, and leave out the last rule wi
 ├── rules.md        your rules
 ├── draft.md        a changed copy that Claude is trying
 ├── config.json     the accounts, and the model that judges
+├── mail.json       the mail that trials run on; can be deleted
 └── answers.jsonl   what Claude answered and why, by a hash of the question; can be deleted
 ```
 
-The passwords are in the login keychain, under `orchestrator-mail`. The text of your mail isn't stored. Claude's reasons in `answers.jsonl` can mention what a message was about, and what `inbox try` prints in a conversation is in that session's transcript.
+The passwords are in the login keychain, under `orchestrator-mail`. `mail.json` has the senders, recipients, subjects, texts and names of attachments of the days you last tried rules on, in plain text that only your user account can read. It stays until the next download replaces it or you delete it, and backups such as Time Machine include it. Claude's reasons in `answers.jsonl` can mention what a message was about, and what `inbox try` prints in a conversation is in that session's transcript.
 
 ## Limits
 
-- Whatever runs as you can read the passwords from the keychain, Claude's sessions included. An app-specific password can be revoked and isn't the one of your account.
+- Whatever runs as you can read the passwords from the keychain and the mail in `mail.json`, Claude's sessions included. The skill tells Claude not to open that file, and no code enforces it. An app-specific password can be revoked and isn't the one of your account.
 - That Claude waits for your yes before it changes `rules.md` is an instruction to it. No code enforces it.
 - Outside auto mode, Claude Code asks before a draft is written or tried. To stop that for trials, add `Bash(inbox *)` under `/permissions`.
 - A policy is about one message. "Until a newer one arrives" can't be judged.
