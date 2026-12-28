@@ -49,7 +49,7 @@ class BrowseTest(unittest.TestCase):
         self.page = (self.store / "browse.html").read_text()
         data = json.loads(re.search(r"^const \{ project, made, records \} = (.*);$", self.page, re.M)[1])
         self.assertEqual(data["project"], str(self.repo))
-        return {r["title"]: r for r in data["records"]}
+        return {r["title"]: r for r in data["records"] if r["kind"] != "Usage"}
 
     def test_every_kind_is_listed(self):
         self.save(self.store, "small-prs")

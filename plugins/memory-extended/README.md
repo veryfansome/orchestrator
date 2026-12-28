@@ -40,10 +40,11 @@ Setup does three things, and is safe to re-run:
 ├── orgs/              one file per org
 ├── todos/             one file per todo, and what each project covers
 ├── .index.sqlite3     built from people/, orgs/ and todos/
+├── usage.json         how often people and orgs came up, and whether it helped
 └── browse.html        the last page made by /memory-extended:browse
 ```
 
-You can edit or delete any of it by hand. Changes to people, orgs and todos count from the next session or the next command, and Claude's own edits count at once. `.index.sqlite3` and `browse.html` are made again when needed.
+You can edit or delete any of it by hand. Changes to people, orgs and todos count from the next session or the next command, and Claude's own edits count at once. `.index.sqlite3` and `browse.html` are made again when needed. `usage.json` is too, but only from the transcripts that Claude Code still has.
 
 A new session loads the index of the shared memories, the project's recent session pointers, and its open todos that are due or have no date or subject to wait for. The rest is read when it comes up.
 
@@ -168,9 +169,17 @@ Nothing runs between sessions, so this isn't an alarm.
 
 `/memory-extended:browse` opens a page in your browser with the shared memories, people and orgs, and the current project's memories, todos and session pointers. You can search and filter it, read each record, and copy its file's path to edit it. An org also shows who and what belongs to it, and people and orgs show the open todos about them. Memories of other projects are left out, and so are todos that can't come up in this one.
 
-It also marks memories that `MEMORY.md` doesn't list, which Claude may not find, and lines in `MEMORY.md` whose file is gone.
+Under **Problems** it lists memories that `MEMORY.md` doesn't list, which Claude may not find, lines in `MEMORY.md` whose file is gone, and memories and notes that mention a date that has passed since they were last changed.
 
 The page is a snapshot, so run it again after a change. Only you can read the file, and it loads nothing from elsewhere.
+
+### Usage
+
+Under **Usage** you can see whether hints help: how many there were and how many were used, words that keep matching but never help, and people and orgs that Claude looked up by name though no hint had come up in that session. It also shows how many todos Claude saved, and how many of those are done, deleted or still open. Each person and org shows its own hints.
+
+A hint counts as used when Claude opens or changes the file later in the session. One that isn't used can still have been right.
+
+All of this is counted from Claude Code's transcripts, of every project, when you open the page. Of the sessions, only times, file names and the words that matched are kept, in `usage.json`. Claude Code deletes transcripts after 30 days unless you set it otherwise, so open the page at least once a month to have them all counted. The format of the transcripts can change in any release. When five sessions had hints that can't be found in their transcripts, the page says so instead of showing counts.
 
 ## Update
 
