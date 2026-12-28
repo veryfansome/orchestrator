@@ -28,6 +28,7 @@ Setup does three things, and is safe to re-run:
 ├── <memory>.md
 ├── people/            notes on people, one file each
 ├── orgs/              notes on orgs, one file each
+├── todos/             what you have to do, one file each
 ├── browse.html        the page of the last `/memory-extended:browse`
 └── session-pointers/  pointers to recent sessions, listed for 30 days
 ```
@@ -98,11 +99,38 @@ An org needs its full name, or another name saved with `--name`, such as an abbr
 
 `--org` says which org a person or a smaller org belongs to, with their role as the label: `--org "Storage team (lead)"`. It is saved only there, and `find` with an org's name lists what belongs to it. It isn't matched, so a mention of a company doesn't bring up everyone in it, and the org doesn't need a file of its own.
 
-Until something is saved there is no `people/` or `orgs/` folder and the hooks do nothing. To turn this off and keep the notes, rename the folders and delete the "Notes on people and orgs" line from `MEMORY.md`. The files stay on this machine, and what Claude reads from them becomes part of the conversation.
+Until something is saved there is no `people/`, `orgs/` or `todos/` folder and the hooks do nothing. To turn this off and keep the notes, rename the folders and delete the "Notes on people and orgs" line from `MEMORY.md`. The files stay on this machine, and what Claude reads from them becomes part of the conversation.
+
+## Todos
+
+What you have to do, kept until it's done. Ask Claude to remind you of something, or say that you have to do it later:
+
+```
+todos add "Try the new page in Safari"
+todos add "Ask about the holiday schedule" --about priya-natarajan --scope personal
+todos add "Renew the car registration" --due 2027-03-01 --scope personal
+todos done renew-the-car-registration
+```
+
+**Where a todo comes up** depends on its scope and on what the project covers. A todo without `--scope` belongs to the project it was added in, and comes up only there. A scope is any word you like. A project gets the todos of a scope once you run this in it:
+
+```
+todos cover personal club
+```
+
+Every project covers its own todos and nothing else until you do that, so private todos don't come up at work. `todos cover` shows what a project covers, and `todos uncover` stops it.
+
+**When it comes up** in those projects:
+
+- **With `--about`**, when that person or org is mentioned.
+- **With `--due`**, at the start of each session from that date on. You see these yourself, before you type anything.
+- **With neither**, at the start of each session, for Claude to mention when it fits.
+
+Nothing runs between sessions, so this isn't an alarm. `todos list` shows the open todos that can come up in this project, and `todos list --all` shows every one. Done todos keep their file, and `todos find` still finds them. The files can be edited by hand, like those of people. What a project covers is in `todos/scopes.json`.
 
 ## Browse
 
-`/memory-extended:browse` opens a page in your browser with the shared memories, the notes on people and orgs, and the current project's memories and session pointers. You can search and filter it, read each record, and copy its file's path to edit it. An org also shows who and what belongs to it. Memories of other projects are left out.
+`/memory-extended:browse` opens a page in your browser with the shared memories, the notes on people and orgs, and the current project's memories, todos and session pointers. You can search and filter it, read each record, and copy its file's path to edit it. An org also shows who and what belongs to it, and people and orgs show the open todos about them. Memories of other projects are left out, and so are todos that can't come up in this one.
 
 It also marks memories that `MEMORY.md` doesn't list, which Claude may not find, and lines in `MEMORY.md` whose file is gone.
 

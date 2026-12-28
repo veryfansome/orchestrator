@@ -6,5 +6,5 @@ cd "$(dirname "$0")/.." || exit
 export PATH="$PWD/memory-extended/bin:$PATH"
 exec claude plugin eval . --eval-dir evals/cases --scaffold --no-publish \
     --ablation none --concurrency 8 "$@" \
-    --allow-tools "Bash(people *)" "Bash(orgs *)" "Bash(session-pointers *)" \
+    --allow-tools "Bash(people *)" "Bash(orgs *)" "Bash(todos *)" "Bash(session-pointers *)" \
     "Read(~/.orchestrator/memory-extended/**)" "Edit(~/.orchestrator/memory-extended/**)" Write Edit

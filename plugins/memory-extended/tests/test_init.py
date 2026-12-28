@@ -10,7 +10,8 @@ from pathlib import Path
 PLUGIN = Path(__file__).resolve().parent.parent
 INIT = PLUGIN / "bin" / "memory-extended-init"
 RULES = ["Read(~/.orchestrator/memory-extended/**)", "Edit(~/.orchestrator/memory-extended/**)",
-         "Bash(session-pointers *)", "Bash(people *)", "Bash(orgs *)"]
+         "Bash(session-pointers *)", "Bash(people *)", "Bash(orgs *)",
+         "Bash(todos *)"]
 IMPORT = "@~/.orchestrator/memory-extended/MEMORY.md"
 
 

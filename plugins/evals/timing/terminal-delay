@@ -49,7 +49,7 @@ def settings(home, folder, with_hooks):
     if with_hooks:
         with open(os.path.join(PLUGIN, "hooks/hooks.json"), encoding="utf-8") as f:
             for event, groups in json.load(f)["hooks"].items():
-                for command in [h["command"] for g in groups for h in g["hooks"] if "people recall" in h["command"]]:
+                for command in [h["command"] for g in groups for h in g["hooks"] if "/recall" in h["command"]]:
                     command = command.replace("${CLAUDE_PLUGIN_ROOT}", PLUGIN)
                     command = f"export HOME='{home}'; echo {event} >> '{folder}/ran'; {command}"
                     hooks.setdefault(event, []).append({"hooks": [{"type": "command", "command": command}]})

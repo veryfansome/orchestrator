@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Time the hooks and searches with many invented people and orgs, in a temporary home directory.
+"""Time the hooks and searches with many invented people, orgs and todos, in a temporary home directory.
 
 usage: people-speed [number of people ...]     (default: 2000 50000)
 
@@ -51,6 +51,15 @@ def make_orgs(folder, count):
                     f"## Notes\n- Decides on Thursdays\n")
 
 
+def make_todos(folder, count, project):
+    """Each is about one of the people, and can come up in the project."""
+    os.makedirs(folder)
+    people = sorted(os.listdir(os.path.join(os.path.dirname(folder), "people")))
+    for number in range(count):
+        with open(os.path.join(folder, f"todo-{number}.md"), "w", encoding="utf-8") as f:
+            f.write(f"# Ask about invoice {number}\n\n- Scope: {project}\n- About: people/{people[number * 10]}\n")
+
+
 def long_text(size):
     """Real prose and code from this repo, repeated to the size asked for."""
     text = ""
@@ -66,21 +75,22 @@ def main():
         with tempfile.TemporaryDirectory() as home:
             make_people(os.path.join(home, ".orchestrator/memory-extended/people"), count)
             make_orgs(os.path.join(home, ".orchestrator/memory-extended/orgs"), count // 10)
-            env = {**os.environ, "HOME": home}
+            make_todos(os.path.join(home, ".orchestrator/memory-extended/todos"), count // 10, home)
+            env = {**os.environ, "HOME": home, "CLAUDE_PROJECT_DIR": home}
             sessions = iter(range(10**6))  # a new session each time, since a match is told once per session
 
             def run(args, event=None):
                 if event:
                     event = json.dumps({"session_id": f"s{next(sessions)}", **event})
                 start = time.perf_counter()
-                subprocess.run([PEOPLE, *args], input=event or "", env=env, check=True, text=True,
+                subprocess.run([PEOPLE, *args], input=event or "", env=env, cwd=home, check=True, text=True,
                                stdout=subprocess.DEVNULL)
                 return (time.perf_counter() - start) * 1000
 
             def recall(name, **fields):
                 return ["recall"], {"hook_event_name": name, **fields}
 
-            print(f"{count} people, {count // 10} orgs")
+            print(f"{count} people, {count // 10} orgs, {count // 10} todos")
             print(f"  {run(*recall('SessionStart', source='startup')):6.0f}  first session, which builds the index")
             for label, call in (
                 ("session start, nothing changed", recall("SessionStart", source="startup")),

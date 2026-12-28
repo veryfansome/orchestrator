@@ -144,7 +144,7 @@ class BrowseTest(unittest.TestCase):
                         ["people", "add", "Ines Haddad", "--org", "Storage team (lead)", "--note", "Org: Platform"]):
             self.run_in(self.repo, sys.executable, str(BIN / command[0]), *command[1:])
         records = self.browse()
-        self.assertEqual({t: (r["names"], r["orgs"]) for t, r in records.items()}, {
+        self.assertEqual({t: (r["names"][1:], r["links"]) for t, r in records.items()}, {
             "Platform": (["platform", "infra"], {}),
             "Storage team": (["storage team"], {"- Org: infra": ["infra", "infra"]}),
             "Ines Haddad": ([], {"- Org: Storage team (lead)": ["Storage team", "storage team"]})})

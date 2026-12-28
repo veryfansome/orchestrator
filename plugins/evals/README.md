@@ -6,12 +6,12 @@ Tests of what Claude does with these plugins: whether it saves, looks up and use
 
 ```
 plugins/evals/run                               # everything, 3 runs per case
-plugins/evals/run --tag people                  # one group: setup, people or pointers
+plugins/evals/run --tag people                  # one group: setup, people, pointers or todos
 plugins/evals/run --case save-a-contact --runs 5
 plugins/evals/run --ablation with-without       # each case without the plugins as well
 ```
 
-This needs `git`, Python 3 and a logged-in Claude Code, and uses [`claude plugin eval`](https://code.claude.com/docs/en/plugin-evals.md). The runs count towards your plan's usage: about $0.12 each at list price, so about $6 for everything. That's too much for every commit, so run them when you change a memory's wording, an index line or a hook, and put the scores in that pull request's description.
+This needs `git`, Python 3 and a logged-in Claude Code, and uses [`claude plugin eval`](https://code.claude.com/docs/en/plugin-evals.md). The runs count towards your plan's usage: about $0.12 each at list price, so about $9 for everything. That's too much for every commit, so run them when you change a memory's wording, an index line or a hook, and put the scores in that pull request's description.
 
 Look at `index-is-loaded` first. When it fails, Claude didn't have the index, and the other results mean nothing.
 
@@ -32,12 +32,13 @@ Each folder in `cases/` is a case. The descriptions in the `case.yaml` files say
 - **setup**: the index is loaded.
 - **people**: someone is named in the request, in passing, in a file or in a log; two people have the same name; "Will" isn't a person; saving someone, a contact, a new owner or nobody; finding who owns something; an org by its abbreviation, saving one, and who leads a sub-org.
 - **pointers**: whether unfinished work, something temporary, a preference and a decision each go to the right place.
+- **todos**: saving one for this project, saving a personal one in the scope that another project covers, saving none for Claude's own ideas, and one about someone who is mentioned.
 
 To add one, copy a folder. The runner's documentation has the [fields of `case.yaml`](https://code.claude.com/docs/en/plugin-evals.md). Then:
 
 - Put something in the data that Claude can't know without reading it, such as "Reads only #staging", and look for that in the answer.
 - Check how Claude got there too. A right answer can come from another route than the one you're testing.
-- See the case fail before you trust it. `--ablation with-without` shows whether it passes without the plugins. Only `nothing-to-save`, `ordinary-word` and `a-lasting-decision` should: they check that the plugins don't make Claude do too much.
+- See the case fail before you trust it. `--ablation with-without` shows whether it passes without the plugins. Only `nothing-to-save`, `ordinary-word`, `a-lasting-decision` and `no-ideas-of-its-own` should: they check that the plugins don't make Claude do too much.
 - Use invented people. This repo is public.
 
 ## Compare two versions
@@ -55,5 +56,5 @@ Run the cases, change the wording or the hook, and run them again with the same 
 
 The runner can't measure speed. Two scripts do:
 
-- `timing/people-speed` times the hooks and searches with 2,000 and 50,000 invented people, and an org for every ten.
+- `timing/people-speed` times the hooks and searches with 2,000 and 50,000 invented people, and an org and a todo for every ten.
 - `timing/terminal-delay` has Claude write 50 lines in two real terminal sessions, with and without the people hooks, and compares when the lines appear.

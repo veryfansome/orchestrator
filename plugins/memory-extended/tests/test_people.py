@@ -43,7 +43,7 @@ sqlite3.connect = lambda *args, **kwargs: connect(*args, factory=Connection, **k
 
 
 def hook_commands(event):
-    return [hook["command"] for entry in HOOKS[event] for hook in entry["hooks"] if "bin/people" in hook["command"]]
+    return [hook["command"] for entry in HOOKS[event] for hook in entry["hooks"] if "/recall" in hook["command"]]
 
 
 def code_blocks(path):
