@@ -6,12 +6,14 @@ parser takes the wrong sender from some forged lines and raises on malformed one
 import binascii
 import email
 import functools
+import hashlib
 import html.parser
 import re
 import unicodedata
 
 LIMIT = 5 * 1024 * 1024  # bytes of a message that are read; what comes after them is attachments
 HEADER_LIMIT = 10_000
+KEY_HEADERS = (b"message-id", b"from", b"date", b"subject", b"received")
 
 ADDRESS = re.compile(r'[^\s@<>()",;:\\\x00-\x1f\x7f]+@[^\s@<>()",;:\\\x00-\x1f\x7f]+')
 ENCODED_WORD = re.compile(r"=\?([^?*\s]+)(?:\*[^?\s]*)?\?([bq])\?([^?]*)\?=", re.I)
@@ -109,9 +111,8 @@ def mailbox(value):
     return decoded(re.sub(r'\\(.)|"', lambda m: m[1] or "", name)), address.casefold()
 
 
-def header_lines(raw):
-    """(name, value) of each header line, unfolded. A long value is cut, and a long From line is left empty,
-    because the sender could be in what was cut."""
+def unfolded(raw):
+    """The header lines as bytes, each with the lines that continue it."""
     lines = []
     for line in raw.splitlines():
         if line[:1] in (b" ", b"\t") and lines:
@@ -119,7 +120,23 @@ def header_lines(raw):
                 lines[-1] += line
         elif line:
             lines.append(line)
-    for line in lines:
+    return lines
+
+
+def key(raw):
+    """What tells a message from others in its account. It's made of header lines as they were sent, so nothing
+    in them can be too malformed for it, and it stays the same when the message moves to another folder. The Received
+    lines are different for each delivery, also when a device sends the same report each day without a date or an id.
+    Two messages with one key would be taken for a copy and its original, and one of them removed."""
+    lines = [(line.partition(b":")[0].strip().lower(), line) for line in unfolded(raw)]
+    ours = b"\n".join(line for wanted in KEY_HEADERS for name, line in lines if name == wanted)
+    return hashlib.sha256(ours).hexdigest()[:32]
+
+
+def header_lines(raw):
+    """(name, value) of each header line. A long value is cut, and a long From line is left empty,
+    because the sender could be in what was cut."""
+    for line in unfolded(raw):
         name, _, value = line.partition(b":")
         name = name.strip().lower().decode("ascii", "replace")
         limit = 0 if name == "from" and len(line) >= HEADER_LIMIT else HEADER_LIMIT
@@ -197,7 +214,9 @@ class Message:
 
     def __init__(self, account, folder, uid, received, headers, flags=(), size=0):
         self.account, self.folder, self.uid, self.received, self.size = account, folder, uid, received, size
-        self.flagged, self.answered = "\\flagged" in flags, "\\answered" in flags
+        self.flagged, self.answered, self.deleted = (
+            mark in flags for mark in ("\\flagged", "\\answered", "\\deleted"))
+        self.key = key(headers)
         self.sender, self.name, self.subject, self.list_id, self.to = "", "", "", "", []
         self.text, self.attachments, self.cut, self.trouble = "", [], False, None
         try:

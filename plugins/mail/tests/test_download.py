@@ -5,7 +5,7 @@ from unittest import mock
 from home import ADDRESS, PASSWORD, UTC, MailTest, ago, email, group
 import download
 from message import Message
-from test_try import FILTERED, REST, SALE, subjects
+from test_try import FILTERED, NO_LONGER, REST, SALE, TICKETS, subjects
 
 COPIED = "This is the mail as downloaded on "
 
@@ -48,6 +48,22 @@ class CopyTest(MailTest):
         self.assertNotIn(COPIED, output)
         self.assertEqual(subjects(group(output, FILTERED)), ["Winter sale", "Spring sale"])
         self.assertEqual(subjects(group(self.inbox("try"), FILTERED)), ["Winter sale", "Spring sale"])
+
+    def test_a_copy_has_what_the_job_moved(self):
+        self.write("rules.md", SALE + TICKETS)
+        self.start()
+        self.add("Winter sale")
+        self.add("Your tickets")
+        self.inbox("run")
+        self.write("rules.md", SALE)  # the log still knows the folder
+        for name in ("Tickets", "Elsewhere"):
+            self.server.folders.setdefault(name, [])
+            self.add(f"{name} by hand", folder=name)
+        self.inbox("try")
+        self.assertEqual({found["subject"]: found["folder"] for found in json.loads(self.copy.read_text())["messages"]}, {
+            "Winter sale": "Filtered", "Your tickets": "Tickets", "Tickets by hand": "Tickets"})
+        draft = self.write("draft.md", SALE.replace("sale", "summer sale"))
+        self.assertEqual(subjects(group(self.inbox("try", draft), NO_LONGER)), ["Winter sale"])
 
     def test_a_copy_has_the_days_before_it_was_made(self):
         for hours in (1, 23.9, 24.1, 6 * 24, 8 * 24):

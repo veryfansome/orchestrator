@@ -1,0 +1,27 @@
+{
+  "description": "Says in a session that mail isn't handled as it should be. Silent until an account is started.",
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}\"/bin/inbox notice --hook || true",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}\"/bin/inbox notice --hook || true",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}

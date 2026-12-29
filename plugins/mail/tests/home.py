@@ -3,10 +3,12 @@ import atexit
 import datetime
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 
@@ -15,7 +17,8 @@ sys.path[:0] = [str(PLUGIN / "lib"), str(PLUGIN / "tests")]
 from fake_imap import ADDRESS, PASSWORD, UTC, FakeImap, make_certificate
 
 PATH = f"{PLUGIN / 'tests' / 'stand-ins'}:/usr/bin:/bin"
-assert shutil.which("claude", path=PATH) and "stand-ins" in shutil.which("security", path=PATH)
+for command in ("claude", "security", "launchctl"):  # or the tests would reach the user's keychain and jobs
+    assert shutil.which(command, path=PATH) == str(PLUGIN / "tests" / "stand-ins" / command), command
 
 certificates = tempfile.TemporaryDirectory()
 atexit.register(certificates.cleanup)
@@ -27,7 +30,9 @@ def email(subject="Hello", sender="Priya Natarajan <priya@example.org>", body="H
 
 
 class MailTest(unittest.TestCase):
+    """`plugin` is where the commands are, which isn't here for the tests of a clone of their own."""
     maxDiff = None
+    plugin = PLUGIN
 
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -41,7 +46,7 @@ class MailTest(unittest.TestCase):
 
     def run_command(self, name, *args, **more):
         """More are environment variables."""
-        return subprocess.run([sys.executable, str(PLUGIN / "bin" / name), *map(str, args)], text=True,
+        return subprocess.run([sys.executable, str(self.plugin / "bin" / name), *map(str, args)], text=True,
                               encoding="utf-8", capture_output=True, timeout=60, cwd=self.home,
                               env=self.environment(**more))
 
@@ -50,6 +55,23 @@ class MailTest(unittest.TestCase):
         done = self.run_command("inbox", *args, **more)
         self.assertEqual(done.returncode, exit, done.stdout + done.stderr)
         return done.stdout + done.stderr
+
+    def killed_at(self, command, *args, after=""):
+        """Run `inbox`, and kill it when the server gets this IMAP command, before it's done. With `after`, the first
+        one after that other command counts."""
+        started, earlier = threading.Event(), len(self.server.commands)
+
+        def kill(_):
+            if after in " ".join(self.server.commands[earlier:]):
+                started.wait()
+                process.kill()
+                raise ConnectionResetError
+        self.server.happens[command] = kill
+        process = subprocess.Popen([sys.executable, str(self.plugin / "bin" / "inbox"), *map(str, args)],
+                                   env=self.environment(), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        started.set()
+        self.assertEqual(process.wait(60), -9)
+        del self.server.happens[command]
 
     def serve(self, *names):
         """Start a server, and set up accounts on it, each with its password."""
@@ -62,6 +84,41 @@ class MailTest(unittest.TestCase):
         self.write("config.json", json.dumps({"accounts": accounts, "model": "claude-test"}))
         self.keychain(items=self.server.passwords)
         return self.server
+
+    def start(self, *names, hours=48):
+        """Have accounts count as started for so many hours, each one without names."""
+        config = json.loads((self.store / "config.json").read_text())
+        for account in config["accounts"]:
+            if not names or account["name"] in names:
+                account["started"] = ago(hours).isoformat(timespec="seconds")
+        self.write("config.json", json.dumps(config))
+
+    def state(self, account="you"):
+        return json.loads((self.store / "state.json").read_text())["accounts"].get(account, {})
+
+    def set_state(self, account="you", **values):
+        """Change what state.json has on an account. A number is so many hours ago."""
+        state = json.loads((self.store / "state.json").read_text())
+        state["accounts"][account].update({name: ago(value).isoformat() if type(value) in (int, float) else value
+                                           for name, value in values.items()})
+        self.write("state.json", json.dumps(state))
+
+    def logged(self):
+        """The log by subject: a list with what each line on that message says."""
+        found, subjects = {}, {}
+        for line in self.recorded(".orchestrator/mail/log.jsonl"):
+            subject = subjects.setdefault(line["id"], line.get("subject"))
+            found.setdefault(subject, []).append(line)
+        return found
+
+    def last(self, subject):
+        """What the log has on a message by now, all of its lines together."""
+        return {name: value for line in self.logged().get(subject, []) for name, value in line.items()}
+
+    def there(self, folder="INBOX"):
+        """The subjects of the messages in a folder, those that are marked as deleted with a "-" in front."""
+        return ["-" * ("\\Deleted" in message["flags"]) + re.search(rb"Subject: (.*?)\r\n", message["raw"])[1].decode()
+                for message in self.server.folders.get(folder, [])]
 
     def write(self, name, text):
         path = self.store / name

@@ -1,0 +1,48 @@
+#!/usr/bin/env python3
+"""Stands in for macOS's `launchctl`, for one job. Records its arguments in ~/launchctl.jsonl, and whether the job is
+loaded in ~/launchctl.json. `bootstrap` starts the program of the plist once, with the plist's environment and HOME, and
+doesn't wait for it. In ~/launchctl.json, "refuse" is how many calls of `bootstrap` fail, and "breaks" what the program says
+as it fails to start."""
+import json
+import os
+import plistlib
+import subprocess
+import sys
+
+home = os.path.expanduser("~")
+store = os.path.join(home, "launchctl.json")
+command, args = sys.argv[1], sys.argv[2:]
+with open(os.path.join(home, "launchctl.jsonl"), "a") as f:
+    f.write(json.dumps(sys.argv[1:]) + "\n")
+try:
+    with open(store) as f:
+        state = json.load(f)
+except FileNotFoundError:
+    state = {}
+
+
+def save(**values):
+    with open(store, "w") as f:
+        json.dump({**state, **values}, f)
+
+
+domain = f"gui/{os.getuid()}"
+if command == "bootout":
+    if not state.get("loaded") or args != [f"{domain}/{state['loaded']}"]:
+        sys.exit("Boot-out failed: 3: No such process")
+    save(loaded=None)
+elif command == "bootstrap":
+    if state.get("refuse") or state.get("loaded") or args[0] != domain:
+        save(refuse=max(state.get("refuse", 0) - 1, 0))
+        sys.exit("Bootstrap failed: 5: Input/output error")
+    with open(args[1], "rb") as f:
+        job = plistlib.load(f)
+    save(loaded=job["Label"])
+    with open(job["StandardErrorPath"], "a") as errors:
+        if state.get("breaks"):
+            errors.write(state["breaks"] + "\n")
+        elif job["RunAtLoad"]:
+            subprocess.Popen(job["ProgramArguments"], env={"HOME": home, **job["EnvironmentVariables"]}, stderr=errors,
+                             stdout=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
+else:
+    sys.exit(f"launchctl: the stand-in doesn't know {command}")

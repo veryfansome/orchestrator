@@ -1,23 +1,34 @@
 #!/usr/bin/env python3
-"""Set up your email accounts for the mail rules, or remove what setup made.
+"""Set up your email accounts for the mail rules, start or stop the job that applies them, or remove it all.
 
   mail-init <address>... [--host <host>]    add accounts, and say how to store their passwords
-  mail-init --uninstall                     remove the passwords, the accounts and the saved answers
+  mail-init --start [<address>...]          have the job apply the rules to new mail of these accounts
+  mail-init --stop                          stop the job
+  mail-init --uninstall                     remove the job, the passwords, the accounts and what is saved
 
 Setup creates ~/.orchestrator/mail/ with rules.md to start from. It is safe to run again: rules and
 accounts that are there stay as they are, except for a host that you name with --host. The host of
-iCloud and Gmail addresses is known. Another domain needs --host, which can end in :<port>.
+iCloud and Gmail addresses is known. Another domain needs --host the first time, which can end in :<port>.
+
+The job runs every ten minutes, with a copy of the plugin as it is on `main` in its clone. It handles mail
+that comes after an account was started. Without an address, --start updates that copy and goes on with
+the accounts that were started before.
 """
 import argparse
 import os
 import re
 import shutil
+import subprocess
 import sys
+import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "lib"))
+import job
 import store
+from log import FILE as LOG
 from store import Trouble
+from words import clean_reason
 
 ICLOUD = ("icloud", "imap.mail.me.com", "https://account.apple.com, under Sign-In and Security")
 GMAIL = ("gmail", "imap.gmail.com", "https://myaccount.google.com/apppasswords")
@@ -25,6 +36,8 @@ PROVIDERS = {"icloud.com": ICLOUD, "me.com": ICLOUD, "mac.com": ICLOUD, "gmail.c
 
 ADDRESS = re.compile(r"[\w.+'-]+@([\w-]+(?:\.[\w-]+)+)", re.A)
 HOST = re.compile(r"[\w.-]+(:\d+)?", re.A)
+
+FILES = ("config.json", "answers.jsonl", "draft.md", "mail.json", "state.json", "noticed.json", "job.err")
 
 
 def domain(address):
@@ -57,12 +70,94 @@ def setup(addresses, host):
               f"  1. Create an app-specific password: {page}\n"
               "  2. In your own terminal, run this and paste the password when it asks:\n"
               f"     {store.add_command(account['address'])}")
-    print("\nThen `inbox check` shows whether it works.")
+    print("\nThen `inbox check` shows whether it works, and `inbox try` what the rules would do. `mail-init --start "
+          "<address>` has them applied.")
+    return 0
+
+
+def start(addresses):
+    """Nothing changes until the new copy has shown that it can do the job. Then the job has to show it too, since
+    launchd gives it other surroundings than this command has."""
+    wanted = [address.lower() for address in addresses]
+    accounts = store.config()["accounts"]
+    missing = set(wanted) - {account["address"].lower() for account in accounts}
+    if missing:
+        raise Trouble(f"{', '.join(sorted(missing))} isn't set up; mail-init <address> does that")
+    accounts = [account for account in accounts if store.started(account) or account["address"].lower() in wanted]
+    if not accounts:
+        raise Trouble("no account was started before, so name one: mail-init --start <address>")
+    commit = job.make_copy()
+    print(f"Checking the accounts with the plugin as it is on main ({commit}).\n", flush=True)
+    checked = subprocess.run(
+        [job.PYTHON, store.path("app.new", "bin", "inbox"), "check", *(account["address"] for account in accounts)],
+        env={**os.environ, **job.environment(), "INBOX_FROM_CLONE": "1"})
+    if checked.returncode:
+        shutil.rmtree(store.path("app.new"))
+        raise Trouble("this has to be in order first. Nothing was changed. To leave out an account that was started "
+                      f"before, take its \"started\" out of {store.path('config.json')}")
+    names = [account["name"] for account in accounts]
+    with store.locked(store.seconds("LOCK", 60)):
+        job.unload()
+        config, state = store.config(), store.state()
+        for account in config["accounts"]:
+            if account["name"] in names:
+                account.setdefault("started", store.written(store.now()))
+                about = state["accounts"].get(account["name"], {})
+                about.pop("tried", None)  # so that it's there again once the job's first run is done
+                about.pop("refused", None)  # so that this run doesn't wait for an hour
+        store.save_config(config)
+        store.save_state(state)
+        job.swap()
+        job.write_plist()
+    job.load()  # without the lock, or the first run would find it taken, and the next is ten minutes later
+    return wait_for_the_job(names, commit)
+
+
+def wait_for_the_job(names, commit):
+    print(f"\nStarted the job for {' and '.join(names)}. Waiting for its first run.", flush=True)
+    end = time.monotonic() + store.seconds("START", 120)
+    while True:
+        state = store.state()["accounts"]
+        if all("tried" in state.get(name, {}) for name in names):
+            break
+        if time.monotonic() > end:
+            said = last_words()
+            raise Trouble("the first run isn't done yet. " + (
+                f"It said: {said}" if said else "`inbox status` says later how it went"))
+        time.sleep(0.2)
+    errors = [f"{name}: {state[name]['error']}" for name in names if state[name].get("error")]
+    if errors:
+        raise Trouble(f"the first run had trouble. {'; '.join(errors)}")
+    print(f"Ready. The job runs the plugin as it is on main ({commit}). In sessions that are open, run "
+          "/reload-plugins, since they keep the hooks and the skill that they began with.")
+    return 0
+
+
+def last_words():
+    """The last line that the job printed as it failed, if there is one."""
+    try:
+        with open(store.path("job.err"), encoding="utf-8", errors="replace") as f:
+            return clean_reason(([""] + [line for line in f if line.strip()])[-1])
+    except FileNotFoundError:
+        return ""
+
+
+def stop():
+    """Without the lock, since this ends a run in progress. The next run or `inbox undo` finishes what that leaves."""
+    job.stop()
+    print("Stopped. Mail that comes from now on is handled once you run mail-init --start again.")
     return 0
 
 
 def uninstall():
-    """The passwords first. They are found by the service, so one of an account that isn't in config.json goes too."""
+    """The job first, then the passwords. They are found by the service, so one of an account that isn't in
+    config.json goes too."""
+    job.stop()
+    with store.locked(store.seconds("LOCK", 60)):
+        return remove()
+
+
+def remove():
     done = 0
     for _ in range(50):
         code, _, error = store.security("delete-generic-password", "-s", store.SERVICE, limit=60)
@@ -74,12 +169,18 @@ def uninstall():
     if refused:
         print(f'The keychain has more items called "{store.SERVICE}" and didn\'t remove them ({error}). '
               "You can delete them in Keychain Access.")
-    for name in ("config.json", "answers.jsonl", "draft.md", "mail.json", "mail.json.tmp"):
+    for name in FILES:
+        for path in (store.path(name), store.path(name + ".tmp")):
+            if os.path.exists(path):
+                os.remove(path)
+                print(f"Removed {path}")
+    for name in ("app", "app.new", "app.old"):
         if os.path.exists(store.path(name)):
-            os.remove(store.path(name))
+            shutil.rmtree(store.path(name))
             print(f"Removed {store.path(name)}")
-    print(f"Your rules stay in {store.path('rules.md')}. The app-specific passwords still work until you revoke them "
-          "at your provider.")
+    os.remove(store.path("lock"))
+    print(f"Your rules stay in {store.path('rules.md')}, what was done in {store.path(LOG)}, and the mail in the "
+          "folders it was moved to. The app-specific passwords still work until you revoke them at your provider.")
     return 1 if refused else 0
 
 
@@ -88,16 +189,23 @@ def main():
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("addresses", nargs="*", metavar="address")
     parser.add_argument("--host", help="the IMAP server, for one address")
-    parser.add_argument("--uninstall", action="store_true", help="remove what setup made, but not your rules")
+    parser.add_argument("--start", action="store_true", help="have the job apply the rules, or update its copy")
+    parser.add_argument("--stop", action="store_true", help="stop the job")
+    parser.add_argument("--uninstall", action="store_true", help="remove the job and what setup made, not your rules")
     args = parser.parse_args()
-    if args.uninstall and not args.addresses and not args.host:
-        return uninstall()
-    if args.uninstall or not args.addresses:
-        parser.error("give one or more addresses, or --uninstall alone")
+    if args.start + args.stop + args.uninstall + bool(args.host) > 1:
+        parser.error("--start, --stop, --uninstall and --host don't go together")
+    if args.start:
+        return start(args.addresses)
+    if (args.stop or args.uninstall) and not args.addresses:
+        return stop() if args.stop else uninstall()
+    if args.stop or args.uninstall or not args.addresses:
+        parser.error("give one or more addresses, or --stop or --uninstall alone")
+    known = {account["address"].lower() for account in store.config()["accounts"]}
     for address in args.addresses:
         if not ADDRESS.fullmatch(address):
             parser.error(f"{address} isn't an email address")
-        if not args.host and domain(address) not in PROVIDERS:
+        if not args.host and domain(address) not in PROVIDERS and address.lower() not in known:
             parser.error(f"the server of {domain(address)} isn't known; name it with --host")
     if args.host and len(args.addresses) > 1:
         parser.error("--host is for one address at a time")

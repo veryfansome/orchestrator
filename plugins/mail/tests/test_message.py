@@ -91,6 +91,30 @@ class HeaderTest(unittest.TestCase):
         self.assertLess(len(made.subject), 10_001)
 
 
+class KeyTest(unittest.TestCase):
+    HEADERS = {"Message-ID": "<1@example.com>", "From": "a@example.com", "Date": "Sat, 9 Jan 2027 07:48:30 +0000",
+               "Subject": "Winter\n sale", "Received": "from a.example\n by mx.example.com id 1", "To": "you@example.com"}
+
+    def key(self, **changed):
+        headers = {**self.HEADERS, **{name.replace("_", "-"): value for name, value in changed.items()}}
+        return message("".join(f"{name}: {value}\n" for name, value in headers.items() if value is not None) + "\nHi").key
+
+    def test_it_is_the_same_each_time_and_differs_with_each_of_its_lines(self):
+        self.assertRegex(self.key(), "^[0-9a-f]{32}$")
+        self.assertEqual(self.key(), self.key(To="ann@example.org", X_Seen="yes"))
+        others = [self.key(**changed) for changed in (
+            {}, {"Message_ID": "<2@example.com>"}, {"From": "b@example.com"}, {"Date": "Sat, 9 Jan 2027 07:48:31 +0000"},
+            {"Subject": "Winter\n tale"}, {"Subject": None}, {"Received": "from a.example\n by mx.example.com id 2"})]
+        self.assertEqual(len(set(others)), 7)
+
+    def test_what_is_malformed_has_one_too(self):
+        broken = {"Message_ID": "<@>", "From": "<a@example.com> <b@example.com>", "Date": "soon", "Subject": "=?x?q?=FF?="}
+        self.assertEqual(self.key(**broken), self.key(**broken))
+        self.assertNotEqual(self.key(**broken), self.key(**{**broken, "Subject": "=?x?q?=FE?="}))
+        odd = [message(b"From: a@example.com\nSubject: \xff" + end + b"\n\nHi").key for end in (b"\xfe", b"\xfd")]
+        self.assertNotEqual(*odd)
+
+
 class TextTest(unittest.TestCase):
     def test_takes_the_html_when_it_says_much_more(self):
         html = "<p>The hall is closed on Friday, and the <b>raffle</b> moves to the gym.</p>"

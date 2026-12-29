@@ -1,28 +1,46 @@
-"""Read rules.md, and tell which emails a rule fits."""
+"""Read rules.md, and tell which emails a rule fits and where its answers put them."""
+import datetime
 import re
 
+import store
 from message import ADDRESS, in_brackets, normal
 
 ACTIONS = ("filter", "flag", "keep")
 MATCHES = ("from", "to", "list", "subject", "text")
-FIELDS = MATCHES + ("do", "after", "note")
+FIELDS = MATCHES + ("do", "after", "folder", "note")
+FILTERED = "Filtered"  # the folder for what is filtered
 
 HEADING = re.compile(r"##(?:\s+(.*))?")
 FIELD = re.compile(r"\s*-\s*(\w+)\s*:\s*(.*)")
 DOMAIN = re.compile(r"[\w-]+(?:\.[\w-]+)*\.[^\W\d_]{2,}")
 QUOTED = re.compile(r'^["“]([^"“”]*)["”]$')
 AFTER = re.compile(r"([1-9]\d{0,2}) (hour|day)s?", re.I)
+FOLDER = re.compile(r"[\w -]+", re.A)  # IMAP writes other letters in a code of its own, and "/" makes a subfolder
 
 
 class Rule:
-    """`matches` has the values of each kind of match line, `do` the actions, `after` a time such as "1 day"."""
+    """`matches` has the values of each kind of match line, `do` the actions, `after` a time such as "1 day",
+    and `folder` the one for what the rule keeps."""
 
     def __init__(self, name, line):
         self.name, self.line = name, line
-        self.matches, self.do, self.after, self.policy = {}, (), None, ""
+        self.matches, self.do, self.after, self.folder, self.policy = {}, (), None, None, ""
 
     def fits(self, message):
         return all(any(fits(kind, value, message) for value in values) for kind, values in self.matches.items())
+
+    def target(self, outcome):
+        """The folder that a message goes to with this outcome, or None when it stays in the inbox."""
+        return FILTERED if outcome == "filter" else self.folder if outcome == "keep" else None
+
+    def targets(self):
+        """The folders that its mail can go to."""
+        return {self.target(action) for action in self.do} - {None}
+
+    def wait(self):
+        """How long a message stays before it goes to a folder."""
+        number, unit = AFTER.fullmatch(self.after).groups() if self.after else (0, "hour")
+        return datetime.timedelta(**{unit.lower() + "s": int(number)})
 
 
 def has_phrase(text, phrase):
@@ -45,6 +63,25 @@ def fits_mailbox(value, name, address):
         domain = address.rpartition("@")[2]
         return domain == value[1:] or domain.endswith("." + value[1:])
     return address == value if "@" in value else has_phrase(name, value)
+
+
+def read(path, name):
+    """(text, rules, problems) of a rules file. Without a text the file can't be read."""
+    try:
+        with open(path, encoding="utf-8-sig") as f:
+            text = f.read()
+    except (OSError, ValueError) as e:
+        reason = e.strerror if isinstance(e, OSError) else "it isn't UTF-8 text"
+        return None, [], [f"{name} can't be read: {reason} ({path})"]
+    found, errors = parse(text)
+    return text, found, [f"{name}, line {line}: {error}" for line, error in errors]
+
+
+def current():
+    """(rules, problems) of rules.md, for when they are applied. Without a rule something is wrong with it, or the
+    mail that comes meanwhile would count as handled."""
+    _, found, problems = read(store.path("rules.md"), "rules.md")
+    return found, problems or ([] if found else ["rules.md has no rule"])
 
 
 def parse(text):
@@ -80,8 +117,8 @@ def parse(text):
 
 def read_field(rule, word, value):
     """Put a field into the rule, and yield what is wrong with it."""
-    if word in MATCHES:
-        value = QUOTED.sub(r"\1", value)
+    if word in MATCHES or word == "folder":
+        value = QUOTED.sub(r"\1", value).strip()
         if word == "list":
             value = in_brackets(value)
     if word not in FIELDS:
@@ -101,6 +138,14 @@ def read_field(rule, word, value):
         rule.after = value.lower()
         if not AFTER.fullmatch(value):
             yield f'"{value}" isn\'t a time such as "12 hours" or "1 day"'
+    elif word == "folder":
+        if rule.folder:
+            yield 'a second "Folder"'
+        rule.folder = value
+        if not FOLDER.fullmatch(value):
+            yield f'"{value}" can\'t be a folder; its name can have the letters a to z, digits, spaces, "-" and "_"'
+        elif value.lower() in ("inbox", FILTERED.lower()):
+            yield f'"{value}" isn\'t a folder for mail that is kept; leave the line out, or name another one'
     elif word in MATCHES:
         if word in ("from", "to"):
             if DOMAIN.fullmatch(value):
@@ -118,8 +163,10 @@ def misfits(rule, last):
         yield 'has no "Do"'
     if len(rule.do) > 1 and not rule.policy:
         yield "has several actions, and no policy to choose between them"
-    if rule.after and "filter" not in rule.do:
-        yield 'has "After", which is for rules that filter'
+    if rule.folder and "keep" not in rule.do:
+        yield 'has "Folder", which is for rules that keep'
+    if rule.after and "filter" not in rule.do and not rule.folder:
+        yield 'has "After", which is for rules that filter or have a "Folder"'
     if not rule.matches:
         if not last:
             yield "fits every message, so no rule below it is reached; add a From, To, List, Subject or Text"
@@ -127,3 +174,5 @@ def misfits(rule, last):
             yield "fits every message and has no policy; add a From, To, List, Subject or Text"
         if "filter" in rule.do:
             yield "fits every message, so it can't filter; add a From, To, List, Subject or Text"
+        if rule.folder:
+            yield 'fits every message, so it can\'t have a "Folder"; add a From, To, List, Subject or Text'

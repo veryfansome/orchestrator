@@ -26,7 +26,10 @@ class InitTest(MailTest):
                             (["you@icloud.com", "you@gmail.com", "--host", "imap.example"], "one address at a time"),
                             (["you"], "isn't an email address"), ([], "one or more addresses"),
                             (["you@club.example", "--host", "imap.example:x"], "isn't a host"),
-                            (["you@gmail.com", "--uninstall"], "--uninstall alone")]:
+                            (["you@gmail.com", "--uninstall"], "--uninstall alone"),
+                            (["you@gmail.com", "--stop"], "--stop or --uninstall alone"),
+                            (["--start", "--stop"], "don't go together"),
+                            (["you@gmail.com", "--start", "--host", "imap.example"], "don't go together")]:
             with self.subTest(args):
                 self.assertIn(error, self.init(*args, exit=2))
                 self.assertFalse(self.store.exists())
@@ -47,6 +50,7 @@ class InitTest(MailTest):
     def test_a_server_can_be_corrected(self):
         self.init("you@club.example", "--host", "imap.clbu.example")
         self.assertIn("club.example (imap.club.example)", self.init("You@club.example", "--host", "imap.club.example"))
+        self.assertIn("club.example (imap.club.example)", self.init("you@club.example"))
         self.assertEqual(self.config()["accounts"],
                          [{"name": "club.example", "address": "you@club.example", "host": "imap.club.example"}])
 
@@ -82,12 +86,12 @@ class InitTest(MailTest):
 
     def test_uninstall(self):
         self.init("you@gmail.com")
-        for name in ("answers.jsonl", "draft.md", "mail.json", "mail.json.tmp"):
+        for name in ("answers.jsonl", "draft.md", "mail.json", "mail.json.tmp", "log.jsonl"):
             self.write(name, "")
         self.keychain(items={"you@gmail.com": PASSWORD, "gone@example.com": PASSWORD})
         self.assertIn("Removed 2 passwords from the keychain.\n", self.init("--uninstall"))
         self.assertEqual(json.loads((self.home / "keychain.json").read_text())["items"], {})
-        self.assertEqual([path.name for path in self.store.iterdir()], ["rules.md"])
+        self.assertEqual(sorted(path.name for path in self.store.iterdir()), ["log.jsonl", "rules.md"])
 
     def test_uninstall_when_the_keychain_refuses(self):
         self.init("you@gmail.com")

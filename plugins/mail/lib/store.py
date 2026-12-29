@@ -1,11 +1,16 @@
-"""The user's side of it: accounts, passwords, and the answers that the judge gave before.
+"""The user's side of it: accounts, passwords, how the last checks went, and the answers that the judge gave before.
 
 Everything is in ~/.orchestrator/mail/, except for the passwords, which are in the login keychain.
 """
+import contextlib
+import datetime
+import fcntl
 import json
 import os
+import re
 import shlex
 import subprocess
+import time
 
 SERVICE = "orchestrator-mail"
 MODEL = "claude-sonnet-5-6"
@@ -16,6 +21,10 @@ class Trouble(Exception):
     """Something the user can act on, said in words."""
 
 
+class Busy(Trouble):
+    """Something else holds the lock."""
+
+
 def path(*names):
     return os.path.join(os.path.expanduser("~/.orchestrator/mail"), *names)
 
@@ -23,6 +32,19 @@ def path(*names):
 def seconds(name, usual):
     """A time limit. The tests set shorter ones."""
     return float(os.environ.get(f"INBOX_{name}_SECONDS", usual))
+
+
+def now():
+    return datetime.datetime.now(datetime.timezone.utc)
+
+
+def written(moment):
+    return moment.astimezone(datetime.timezone.utc).isoformat(timespec="seconds")
+
+
+def when(text):
+    """A time as `written`, or as someone typed it: without a zone it's local. Raises ValueError."""
+    return datetime.datetime.fromisoformat(re.sub("[zZ]$", "+00:00", text)).astimezone()
 
 
 def make_folder():
@@ -38,6 +60,8 @@ def config():
         accounts = found.setdefault("accounts", [])
         fine = isinstance(found.setdefault("model", MODEL), str) and all(
             isinstance(account[key], str) for account in accounts for key in ("name", "address", "host"))
+        for account in accounts:
+            started(account)
     except FileNotFoundError:
         return {"accounts": [], "model": MODEL}
     except (OSError, ValueError, AttributeError, KeyError, TypeError) as e:
@@ -47,6 +71,11 @@ def config():
         raise Trouble(f"{path('config.json')} has a value that isn't text. Fix it, or delete it and run "
                       "mail-init again")
     return found
+
+
+def started(account):
+    """The time from which on the job handles the mail of an account, or None when it doesn't."""
+    return when(account["started"]) if "started" in account else None
 
 
 def private_file(name, flags):
@@ -63,6 +92,42 @@ def replace(name, text):
 
 def save_config(config):
     replace("config.json", json.dumps(config, indent=2, ensure_ascii=False) + "\n")
+
+
+@contextlib.contextmanager
+def locked(wait):
+    """Be the one process that changes mailboxes and what is written about them. Raises Busy when another one still
+    does after `wait` seconds."""
+    make_folder()
+    with private_file("lock", os.O_APPEND) as f:
+        end = time.monotonic() + wait
+        while True:
+            try:
+                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= end:
+                    raise Busy("the job is at work, or an undo is; try again in a minute") from None
+                time.sleep(0.1)
+        yield
+
+
+def state():
+    """How the last checks went: {"accounts": {<name>: {"tried", "checked", "error", "refused"}}, "judging": {...}}.
+    One that can't be read counts as empty, since each run writes it again."""
+    try:
+        with open(path("state.json"), encoding="utf-8") as f:
+            found = json.load(f)
+        for times in [*found["accounts"].values(), found["judging"]]:
+            for key in {"tried", "checked", "since"} & times.keys():
+                when(times[key])
+        return found
+    except (OSError, ValueError, AttributeError, KeyError, TypeError):
+        return {"accounts": {}, "judging": {}}
+
+
+def save_state(state):
+    replace("state.json", json.dumps(state, indent=2, ensure_ascii=False) + "\n")
 
 
 def security(*args, limit):
@@ -95,20 +160,32 @@ def add_command(address):
     return f"security add-generic-password -U -s {SERVICE} -a {shlex.quote(address)} -w"
 
 
+def answer_records():
+    """What is in answers.jsonl. A line that can't be read is skipped."""
+    with contextlib.suppress(FileNotFoundError), \
+            open(path("answers.jsonl"), encoding="utf-8", errors="replace") as f:
+        for line in f:
+            with contextlib.suppress(ValueError):
+                yield json.loads(line)
+
+
 def answers():
-    """The judge's earlier answers by question. A line that can't be read is skipped."""
+    """The judge's earlier answers by question."""
     found = {}
-    try:
-        with open(path("answers.jsonl"), encoding="utf-8", errors="replace") as f:
-            for line in f:
-                try:
-                    record = json.loads(line)
-                    found[record["question"]] = {"answer": str(record["answer"]), "why": str(record["why"])}
-                except (ValueError, KeyError, TypeError):
-                    pass
-    except FileNotFoundError:
-        pass
+    for record in answer_records():
+        with contextlib.suppress(KeyError, TypeError):
+            found[record["question"]] = {"answer": str(record["answer"]), "why": str(record["why"])}
     return found
+
+
+def judging_cost(since):
+    """(calls, their cost at list price) of the answers since a time."""
+    costs = []
+    for record in answer_records():
+        with contextlib.suppress(ValueError, KeyError, TypeError):
+            if when(record["at"]) >= since:
+                costs.append(float(record["cost"]))
+    return len(costs), sum(costs)
 
 
 def save_answer(record):

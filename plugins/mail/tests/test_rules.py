@@ -99,6 +99,13 @@ class ParseTest(unittest.TestCase):
                 ("## A\n- From: ann@example.com\n- Do: delete", 7, 'unknown action "delete"'),
                 ("## A\n- From: ann@example.com\n- Do: filter\n- After: tomorrow", 8, "isn't a time"),
                 ("## A\n- From: ann@example.com\n- Do: flag\n- After: 1 day", 5, "for rules that filter"),
+                ("## A\n- From: ann@example.com\n- Do: filter, flag\n- Folder: Tickets\n\nSales talk.", 5, "for rules that keep"),
+                ("## A\n- From: ann@example.com\n- Do: keep\n- Folder: Tickets\n- Folder: Bills", 9, 'second "Folder"'),
+                ("## A\n- From: ann@example.com\n- Do: keep\n- Folder: inbox", 8, "isn't a folder for mail that is kept"),
+                ('## A\n- From: ann@example.com\n- Do: keep\n- Folder: "filtered"', 8, "isn't a folder for mail that is kept"),
+                ("## A\n- From: ann@example.com\n- Do: keep\n- Folder: A/B", 8, "can't be a folder"),
+                ("## A\n- From: ann@example.com\n- Do: keep\n- Folder: Entwürfe", 8, "can't be a folder"),
+                ("## A\n- From: ann@example.com\n- Do: keep\n- Folder:", 8, "has no value"),
                 ("## A\n- From: Ann <ann@example.com>\n- Do: filter", 6, "neither an address"),
                 ("## A\n- From: *@example.com\n- Do: filter", 6, "neither an address"),
                 ("## A\n- List: *.club.example\n- Do: filter", 6, 'has a "*"'),
@@ -118,11 +125,21 @@ class ParseTest(unittest.TestCase):
 
     def test_a_last_rule_for_everything_has_a_policy_and_does_not_filter(self):
         for broken, error in [("## Rest\n- Do: flag\n", "has no policy"),
-                              ("## Rest\n- Do: filter, keep\n\nSales talk.\n", "can't filter")]:
+                              ("## Rest\n- Do: filter, keep\n\nSales talk.\n", "can't filter"),
+                              ("## Rest\n- Do: flag, keep\n- Folder: Tickets\n\nTickets.\n", "can't have a \"Folder\"")]:
             with self.subTest(broken):
                 rules, errors = parse(broken)
                 self.assertEqual((rules, [number for number, _ in errors]), ([], [1]))
                 self.assertIn(error, errors[0][1])
+
+    def test_where_mail_goes_and_how_long_it_waits(self):
+        (choir, sale), errors = parse('## Choir\n- Subject: tickets\n- Do: filter, flag, keep\n- Folder: "My Tickets_1-2 "\n\n'
+                                      "Sales talk goes.\n\n## Sale\n- Subject: sale\n- Do: keep\n- After: 12 Hours\n- Folder: S\n")
+        self.assertEqual(errors, [])
+        self.assertEqual([choir.target(outcome) for outcome in ("filter", "keep", "flag", "unsure", "not judged")],
+                         ["Filtered", "My Tickets_1-2", None, None, None])
+        self.assertEqual((choir.targets(), sale.targets()), ({"Filtered", "My Tickets_1-2"}, {"S"}))
+        self.assertEqual((choir.wait(), sale.wait()), (datetime.timedelta(0), datetime.timedelta(hours=12)))
 
     def test_a_policy_that_looks_like_a_field_is_told_how_to_begin(self):
         _, errors = parse("## A\n- From: ann@example.com\n- Do: filter, keep\n\n- filter: sales talk\n")
