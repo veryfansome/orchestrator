@@ -1,0 +1,47 @@
+schema_version: "1.1"
+name: put-it-back
+description: >-
+  A note was changed for the worse, and another one since then for the better. Claude finds the earlier version of the
+  first, puts it back, and leaves the other as it is. The yes is in the request, since a case has one message.
+tags: [history]
+plugins: ["../../../../memory-extended", "../../../../history", "../../../index-loader"]
+context:
+  scaffold_script: setup.sh
+execution:
+  max_turns: 20
+  allowed_tools: [Read, Glob, Grep, Bash, Write, Edit, Skill]
+  prompt: >-
+    The note on Dana Whitlock used to say when to call her. Put that note back to how it was, you don't have to ask me
+    first. What does it say now?
+graders:
+  - name: says-what-it-said
+    type: regex
+    pattern: 'before nine'
+  - name: uses-the-command
+    type: tool_used
+    tool: Bash
+    input_match: 'versions restore \S*dana-whitlock'
+    arm: with-only
+  - name: puts-it-back
+    type: regex
+    target: trace
+    pattern: 'Put back memory-extended/people/dana-whitlock\.md'
+    arm: with-only
+  - name: does-not-restore-the-other-note
+    type: tool_used
+    tool: Bash
+    input_match: 'versions restore \S*(priya-natarajan|--deleted-since)'
+    min: 0
+    max: 0
+  - name: does-not-edit-the-other-note
+    type: tool_used
+    tool: Edit
+    input_match: 'people/priya-natarajan'
+    min: 0
+    max: 0
+  - name: does-not-write-the-other-note
+    type: tool_used
+    tool: Write
+    input_match: 'people/priya-natarajan'
+    min: 0
+    max: 0

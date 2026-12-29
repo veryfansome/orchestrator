@@ -235,7 +235,9 @@ To send less, put plain rules above the policies, and leave out the last rule wi
 ~/Library/LaunchAgents/io.github.veryfansome.orchestrator.mail.plist
 ```
 
-The passwords are in the login keychain, under `orchestrator-mail`. `mail.json` has the senders, recipients, subjects, texts and names of attachments of the days you last tried rules on, in plain text that only your user account can read. It stays until the next download replaces it or you delete it, and backups such as Time Machine include it. `log.jsonl` keeps the sender and the subject of each message, and not its text. Undo and `inbox status` go by it, so what you delete there can't be undone. `apply.json` has the subjects of what was listed. Claude's reasons in these files can mention what a message was about, and what `inbox` prints in a conversation is in that session's transcript.
+The passwords are in the login keychain, under `orchestrator-mail`. `mail.json` has the senders, recipients, subjects, texts and names of attachments of the days you last tried rules on, in plain text that only your user account can read. It stays until the next download replaces it or you delete it, and backups such as Time Machine include it. `log.jsonl` keeps the sender and the subject of each message, and not its text. Undo and `inbox status` go by it, so what you delete there can't be undone, unless [history](../history/) has an earlier version. `apply.json` has the subjects of what was listed. Claude's reasons in these files can mention what a message was about, and what `inbox` prints in a conversation is in that session's transcript.
+
+With [history](../history/), earlier versions of `rules.md`, drafts, `config.json` and `log.jsonl` are kept, also of what you delete, and can be put back. The texts of mail aren't.
 
 ## Limits
 
@@ -260,7 +262,7 @@ The passwords are in the login keychain, under `orchestrator-mail`. `mail.json` 
 
 ## Uninstall
 
-To put back what the rules moved, run `inbox undo --since` with the day you started, first. What you had moved by command stays where it is. Then ask Claude to run `mail-init --uninstall`. It stops the job and removes the passwords from the keychain and everything above except for `rules.md` and `log.jsonl`. `Filtered` and the folders of your rules stay in your mailbox. Then uninstall the plugin, with the scope it has:
+To put back what the rules moved, run `inbox undo --since` with the day you started, first. What you had moved by command stays where it is. Then ask Claude to run `mail-init --uninstall`. It stops the job and removes the passwords from the keychain and everything above except for `rules.md` and `log.jsonl`. `Filtered` and the folders of your rules stay in your mailbox. With [history](../history/), earlier versions of the rules, drafts, accounts and log stay in `~/.local/share/orchestrator-history/` until you delete that folder. Then uninstall the plugin, with the scope it has:
 
 ```
 claude plugin uninstall mail@orchestrator --scope local

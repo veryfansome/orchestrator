@@ -62,6 +62,10 @@ plugins/evals/run --tag mail --keep-temp      # two cases, three runs each, abou
 
 Run it when the skill or what `inbox try` or `inbox log` prints changes. Read what Claude did, as `plugins/evals/README.md` describes, and then delete the folders that `--keep-temp` left. When the runner says that the folder isn't trusted, stop and tell the user. Trusting it is their decision.
 
+## A new file in the store
+
+The plugin `history` keeps earlier versions of the files under `~/.orchestrator/`, but not of each one. When a change adds a file there, put it into the tree in the README, decide in `plugins/history/lib/files.py` whether it's kept, and run `plugins/history/tests/run`, which asks for that decision.
+
 ## Before committing
 
 Check the diff, the commit message and the PR text against [REVIEW.md](../../../../../REVIEW.md), which says what counts as private data. Working on this plugin can put the user's own mail, rules and addresses on screen, and a pushed branch is public before anyone reviews it.
