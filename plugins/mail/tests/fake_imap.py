@@ -47,7 +47,7 @@ class FakeImap(socketserver.ThreadingTCPServer):
         self.marks = {"Deleted Messages": "\\Trash"}
         self.offers_before, self.offers = "IMAP4rev1", "IMAP4rev1 UIDPLUS"
         self.zone = UTC
-        self.redates = False         # gives a copy the time at which it's made
+        self.redates = None          # a function that gives a copy its date, in place of the one it had
         self.uid_last = False        # puts the UID behind the message, and news of others between them
         self.withheld = set()        # subjects of the messages that it lists and doesn't send
         self.removed = set()         # subjects of the messages that go after they are listed
@@ -173,7 +173,7 @@ class Connection(socketserver.StreamRequestHandler):
         for message in [message for message in self.folder if str(message["uid"]) == uid]:
             self.server.folders[name.strip('"')].append(
                 {**message, "uid": next(self.server.uids), "flags": set(message["flags"]),
-                 "received": datetime.datetime.now(UTC) if self.server.redates else message["received"]})
+                 "received": self.server.redates() if self.server.redates else message["received"]})
         return "OK [COPYUID 1 1 1] done"
 
     def do_store(self, args):
@@ -202,12 +202,13 @@ class Connection(socketserver.StreamRequestHandler):
             if self.server.batches < 0:
                 self.send("* 1 FETCH (UID 1")
                 return None
-        for number, message in enumerate(self.folder, 1):
+        for number, message in enumerate(list(self.folder), 1):
             if str(message["uid"]) not in uids.split(","):
                 continue
             subject = re.search(rb"^Subject: (.*?)\r?$", message["raw"], re.M)
             subject = subject[1].decode("utf-8", "replace") if subject else ""
             if whole and subject in self.server.removed:
+                self.folder.remove(message)
                 continue
             uid = f"UID {message['uid']}"
             attributes = (f"FLAGS ({' '.join(sorted(message['flags']))}) "

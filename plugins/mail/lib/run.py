@@ -204,9 +204,9 @@ class Check:
         """What the rules say to a message, or None when it has gone."""
         if not message.trouble:
             sent = dict(self.mailbox.texts(INBOX, [message.uid]))
-            if message.uid not in sent:
+            if not self.mailbox.same(message.uid, message):  # or this could be the text of another one
                 return None
-            if sent[message.uid] is None:
+            if sent.get(message.uid) is None:
                 raise Trouble("the server didn't send a message that it lists")
             sweep.read(message, sent[message.uid])
         return sweep.decide(message, self.rules, self.asked)
@@ -217,5 +217,4 @@ class Check:
         if not decision.folder and decision.outcome != FLAG:
             return message
         self.mailbox.open(INBOX, write=True)
-        now = self.mailbox.look(message.uid)
-        return now if now and now.key == message.key else None
+        return self.mailbox.same(message.uid, message)

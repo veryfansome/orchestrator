@@ -1,0 +1,576 @@
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.11"
+# dependencies = ["hypothesis==6.179.0"]
+# ///
+"""Look for a sequence of events in which mail gets lost, or isn't where the rules, the log or the user put it.
+
+  plugins/mail/tests/sequences            about a minute
+  plugins/mail/tests/sequences 20000      so many sequences
+
+A sequence has up to 15 steps: mail comes, the job runs, something is undone, the user does something in their mail
+app, the rules change, time passes. At any command to the server, a run can be killed, refused or cut off from it, and
+the user can do something or mail can come. Hypothesis makes them up. It shortens one that fails to the steps that
+matter, and tries it again first the next time.
+
+It finds only what is among the steps below. When mail is lost in another way, add that here first and see it fail.
+A message that the user deletes is allowed to be gone, whichever of its copies they delete.
+
+It needs uv, which gets Hypothesis. The mail is invented, and the server and the home folder are made for this.
+"""
+import collections
+import concurrent.futures
+import contextlib
+import dataclasses
+import datetime
+import io
+import json
+import os
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[3]
+os.environ["HYPOTHESIS_STORAGE_DIRECTORY"] = str(REPO / ".hypothesis")
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from home import CERTIFICATE, KEY, PASSWORD, PATH
+from fake_imap import UTC, FakeImap
+from hypothesis import HealthCheck, Phase, settings
+from hypothesis import strategies as st
+from hypothesis.stateful import (
+    RuleBasedStateMachine, initialize, invariant, precondition, rule, run_state_machine_as_test)
+
+import imaplib
+import judge
+import run
+import status
+import store
+import undo
+from imap import INBOX
+from log import Log
+from message import Message
+from sweep import FILTER, FLAG, GONE, KEEP, PUT_BACK, UNDONE, WAITING
+
+SEQUENCES, WORKERS = 6000, 6
+HOME = tempfile.TemporaryDirectory()
+NAMES = ("you", "work")
+MINUTE, HOUR = datetime.timedelta(minutes=1), datetime.timedelta(hours=1)
+DELETED, FLAGGED, ANSWERED = "\\Deleted", "\\Flagged", "\\Answered"
+
+SALE = "## Sale\n- Subject: sale\n"
+RULES = {
+    "filter": SALE + "- Do: filter\n",
+    "filter by the text": "## Sale\n- Text: on offer\n- Do: filter\n",
+    "to a folder": SALE + "- Do: keep\n- Folder: Tickets\n",
+    "to a folder in another case": SALE + "- Do: keep\n- Folder: tickets\n",
+    "filter after an hour": SALE + "- Do: filter\n- After: 1 hour\n",
+    "filter after three days": SALE + "- Do: filter\n- After: 3 days\n",
+    "keep": SALE + "- Do: keep\n",
+    "flag": SALE + "- Do: flag\n",
+    "ask Claude": SALE + "- Do: filter, flag, keep\n- Folder: Tickets\n\nWhat Claude says.\n",
+    "with an error": SALE + "- Do: fly\n"}
+OFTEN = st.sampled_from(["filter", "filter", "to a folder"]) | st.sampled_from(list(RULES))
+
+
+# What happens
+
+@dataclasses.dataclass(frozen=True)
+class User:
+    """Something the user does in their mail app. `pick` counts through what is there at that moment, from the newest
+    in the inbox, and `to` through the folders."""
+    does: str
+    pick: int = 0
+    to: int = 0
+
+
+@dataclasses.dataclass(frozen=True)
+class At:
+    """What happens at a command of a run or an undo, the first of its kind or a later one. LOG is a line of the log."""
+    command: str
+    number: int
+    what: object
+    after: bool = False
+
+
+USER = st.builds(User, st.sampled_from(["take back"] * 3 + ["drag", "drag", "flag", "answer", "copy", "delete",
+                                        "mark as deleted", "rename the folder", "delete the folder"]),
+                 st.integers(0, 5), st.integers(0, 4))
+EVENT = st.builds(
+    At, st.sampled_from(["EXPUNGE", "STORE", "COPY", "LOG"] * 2 + ["EXAMINE", "SELECT", "SEARCH", "FETCH", "CREATE"]),
+    st.sampled_from([1, 1, 1, 2, 2, 3, 4, 6]),
+    st.sampled_from(["killed", "killed", "killed", "cut off", "refused", "ignored", "mail"]) | USER,
+    st.booleans())
+# Where a move can be cut off so that something is left to finish. The second line of the log says that it's done.
+CUTS = [("COPY", 1, False), ("COPY", 1, True), ("STORE", 1, False), ("STORE", 1, True), ("EXPUNGE", 1, False),
+        ("EXPUNGE", 1, True), ("LOG", 2, False)]
+CUT_OFF = st.builds(lambda cut, what: At(cut[0], cut[1], what, cut[2]), st.sampled_from(CUTS),
+                    st.sampled_from(["killed", "killed", "killed", "cut off", "refused", "ignored"]))
+# And what the user does while that is finished, which begins with a look into the folder and one into the inbox.
+EARLY = st.builds(At, st.sampled_from(["EXAMINE", "SEARCH", "FETCH", "SELECT", "STORE"]), st.integers(1, 2),
+                  st.sampled_from([User("take back"), User("take back"), User("flag")]) | USER, st.booleans())
+SAYS = st.sampled_from(["filter", "flag", "keep", "unsure", "none", "failed", "down"])
+
+
+class Killed(BaseException):
+    """The process ends here."""
+
+
+@dataclasses.dataclass(eq=False)
+class Sent:
+    """A message as it came, and what the user did with it. `acts` counts that. `touched` is whether it was moved,
+    copied or marked by the user, and `stays` whether it's theirs to have in the inbox from now on. `halfway` is after
+    an undo that didn't end well. Until the next one it can be in both folders or without its flag, and the log
+    still has what the job did."""
+    account: str
+    name: str
+    subject: str
+    raw: bytes
+    received: datetime.datetime
+    marks: set = dataclasses.field(default_factory=set)
+    acts: int = 0
+    touched: bool = False
+    stays: bool = False
+    deleted: bool = False
+    marked: bool = False
+    halfway: bool = False
+
+    def key(self):
+        return Message("", INBOX, "", self.received, self.raw.partition(b"\r\n\r\n")[0]).key
+
+
+class Sequences(RuleBasedStateMachine):
+    servers = {}
+    seen = collections.Counter()
+
+    def __init__(self):
+        super().__init__()
+        Sequences.now = self
+        self.clock = datetime.datetime(2027, 1, 9, 12, tzinfo=UTC)
+        self.sent, self.events, self.counts, self.dead, self.says = [], [], collections.Counter(), False, "keep"
+        self.fits_none = False  # whether Claude ever said that the rule doesn't fit
+        for name in ("log.jsonl", "state.json", "config.json"):
+            Path(store.path(name)).unlink(missing_ok=True)
+        self.seen["sequences"] += 1
+
+    # The steps
+
+    @initialize(accounts=st.integers(1, 2), redates=st.booleans(), rules=OFTEN,
+                before=st.booleans())
+    def begin(self, accounts, redates, rules, before):
+        self.names = NAMES[:accounts]
+        for name in self.names:
+            server = self.servers[name]
+            server.folders = {INBOX: [], "Deleted Messages": [], "Archive": []}
+            server.redates = (lambda: self.clock) if redates else None
+            server.commands.clear()
+        self.redates, self.started = redates, {}
+        if before:
+            self.mail(False, "sale", False, 0)
+        self.time_passes(1)
+        for name in self.names:
+            self.start(name)
+        self.rules_change(rules)
+
+    @rule(second=st.booleans(), subject=st.sampled_from(["sale", "sale", "sale", "Lunch"]), alike=st.booleans(),
+          minutes=st.sampled_from([0, 5]))
+    def mail(self, second, subject, alike, minutes):
+        """A message comes. Those that are alike have the same sender and subject, and neither a date nor an id."""
+        number = len(self.sent) + 1
+        head = (f"From: device@example.com\r\nSubject: {subject}\r\n" if alike else
+                f"From: a{number}@example.com\r\nSubject: {subject} {number}\r\nMessage-ID: <{number}@example.com>\r\n"
+                f"Date: Sat, 9 Jan 2027 12:00:{number % 60:02} +0000\r\n")
+        raw = (f"Received: from there by mx.example.com id {number}\r\n{head}\r\n"
+               f"{'On offer.' if subject == 'sale' else 'Friday?'}\r\nmessage {number}\r\n").encode()
+        account = self.names[second and len(self.names) - 1]
+        self.sent.append(Sent(account, f"message {number}", subject, raw, self.clock - minutes * MINUTE))
+        self.servers[account].add(raw, received=self.sent[-1].received)
+
+    @rule(says=SAYS)
+    def job_runs(self, says):
+        self.runs([], says)
+
+    @rule(events=st.lists(EVENT, min_size=1, max_size=3), says=SAYS)
+    def job_is_disturbed(self, events, says):
+        self.runs(events, says)
+
+    @rule(event=CUT_OFF, then=st.none() | EARLY | EARLY, undone=st.booleans())
+    def move_is_cut_off(self, event, then, undone):
+        """And before anything else happens, a run or an undo comes to finish it."""
+        self.mail(False, "sale", False, 0)
+        self.runs([event])
+        self.all_is_where_it_belongs()
+        if undone and Log().entries:
+            self.undoes([then] * bool(then), max(Log().entries))
+        else:
+            self.runs([then] * bool(then))
+
+    def runs(self, events=(), says="keep"):
+        """The exit code of a run. What the user had flagged or answered before it stays."""
+        self.says, self.fits_none = says, self.fits_none or says == "none"
+        theirs = [(sent, sent.acts, sent.marks & copy["flags"])
+                  for sent in self.sent for copy in self.in_inbox(sent)]
+        code = self.at_work(run.run, events)
+        self.seen["runs with a disturbance"] += bool(events)
+        for sent, acts, marks in theirs:
+            if marks and sent.acts == acts:
+                self.expect(any(marks <= copy["flags"] for copy in self.in_inbox(sent)),
+                            f"{sent.name} was flagged or answered, and isn't in the inbox like that any more")
+        return code
+
+    @rule(command=st.sampled_from(["SELECT", "SELECT", "EXAMINE"]), number=st.integers(1, 5), first=st.booleans(),
+          anew=st.booleans(), hours=st.sampled_from([0, 2]), before=st.none() | CUT_OFF, undone=st.booleans())
+    def server_renumbers(self, command, number, first, anew, hours, before, undone):
+        """Just before a run or an undo opens a folder. A number it knows is another message's then, or no one's."""
+        for subject in ("sale", "Lunch") if first else ("Lunch", "sale"):
+            self.mail(False, subject, False, 0)
+        self.time_passes(hours)
+        event = At(command, number, "numbered anew" if anew else "renumbered")
+        if before or undone:
+            self.runs([before] * bool(before))
+        if undone:
+            self.undoes([event], None)
+        else:
+            self.runs([event])
+
+    @precondition(lambda self: Log().entries)
+    @rule(events=st.lists(EVENT, max_size=2), pick=st.integers(0, 5), all=st.booleans())
+    def user_undoes(self, events, pick, all):
+        ids = list(Log().entries)
+        self.undoes(events, None if all else ids[pick % len(ids)])
+
+    def undoes(self, events, id):
+        """Take back what was done with one message, or in the last two days."""
+        acts = {sent: sent.acts for sent in self.sent}
+        code = self.at_work(lambda: undo.by_id([id]) if id else undo.since(self.clock - 48 * HOUR, None, True), events)
+        self.seen["undos"] += 1
+        for sent, entry in self.entries():
+            done = entry and (entry.outcome == FLAG or entry.moved and entry.outcome in (FILTER, KEEP))
+            sent.halfway = bool(done and (code != 0 or sent.halfway))
+            if entry and entry.outcome in (PUT_BACK, UNDONE) and acts.get(sent) == sent.acts and self.in_inbox(sent):
+                sent.stays = True
+                self.expect(sent.touched or len(self.copies(sent, INBOX, marked=True)) == 1,
+                            f"a copy of {sent.name} that is marked as deleted is left in the inbox")
+
+    @rule(does=USER)
+    def user_does(self, does):
+        moved = {sent for sent, entry in self.entries() if entry and entry.moved}
+        sent, to = self.user(does)
+        if does.does in ("drag", "take back") and to == INBOX and sent in moved:
+            sent.stays = True
+
+    @rule(rules=OFTEN)
+    def rules_change(self, rules):
+        Path(store.path("rules.md")).write_text(RULES[rules])
+
+    @rule(hours=st.sampled_from([1, 2, 30, 100]))
+    def time_passes(self, hours):
+        self.clock += hours * HOUR
+
+    @rule(second=st.booleans())
+    def start_again(self, second):
+        """As after an uninstall, which leaves the log. What is in the inbox by then stays there."""
+        self.time_passes(1)
+        name = self.names[second and len(self.names) - 1]
+        for sent, entry in self.entries():
+            if sent.account == name and self.in_inbox(sent) and not (entry and entry.moving):
+                sent.stays = True
+        self.start(name)
+
+    @rule()
+    def user_looks(self):
+        before = self.everything()
+        self.at_work(status.status)
+        self.expect(self.everything() == before, "`inbox status` changed something")
+
+    def nothing_happens(self):
+        """After some runs in peace, each message was handled and is in one place."""
+        self.rules_change("filter")
+        self.time_passes(100)  # the longest that a rule has a message wait
+        for _ in range(5):
+            self.time_passes(2)
+            self.expect(self.runs() == 0, "a run in peace fails")
+        for sent, entry in self.entries():
+            if not sent.touched and not sent.deleted and sent.received >= self.started[sent.account]:
+                self.expect(entry, f"{sent.name} was never handled")
+                self.expect(not entry.open, f"{sent.name} is never finished")
+                self.expect(entry.given_up or sent.halfway or len(self.copies(sent)) == 1,
+                            f"{sent.name} stays in two places")
+
+    def teardown(self):
+        if not sys.exc_info()[0]:
+            self.nothing_happens()
+            self.all_is_where_it_belongs()
+
+    # What has to hold
+
+    def nothing_is_lost(self):
+        """At each moment, also in the middle of a run."""
+        for sent in self.sent:
+            if not sent.deleted:
+                self.expect(self.copies(sent, marked=sent.marked), f"{sent.name} is lost")
+
+    @invariant()
+    def all_is_where_it_belongs(self):
+        if not self.sent:
+            return
+        self.nothing_is_lost()
+        for sent, entry in self.entries():
+            if sent.deleted:
+                continue
+            inbox, everywhere = len(self.in_inbox(sent)), self.copies(sent)
+            for copy in everywhere:
+                self.expect(copy["raw"] == sent.raw and (copy["received"] == sent.received or self.redates),
+                            f"{sent.name} has another content or date")
+            if sent.stays:
+                self.expect(inbox, f"{sent.name} was to stay in the inbox")
+            if entry and entry.decided in (FILTER, FLAG, KEEP) and entry.why != "it came before the start":
+                self.expect((entry.rule == "Sale") == (sent.subject == "sale") or self.fits_none and not entry.rule,
+                            f"{sent.name} was decided on by the wrong rule")
+            if sent.touched:
+                continue
+            if sent.subject == "Lunch":
+                self.expect(inbox == 1 and everywhere[0]["flags"] == sent.marks, f"no rule is about {sent.name}")
+            self.expect(not entry or entry.outcome != GONE, f"{sent.name} never left, and the log says that it's gone")
+            if entry and (entry.moving or sent.halfway):
+                self.expect(len(everywhere) <= 2 and inbox <= 1, f"{sent.name} was copied more than once")
+            elif entry and entry.moved and entry.outcome in (FILTER, KEEP):
+                there = [name.lower() for name, folder in self.servers[sent.account].folders.items()
+                         for copy in folder if copy["raw"] == sent.raw and DELETED not in copy["flags"]]
+                self.expect(there == [entry.folder.lower()] and not self.copies(sent, INBOX, marked=True),
+                            f'{sent.name} isn\'t in "{entry.folder}" alone')
+            else:
+                self.expect(inbox == len(everywhere) == 1, f"{sent.name} isn't in the inbox alone")
+                self.expect(not entry or entry.outcome != FLAG or FLAGGED in everywhere[0]["flags"],
+                            f"{sent.name} has no flag")
+                if entry and entry.outcome in (PUT_BACK, UNDONE) and entry.decided == FLAG:
+                    self.expect(everywhere[0]["flags"] <= sent.marks, f"{sent.name} still has the job's flag")
+
+    def expect(self, fine, what):
+        assert fine, "\n".join([what, *(f"{name}: {self.shown(name)}" for name in self.names), "the log:",
+                                *(json.dumps(line) for entry in Log().entries.values() for line in entry.lines)])
+
+    # The mailboxes
+
+    def copies(self, sent, folder=None, marked=False):
+        """A message in all folders or in one, without copies that are marked as deleted."""
+        folders = self.servers[sent.account].folders
+        return [copy for name in ([folder] if folder else folders) for copy in folders[name]
+                if copy["raw"] == sent.raw and (marked or DELETED not in copy["flags"])]
+
+    def in_inbox(self, sent):
+        return self.copies(sent, INBOX)
+
+    def entries(self):
+        """Each message with what the log has on it, or None."""
+        log = Log()
+        return [(sent, log.by_key.get((sent.account, sent.key()))) for sent in self.sent]
+
+    def everything(self):
+        return repr([self.servers[name].folders for name in self.names])
+
+    def shown(self, name):
+        return {folder: [(copy["raw"].split(b"\r\n")[-2].decode(), *sorted(copy["flags"])) for copy in copies]
+                for folder, copies in self.servers[name].folders.items()}
+
+    def start(self, name):
+        self.started[name] = self.clock
+        store.save_config({"model": "none", "accounts": [
+            {"name": name, "address": f"{name}@example.com", "host": f"localhost:{self.servers[name].port}",
+             "started": store.written(started)} for name, started in self.started.items()]})
+
+    def user(self, does):
+        """(the message, the folder it went to) of what the user does with one that isn't marked as deleted."""
+        found = [(server.folders, folder, copy) for server in map(self.servers.get, self.names)
+                 for folder, copies in server.folders.items() for copy in copies if DELETED not in copy["flags"]]
+        if does.does == "take back":
+            found = [place for place in found if place[1].lower() in ("filtered", "tickets")]
+        if not found:
+            return None, None
+        found.sort(key=lambda place: (place[1] == INBOX, place[2]["uid"]), reverse=True)
+        folders, folder, copy = found[does.pick % len(found)]
+        sent = next(sent for sent in self.sent if sent.raw == copy["raw"])
+        self.seen["acts of the user"] += 1
+        if does.does in ("flag", "answer"):
+            mark = FLAGGED if does.does == "flag" else ANSWERED
+            copy["flags"].add(mark)
+            sent.acts += 1
+            if folder == INBOX:
+                sent.marks.add(mark)
+            return sent, None
+        if does.does in ("rename the folder", "delete the folder"):
+            if folder == INBOX:
+                return None, None
+            inside = [sent for sent in self.sent for copy in folders[folder] if copy["raw"] == sent.raw]
+            for sent in inside:
+                self.touch(sent)
+                sent.deleted = sent.deleted or does.does == "delete the folder"
+            copies = folders.pop(folder)
+            if does.does == "rename the folder":
+                folders[f"{folder} {len(folders)}"] = copies
+            return None, None
+        self.touch(sent)
+        if does.does == "delete":
+            sent.deleted = True
+            for copies in folders.values():
+                copies[:] = [other for other in copies if other["raw"] != sent.raw]
+        elif does.does == "mark as deleted":
+            sent.marked = True
+            copy["flags"].add(DELETED)
+        else:
+            others = [INBOX] if does.does == "take back" else [name for name in folders if name != folder]
+            to = others[does.to % len(others)]
+            if does.does != "copy":
+                folders[folder][:] = [other for other in folders[folder] if other is not copy]
+            folders[to].append({**copy, "uid": next(self.servers[sent.account].uids), "flags": set(copy["flags"])})
+            return sent, to
+        return sent, None
+
+    @staticmethod
+    def touch(sent):
+        sent.acts += 1
+        sent.touched, sent.stays = True, False
+
+    # A run or an undo, and what happens at its commands
+
+    def at_work(self, call, events=()):
+        """The exit code, or None when it was killed."""
+        self.events, self.dead, self.wrong, self.looked = events, False, None, {}
+        self.counts.clear()
+        printed = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(printed), contextlib.redirect_stderr(printed):
+                code = call()
+        except Killed:
+            if self.wrong:
+                raise self.wrong from None
+            self.seen["killed"] += 1
+            code = None
+        except store.Trouble:
+            code = 1
+        self.events = ()
+        self.expect("a fault in the plugin" not in printed.getvalue(), printed.getvalue())
+        return code
+
+    def during(self, command, act, args=(), connection=None):
+        """Do what a command does, with what happens at it. What is wrong ends the process, or the job would take it
+        for a fault of its own and go on."""
+        if self.dead and command != "LOGOUT":
+            raise Killed
+        try:
+            return self.do(command, act, args, connection)
+        except AssertionError as e:
+            self.dead, self.wrong = True, e
+            raise Killed from None
+
+    def do(self, command, act, args, connection):
+        self.counts[command] += 1
+        events = [event for event in self.events if (event.command, event.number) == (command, self.counts[command])]
+        for event in events:
+            if not event.after:
+                self.happens(event.what, connection)
+        for event in events:
+            if connection and event.what == "refused":
+                return "NO", [b"not now"]
+            if event.what == "ignored" and command in ("COPY", "EXPUNGE", "SEARCH", "CREATE") + ("STORE",) * (
+                    DELETED in str(args)):
+                if command == "SEARCH":  # it can't know better than that they aren't there
+                    for sent in self.sent:
+                        sent.touched, sent.stays = True, False
+                return "OK", [b"done"]
+        if command == "STORE" and DELETED in str(args):
+            for sent, copy in ((sent, copy) for sent in self.sent for copy in self.in_inbox(sent)
+                               if self.servers[sent.account].port == connection.port):
+                seen = self.looked.get((sent, copy["uid"]), set()) if str(copy["uid"]) == args[1] else set()
+                self.expect(not sent.marks & seen, f"{sent.name} is removed, although the job saw that it's flagged")
+        done = act()
+        if command == "FETCH":
+            self.looked = {(sent, copy["uid"]): set(copy["flags"])
+                           for sent in self.sent for copy in self.in_inbox(sent)}
+        self.nothing_is_lost()
+        for event in events:
+            if event.after:
+                self.happens(event.what, connection)
+        return done
+
+    def happens(self, what, connection):
+        if what in ("renumbered", "numbered anew"):
+            for server in (self.servers[name] for name in self.names):
+                for copies in server.folders.values():
+                    numbers = [copy["uid"] if what == "renumbered" else next(server.uids) for copy in copies]
+                    for copy, number in zip(copies, numbers[1:] + numbers[:1]):
+                        copy["uid"] = number
+        if isinstance(what, User):
+            self.user(what)
+        elif what == "mail":
+            self.mail(False, "sale", False, 0)
+        elif what == "killed":
+            self.dead = True
+            raise Killed
+        elif what == "cut off" and connection:
+            self.seen["cut off"] += 1
+            connection.sock.shutdown(2)
+
+
+def set_up():
+    """Put the server, the clock, Claude and the keychain in place of the real ones, for this process alone."""
+    os.environ.update(HOME=HOME.name, PATH=PATH, SSL_CERT_FILE=str(CERTIFICATE), TZ="UTC", LANG="en_US.UTF-8")
+    store.make_folder()
+    for name in NAMES:
+        Sequences.servers[name] = FakeImap(CERTIFICATE, KEY)
+        Sequences.servers[name].passwords = {f"{name}@example.com": PASSWORD}
+    command, write = imaplib.IMAP4._simple_command, Log.write
+
+    def commanded(connection, name, *args):
+        return Sequences.now.during(args[0] if name == "UID" else name, lambda: command(connection, name, *args),
+                                    args, connection)
+
+    def written(log, line):
+        return Sequences.now.during("LOG", lambda: write(log, line))
+
+    def asked(self, rule, message):
+        says = Sequences.now.says
+        if says in ("failed", "down"):
+            raise (judge.Failed if says == "failed" else judge.Down)("no answer")
+        return {"answer": says, "why": "because"}
+    imaplib.IMAP4._simple_command, Log.write, judge.Judge.ask = commanded, written, asked
+    store.now, store.password = lambda: Sequences.now.clock, lambda address: PASSWORD
+    run.end_after = lambda limit: None
+
+
+def work(sequences):
+    set_up()
+    run_state_machine_as_test(Sequences, settings=settings(
+        max_examples=sequences, stateful_step_count=15, deadline=None, report_multiple_bugs=False,
+        phases=[Phase.reuse, Phase.generate, Phase.shrink],
+        suppress_health_check=[HealthCheck.too_slow, HealthCheck.filter_too_much, HealthCheck.data_too_large]))
+    print(json.dumps(Sequences.seen))
+
+
+def main():
+    """Have several processes look, and stop at the first that finds something."""
+    sequences = int(sys.argv[1]) if len(sys.argv) > 1 else SEQUENCES
+    if "SEQUENCES_WORKER" in os.environ:
+        return work(sequences)
+    workers = [subprocess.Popen([sys.executable, __file__, str(-(-sequences // WORKERS))], text=True,
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                env={**os.environ, "SEQUENCES_WORKER": "1"}) for _ in range(WORKERS)]
+    seen = collections.Counter()
+    with concurrent.futures.ThreadPoolExecutor() as pool:
+        try:
+            waiting = {pool.submit(worker.communicate): worker for worker in workers}
+            for done in concurrent.futures.as_completed(waiting):
+                printed = done.result()[0]
+                if waiting[done].returncode:
+                    print(printed)
+                    return 1
+                seen.update(json.loads(printed.splitlines()[-1]))
+        finally:
+            for worker in workers:
+                worker.kill()
+    print(", ".join(f"{number:,} {what}" for what, number in seen.items()) + ". Nothing was lost.")
+
+
+if __name__ == "__main__":
+    sys.exit(main())

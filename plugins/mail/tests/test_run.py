@@ -96,22 +96,43 @@ class MoveTest(RunTest):
         self.assertEqual((self.there(), self.there("Tickets")), (["More of your tickets", "Your tickets"], []))
 
     def test_another_message_with_that_uid_is_left_alone(self):
-        """Each time before the inbox is opened to write: for the second look, for the copy and for the removal."""
-        for copied in (False, True):
-            with self.subTest(copied=copied):
-                self.begin_again()
-                self.add("Winter sale")
-                self.add("Lunch")
-                sale, lunch = self.server.folders["INBOX"]
+        """A server can number its messages anew each time before the inbox is opened: to read the message, for the
+        second look, for the copy and for the removal."""
+        for command, number in (("EXAMINE", 2), ("SELECT", 1), ("SELECT", 2), ("SELECT", 3)):
+            for swapped in (False, True):
+                with self.subTest(command, number=number, swapped=swapped):
+                    self.begin_again()
+                    self.write("rules.md", "## Sale\n- Text: winter\n- Do: filter\n")
+                    self.add("One", body="Winter sale.", hours=20)
+                    self.add("Lunch", hours=20)
+                    sale, lunch = self.server.folders["INBOX"]
 
-                def swap(_):
-                    if copied == bool(self.commands("COPY")):
-                        sale["uid"], lunch["uid"] = lunch["uid"], sale["uid"]
-                        del self.server.happens["SELECT"]
-                self.server.happens["SELECT"] = swap
-                self.apply()
-                self.assertEqual((self.there(), self.there("Filtered")), (["Winter sale", "Lunch"], ["Winter sale"] * copied))
-                self.assertEqual(self.commands("STORE", "EXPUNGE"), [])
+                    def number_anew(_):
+                        if len(self.commands(command)) == number:
+                            sale["uid"], lunch["uid"] = (lunch["uid"], sale["uid"]) if swapped else (901, 902)
+                    self.server.happens[command] = number_anew
+                    self.assertIn("the server has given its messages new numbers", self.apply(exit=1))
+                    self.assertEqual((self.there(), self.there("Filtered")),
+                                     (["One", "Lunch"], ["One"] * (number == 3)))
+                    self.assertEqual(self.commands("STORE", "EXPUNGE"), [])
+                    self.server.happens.clear()
+                    self.apply()
+                    self.assertEqual((self.there(), self.there("Filtered")), (["Lunch"], ["One"]))
+
+    def test_a_move_is_finished_when_the_original_has_a_new_number(self):
+        self.add("Winter sale")
+        self.add("Lunch")
+        self.killed_at("EXPUNGE", "run")
+        self.assertEqual((self.there(), self.there("Filtered")), (["-Winter sale", "Lunch"], ["Winter sale"]))
+        sale, lunch = self.server.folders["INBOX"]
+
+        def swap(_):
+            sale["uid"], lunch["uid"] = lunch["uid"], sale["uid"]
+        self.server.happens["SELECT"] = swap
+        self.assertIn("the server has given its messages new numbers", self.apply(exit=1))
+        self.server.happens.clear()
+        self.apply()
+        self.assertEqual((self.there(), self.there("Filtered")), (["Lunch"], ["Winter sale"]))
 
     def test_the_original_goes_once_its_copy_was_seen_and_nothing_else_goes(self):
         self.add("Winter sale")
@@ -255,7 +276,7 @@ class MoveTest(RunTest):
 
     def test_a_server_that_gives_a_copy_a_new_date(self):
         self.start(hours=200)
-        self.server.redates = True
+        self.server.redates = lambda: ago(0)
         self.add("Winter sale", hours=100)
         self.apply()
         self.assertEqual((self.there(), self.there("Filtered")), ([], ["Winter sale"]))

@@ -151,6 +151,16 @@ class Mailbox:
         """A message in the open folder as it is now, or None."""
         return next((found for found in self.listed([uid.encode()]) if found.uid == uid), None)
 
+    def same(self, uid, item):
+        """The message in the open folder as it is now, or None when it has left. A server can number its messages
+        anew before a folder is opened, so a uid from before that can be another message's by now."""
+        found = self.look(uid)
+        if found and found.key == item.key:
+            return found
+        if self.copies(self.opened, item):
+            raise Trouble("the server has given its messages new numbers")
+        return None
+
     def search(self, *terms):
         terms = [term if isinstance(term, str) else term.strftime("%d-%b-%Y") for term in terms]
         return list(self.listed(b" ".join(self.ask("search", self.server.uid, "SEARCH", *terms)).split()))
@@ -201,6 +211,8 @@ class Mailbox:
                 self.ask("subscribe to it", self.server.subscribe, quoted(target))
         if not self.find(target, item):
             self.open(source, write=True)
+            if not self.same(uid, item):
+                raise Trouble(f'it has left "{source}"')
             self.ask(f'copy it to "{target}"', self.server.uid, "COPY", uid, quoted(self.named(target)))
             if not self.find(target, item):
                 raise Trouble(f'the server said that it copied it to "{target}", but it isn\'t there')
@@ -210,8 +222,8 @@ class Mailbox:
         """Remove one message for good, for when a copy of it is elsewhere. With `spare`, one that the user has
         flagged or answered meanwhile stays."""
         self.open(folder, write=True)
-        found = self.look(uid)
-        if found and found.key == item.key:
+        found = self.same(uid, item)
+        if found:
             if spare and (found.flagged or found.answered) and not found.deleted:
                 raise Trouble("it was flagged or answered meanwhile")
             self.ask("mark it as deleted", self.server.uid, "STORE", uid, "+FLAGS.SILENT", r"(\Deleted)")

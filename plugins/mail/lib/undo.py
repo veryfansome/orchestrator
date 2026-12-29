@@ -87,9 +87,9 @@ def one(mailbox, log, entry):
         return "stays in the inbox"
     if entry.outcome == FLAG:
         uid = mailbox.find(INBOX, entry)
-        if not uid:
-            raise Trouble("it isn't in the inbox")
         mailbox.open(INBOX, write=True)
+        if not uid or not mailbox.same(uid, entry):
+            raise Trouble("it isn't in the inbox")
         mailbox.flag(uid, False)
         return "has no flag any more"
     if entry.moving:  # a run was cut off, so the original can be in the inbox, marked as deleted
