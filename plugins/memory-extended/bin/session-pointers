@@ -5,6 +5,9 @@ A pointer is a dated one-line note about how things stood in a session. It is li
 30 days, as long as Claude Code still has the session's transcript. Nothing is copied from
 the transcript, and pointers stay on this machine, in
 ~/.orchestrator/memory-extended/session-pointers/.
+
+To point to work from earlier in this session, find where it ended with `turns`, and give that
+time to `add --at`.
 """
 import argparse
 import glob
@@ -26,6 +29,10 @@ MAX_AGE = timedelta(days=30)
 # Together these keep the list under the 10,000 characters a SessionStart hook can add.
 MAX_SHOWN = 20
 MAX_NOTE = 300
+MAX_LINE = 120  # of a turn or a note in the output of `turns`
+
+# What --at takes, and how long the time lasts that it names.
+TIMES = {"%Y-%m-%d %H:%M:%S": timedelta(seconds=1), "%Y-%m-%d %H:%M": timedelta(minutes=1)}
 
 HEADER = (
     "Recent pointers for this project, newest first. Each says how things stood when it was left, "
@@ -76,17 +83,46 @@ def recent():
     return sorted(pointers, key=lambda p: p["time"], reverse=True)
 
 
-def add(words):
+def this_session():
+    """The ID and the transcript of the session that the command runs in."""
     session = os.environ.get("CLAUDE_CODE_SESSION_ID")
-    if not session or not transcript(session):
+    path = session and transcript(session)
+    if not path:
         fail("this session has no transcript to point to")
+    return session, path
+
+
+def span(text):
+    """The first and last moment of the minute or second that --at names."""
+    for form, length in TIMES.items():
+        try:
+            start = datetime.strptime(text, form)
+        except ValueError:
+            continue
+        return start.astimezone(), (start + length - timedelta(microseconds=1)).astimezone()
+    fail(f"--at takes a time such as \"2026-03-14 15:09\", with or without seconds, and not {text!r}")
+
+
+def add(words, at=None):
+    session, path = this_session()
     note = " ".join(" ".join(words).split())
     if not 1 <= len(note) <= MAX_NOTE:
         fail(f"the note has to be 1 to {MAX_NOTE} characters, this one has {len(note)}")
-
+    time = now = datetime.now().astimezone()
+    if at:
+        start, end = span(at)
+        time = min(end, now)  # the end, so that a turn that began within that minute counts
+        if start > now:
+            fail(f"{at} is still to come")
+        if time < now - MAX_AGE:
+            fail(f"{at} is too long ago, since a pointer is listed for {MAX_AGE.days} days")
+        found = conversation(path)
+        turn = turn_at(found, time)
+        if found[turn][0] is None:
+            fail(f"this session began after {at}; `session-pointers turns` lists its turns")
     pointer = {
         "id": secrets.token_hex(3),
-        "time": datetime.now().astimezone().isoformat(),
+        "time": time.isoformat(),
         "project": project(),
         "note": note,
     }
@@ -95,6 +131,8 @@ def add(words):
         # The leading newline keeps the record whole after a hand edit that dropped the last one.
         f.write("\n" + json.dumps(pointer, ensure_ascii=False) + "\n")
     print(f"Left pointer {pointer['id']} for {pointer['project']}: {note}")
+    if at:
+        print(f"It ends with this turn: {turn_line(found[turn])}")
 
     oldest = (datetime.now() - MAX_AGE).timestamp()
     for path in pointer_files():
@@ -150,27 +188,63 @@ def turns(path):
     return found
 
 
+def not_found(path):
+    fail(f"can't find the conversation in {path}; Claude Code's transcript format may have changed")
+
+
+def conversation(path):
+    """The turns in a transcript, or an exit that says that there are none to be found."""
+    try:
+        found = turns(path)
+    except (AttributeError, KeyError, TypeError, ValueError):
+        not_found(path)
+    if not any(texts for _, texts in found):
+        not_found(path)
+    return found
+
+
+def turn_at(found, time):
+    """The index of the turn that was going on at a time."""
+    return max(i for i, (start, _) in enumerate(found) if start is None or start <= time)
+
+
+def shorten(text):
+    text = " ".join(text.split())
+    return text if len(text) <= MAX_LINE else text[:MAX_LINE - 1] + "…"
+
+
+def turn_line(turn):
+    start, texts = turn
+    return f"{start.astimezone():%Y-%m-%d %H:%M:%S}  {shorten(texts[0])}"
+
+
+def show_turns():
+    session, path = this_session()
+    found = conversation(path)
+    stored = os.path.join(POINTERS, session + ".jsonl")
+    pointers = sorted(load(stored), key=lambda p: p["time"]) if os.path.exists(stored) else []
+    left = [(turn_at(found, p["time"]), p) for p in pointers]
+    for i, turn in enumerate(found):
+        if turn[0]:
+            print(turn_line(turn))
+        for last, p in left:
+            if last == i:
+                print(f"    pointer {p['id']}: {shorten(p['note'])}")
+
+
 def read(pointer_id):
     pointer = next((p for p in recent() if p["id"] == pointer_id), None)
     if not pointer:
         fail(f"no recent pointer {pointer_id} in this project")
     path = transcript(pointer["session"])
-    try:
-        found = turns(path)
-
-        def turn(p):
-            return max(i for i, (start, _) in enumerate(found) if start is None or start <= p["time"])
-
-        # From the turn after the session's previous pointer to the end of this pointer's turn.
-        last = turn(pointer)
-        earlier = [turn(p) for p in load(os.path.join(POINTERS, pointer["session"] + ".jsonl"))]
-        first = max((i + 1 for i in earlier if i < last), default=0)
-        texts = [text for _, texts in found[first:last + 1] for text in texts]
-    except (AttributeError, KeyError, TypeError, ValueError):
-        texts = []
+    found = conversation(path)
+    # From the turn after the session's previous pointer to the end of this pointer's turn.
+    last = turn_at(found, pointer["time"])
+    earlier = [turn_at(found, p["time"]) for p in load(os.path.join(POINTERS, pointer["session"] + ".jsonl"))]
+    first = max((i + 1 for i in earlier if i < last), default=0)
+    texts = [text for _, texts in found[first:last + 1] for text in texts]
     if not texts:
-        fail(f"can't find the conversation in {path}; Claude Code's transcript format may have changed")
-
+        not_found(path)
     print(f"{pointer['time']:%Y-%m-%d %H:%M}, left in the last turn below: {pointer['note']}")
     print(f"Full transcript, tool calls included: {path}\n")
     print("\n\n".join(texts))
@@ -181,14 +255,20 @@ def main():
     parser = argparse.ArgumentParser(prog="session-pointers", description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="command", required=True)
-    commands.add_parser("add", help="leave a pointer to this conversation").add_argument("note", nargs="+")
+    adding = commands.add_parser("add", help="leave a pointer to this conversation")
+    adding.add_argument("note", nargs="+")
+    adding.add_argument("--at", metavar="TIME", help="point to where this session was at that time, such as "
+                        "\"2026-03-14 15:09\", and not to where it is now")
+    commands.add_parser("turns", help="print when each turn of this session began, and where its pointers are")
     commands.add_parser("list", help="print this project's recent pointers")
     commands.add_parser("read", help="print the conversation behind a pointer").add_argument("id")
     args = parser.parse_args()
     if args.command == "add":
-        add(args.note)
+        add(args.note, args.at)
     elif args.command == "list":
         show()
+    elif args.command == "turns":
+        show_turns()
     else:
         read(args.id)
 

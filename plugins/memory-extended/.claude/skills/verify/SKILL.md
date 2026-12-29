@@ -21,6 +21,8 @@ HOME=$T $P/memory-extended-init
   ```
   env HOME=$T CLAUDE_CONFIG_DIR="${CLAUDE_CONFIG_DIR:-$HOME/.claude}" $P/session-pointers add "Trying it"
   ```
+
+  With `turns` in place of `add`, it lists the turns of this conversation. `add --at` with the time of an earlier one should name that turn, and `read` should then end with it.
 - **`people recall`** is what the hooks run, with the event on stdin. It tells each match once per `session_id`.
 - **`todos`** depends on the project, which is the repo or folder it runs in. To see scopes work, run it in two folders under `$T`, with `todos cover <scope>` in one of them. `todos` also comes up through `people recall`, on `SessionStart` too, and what the user sees is in `systemMessage`. To let a week pass, move back the date in its `Due` line and the day on which it was last shown:
 
