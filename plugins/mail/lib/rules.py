@@ -1,4 +1,5 @@
 """Read rules.md, and tell which emails a rule fits and where its answers put them."""
+import contextlib
 import datetime
 import re
 
@@ -15,17 +16,20 @@ FIELD = re.compile(r"\s*-\s*(\w+)\s*:\s*(.*)")
 DOMAIN = re.compile(r"[\w-]+(?:\.[\w-]+)*\.[^\W\d_]{2,}")
 QUOTED = re.compile(r'^["“]([^"“”]*)["”]$')
 AFTER = re.compile(r"([1-9]\d{0,2}) (hour|day)s?", re.I)
+DATED = re.compile(r"[\s*-]*review(?:\s+date)?[\s*]*:?[\s*]*(\d{4}[-/.].*)", re.I)  # also without the dash, or in bold
+REVIEW = re.compile(r"(\d{4}-\d\d-\d\d)\b[\s,:]*(.*\w.*)")
 FOLDER = re.compile(r"[\w -]+", re.A)  # IMAP writes other letters in a code of its own, and "/" makes a subfolder
 
 
 class Rule:
     """`matches` has the values of each kind of match line, `do` the actions, `after` a time such as "1 day", `folder`
-    the one for what the rule keeps, and `attachments` whether Claude is to read them."""
+    the one for what the rule keeps, `attachments` whether Claude is to read them, and `reviews` pairs as `read_review`
+    gives them."""
 
     def __init__(self, name, line):
         self.name, self.line = name, line
         self.matches, self.do, self.after, self.folder, self.policy = {}, (), None, None, ""
-        self.attachments = False
+        self.attachments, self.reviews = False, []
 
     def fits(self, message):
         return all(any(fits(kind, value, message) for value in values) for kind, values in self.matches.items())
@@ -90,7 +94,7 @@ def parse(text):
     because a rule left out could be the exception that protects something."""
     rules, errors, policies = [], [], []
     for number, line in enumerate(text.split("\n"), 1):
-        heading, field = HEADING.fullmatch(line.rstrip()), FIELD.fullmatch(line.rstrip())
+        heading, field, dated = (kind.fullmatch(line.rstrip()) for kind in (HEADING, FIELD, DATED))
         if heading:
             name = (heading[1] or "").strip()
             if not name:
@@ -102,8 +106,12 @@ def parse(text):
         elif not rules:  # words for whoever reads the file, unless the first rule has a mistyped heading
             if field and field[1].lower() in FIELDS:
                 errors.append((number, f'"{field[1]}" is above the first rule; a rule begins with "## " and its name'))
+        elif dated:  # also below the policy, where someone adds a line by hand and it would be silent for good
+            rules[-1].reviews.append(read_review(dated[1]))
         elif not (line.strip() or policies[-1]):
             pass  # blank lines above a policy
+        elif field and not policies[-1] and field[1].lower() == "review":
+            rules[-1].reviews.append(read_review(field[2]))
         elif field and not policies[-1]:
             errors += [(number, error) for error in read_field(rules[-1], field[1].lower(), field[2].strip())]
         else:
@@ -160,6 +168,16 @@ def read_field(rule, word, value):
         if word == "list" and "*" in value:
             yield f'"{value}" has a "*"; the end of an id is enough, such as "club.example" for "news.club.example"'
         rule.matches.setdefault(word, []).append(normal(value))
+
+
+def read_review(text):
+    """(date, what to do then). One that can't be read has no date and its whole text. It's no error, since a reminder
+    is no reason to stop the mail."""
+    found = REVIEW.fullmatch(text)
+    with contextlib.suppress(ValueError):  # such as February 30
+        if found:
+            return datetime.date.fromisoformat(found[1]), found[2]
+    return None, text
 
 
 def misfits(rule, last):

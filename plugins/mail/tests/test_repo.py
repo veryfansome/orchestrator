@@ -1,4 +1,5 @@
 """What has to hold for the files of the repo, and not for the code."""
+import datetime
 import re
 import shutil
 import subprocess
@@ -73,6 +74,8 @@ class ReadmeTest(MailTest):
         example = next(block for block in blocks() if block.startswith("## "))
         rules, errors = parse(example)
         self.assertEqual((len(rules), errors), (6, []))
+        self.assertEqual([review for rule in rules for review in rule.reviews],
+                         [(datetime.date(2027, 9, 1), "ask whether Dana Whitlock still leads the choir")])
 
     def test_the_commands_in_it_exist(self):
         commands = [line.partition("#")[0].split() for block in blocks() for line in block.splitlines()

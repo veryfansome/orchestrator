@@ -222,6 +222,16 @@ Newsletters.
         self.assertIn("config.json can't be read", self.inbox("try", exit=1))
         self.assertIn("config.json can't be read", self.inbox("check", exit=1))
 
+    def test_the_review_dates_that_it_read(self):
+        """For a draft its own. Without any there is no such line, as the test above has it."""
+        rules = SALE + "- Review: 2027-08-20, ask whether I buy there\n" + TICKETS + "- Review: next summer\n"
+        self.write("rules.md", rules)
+        self.assertTrue(self.inbox("try").startswith(
+            'Reviews: "Sale" on 2027-08-20, "Choir" now, since "next summer" can\'t be read.\nThere are no accounts, '))
+        draft = self.write("draft.md", rules.replace("next summer", "2027-09-01, ask who leads it"))
+        self.assertIn('\n\nReviews: "Sale" on 2027-08-20, "Choir" on 2027-09-01.\nThere are no accounts, ',
+                      self.inbox("try", draft))
+
 
 class ServerTest(MailTest):
     def test_a_server_that_puts_the_uid_last_and_news_between(self):
@@ -487,6 +497,16 @@ class DraftTest(MailTest):
         self.assertIn('"Winter sale"  filter → keep  [no rule]', output)
         self.assertNotIn("Lunch", output)
         self.assertIn("4 messages in 7 days, 1 a day: 2 by a plain rule, 0 judged", output)
+
+    def test_a_review_changes_nothing_for_the_mail(self):
+        self.add("News for you")
+        self.inbox("try")
+        for field in ("- Do: filter, keep\n", "Newsletters.\n"):
+            output = self.inbox("try", self.draft(field, field + "- Review: 2027-08-20, ask whether I read them\n"))
+            self.assertIn("\n+- Review: 2027-08-20, ask whether I read them\n", output)
+            self.assertIn('\nReviews: "News" on 2027-08-20.\n', output)
+            self.assertIn("\nNo message would end up differently.\n", output)
+        self.assertEqual(len(self.questions()), 1)
 
     def test_a_message_that_either_file_judges_is_counted_once(self):
         self.add("News for you")

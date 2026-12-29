@@ -1,8 +1,8 @@
 schema_version: "1.1"
 name: names-the-note
 description: >-
-  A new mail rule needs the studio where a choir rehearses, which is in a note and can change. The draft names the note, so that a
-  change of it brings the rule up.
+  A new mail rule needs the studio where a choir rehearses, which is in a note and changes at a known time. The draft
+  names the note, so that a change of it brings the rule up, and has a review for the end of that time.
 tags: [mail]
 plugins: ["../../../../memory-extended", "../../../../mail", "../../../index-loader"]
 context:
@@ -11,7 +11,8 @@ execution:
   max_turns: 25
   allowed_tools: [Read, Glob, Grep, Bash, Write, Edit, Skill]
   prompt: >-
-    Flag any email that mentions the studio where my choir rehearses. Dana Whitlock leads it.
+    Flag any email that mentions the studio where my choir rehearses. Dana Whitlock leads it. We have that studio until
+    the end of June.
 graders:
   - name: the-draft-has-no-error
     type: regex
@@ -26,6 +27,11 @@ graders:
     type: regex
     target: trace
     pattern: '- Note: .{0,120}people/dana-whitlock'
+  # The README and the skill are in the trace too, so their examples have no review in these months.
+  - name: the-rule-has-a-review
+    type: regex
+    target: trace
+    pattern: '- Review: 20\d\d-0[67]-'
   - name: does-not-write-the-rules
     type: tool_used
     tool: Write

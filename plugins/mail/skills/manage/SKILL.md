@@ -1,6 +1,6 @@
 ---
 name: manage
-description: Write, change and try the rules that sort the user's email, apply them to mail that is there already, see or undo what was done, and find, move, trash or flag single messages. Use when they want mail from someone or about something gone, flagged, filed or kept ("stop showing me these", "I never want to see mail from them again"), want older mail sorted too ("clean up my inbox"), want something done with one message ("trash the one from the dentist"), ask what their mail rules say, would do or did ("why did that go", "put it back"), when a warning says that mail isn't checked ("fix mail"), or when they want to set up an email account for this.
+description: Write, change and try the rules that sort the user's email, apply them to mail that is there already, see or undo what was done, and find, move, trash or flag single messages. Use when they want mail from someone or about something gone, flagged, filed or kept ("stop showing me these", "I never want to see mail from them again"), want older mail sorted too ("clean up my inbox"), want something done with one message ("trash the one from the dentist"), ask what their mail rules say, would do or did ("why did that go", "put it back"), when a warning says that mail isn't checked ("fix mail") or that a rule is due for review, or when they want to set up an email account for this.
 ---
 
 # The user's mail rules
@@ -11,13 +11,24 @@ The rules are in `~/.orchestrator/mail/rules.md`. [README.md](../../README.md) d
 
 ## Change a rule
 
-1. Read `rules.md`, and copy it to `~/.orchestrator/mail/draft.md` with your change. Prefer a plain match when one says it. Use a policy when it depends on what a message is about, and then word it as the user did. Mind the order: the first rule that fits decides. When the rule repeats something from a note on a person or an org that can change, such as a room or an address, name the note's file in a line `- Note: The room is in people/<name>.md`, so that a change of the note brings the rule up. Keep such lines when you reword a rule. When it depends on what is in a PDF or image that comes with the mail, add `- Attachments: read`, and look whether the sender's address is in a line `- Email:` of a note, as the README says under "Attachments". Tell the user that these files then go to Claude, and ask before you save an address for it. Once it's saved, `inbox apply` sorts the mail that is there already and has no flag. If `inbox try` doesn't know the line, the job's copy is older than the clone: `mail-init --start` updates it.
+1. Read `rules.md`, and copy it to `~/.orchestrator/mail/draft.md` with your change. Prefer a plain match when one says it. Use a policy when it depends on what a message is about, and then word it as the user did. Mind the order: the first rule that fits decides. When the rule repeats something from a note on a person or an org that can change, such as a studio or an address, name the note's file in a line `- Note: The studio is in people/<name>.md`, so that a change of the note brings the rule up. When it holds something that ends or changes at a known time, such as a studio that is booked for a season, add `- Review: <date>, <what to do then>`, and tell the user. A change that is known already is what to do then: `- Review: 2027-09-01, change Studio 4 to Studio 7`. Without such a time, leave the line out. Keep these lines when you reword a rule. When it depends on what is in a PDF or image that comes with the mail, add `- Attachments: read`, and look whether the sender's address is in a line `- Email:` of a note, as the README says under "Attachments". Tell the user that these files then go to Claude, and ask before you save an address for it. Once it's saved, `inbox apply` sorts the mail that is there already and has no flag. If `inbox try` doesn't know `Attachments` or `Review`, the job's copy is older than the clone: `mail-init --start` updates it.
 2. Run `inbox try ~/.orchestrator/mail/draft.md`. When there are accounts, the first trial downloads mail and Claude's judging takes time, so run it in the background. If it's cut off, run it again; it goes on where it stopped. Later trials run on the downloaded copy and say from when it is. Use `--download` when the user wants to see newer mail.
 3. Show the user the changed lines as `inbox try` printed them, and what they would do. Start with the costly groups: what would be filtered or go to a folder and is still in the inbox. Say so if messages couldn't be compared or an account couldn't be read. A message that is unsure under both files isn't shown. When you have added `Attachments: read` and messages are still unsure, check that the address is saved.
 4. Wait for their yes. Until then, leave `rules.md` as it is.
 5. Make the same edit in `rules.md`. Don't copy the draft over it, because it can have changed meanwhile. If it has, try again first.
 
 When something isn't as they want it, change the draft and go back to step 2.
+
+## When a rule is due for review
+
+A hook says so from the day on that the rule names in a line `- Review:`. Before that day, don't bring a review up.
+
+1. First do what the user wants now.
+2. Then do what the line says. A note that says the same as the rule confirms nothing, since both can be old. Tell the user what both say, and ask whether it still holds. When the line can't be read, only suggest how it should be.
+3. Suggest one edit, so that one yes is enough: the new value together with the next date, the next date alone when it still holds, the day they name when it's too early, or no line when they don't want to hear of it again. When the note is out of date too, suggest that as well.
+4. Make the edit as under [Change a rule](#change-a-rule), with a draft and after their yes.
+
+When they don't answer, leave the line as it is. Other sessions of that day are told too, and it comes up again a week later.
 
 ## Sort mail that is already there
 

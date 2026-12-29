@@ -565,6 +565,12 @@ class FailureTest(RunTest):
             self.assertNotIn("checked", self.state())
         self.assertEqual((self.server.commands, self.there()), ([], ["Winter sale"]))
 
+    def test_a_review_that_cannot_be_read_does_not_stop_it(self):
+        self.write("rules.md", SALE + "- Review: next summer\n" + TICKETS)
+        self.add("Winter sale")
+        self.apply()
+        self.assertEqual((self.there(), self.there("Filtered")), ([], ["Winter sale"]))
+
     def test_while_the_lock_is_held_it_does_nothing(self):
         with open(self.store / "lock", "w") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)

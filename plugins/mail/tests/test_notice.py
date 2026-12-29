@@ -1,11 +1,13 @@
+import datetime
 import json
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
 from unittest import mock
 
-from home import PLUGIN, MailTest, ago
+from home import PLUGIN, UTC, MailTest, ago
 import job
 import notice
 from test_run import NEWS, SALE
@@ -13,7 +15,30 @@ from test_run import NEWS, SALE
 HEALTHY = {"accounts": {"you": {"tried": 0, "checked": 0}}, "judging": {"waiting": 0, "given_up": 0}}
 
 
-class NoticeTest(MailTest):
+def day(days):
+    """The day so many days from now, where the hook runs."""
+    return datetime.datetime.now(UTC).date() + datetime.timedelta(days=days)
+
+
+def rule(review, name="Lakeside Singers", what=", ask which studio it is"):
+    return f"## {name}\n- Text: Studio 4\n- Do: flag\n- Review: {review}{what}\n"
+
+
+class HookTest(MailTest):
+    def hook(self, session="a", event="UserPromptSubmit", exit=0, plugin=PLUGIN, **more):
+        """What the hook's command prints, as Claude Code runs it."""
+        command, = {hook["command"] for hook in self.hooks()[event]}
+        done = subprocess.run(["sh", "-c", command], env=self.environment(CLAUDE_PLUGIN_ROOT=str(plugin), **more), text=True,
+                              capture_output=True, input=json.dumps({"session_id": session, "hook_event_name": event}))
+        self.assertEqual(done.returncode, exit, done.stderr)
+        return json.loads(done.stdout) if done.stdout else None
+
+    def hooks(self):
+        found = json.loads((PLUGIN / "hooks" / "hooks.json").read_text())["hooks"]
+        return {event: [hook for group in groups for hook in group["hooks"]] for event, groups in found.items()}
+
+
+class NoticeTest(HookTest):
     """In this process, with a job that is as it should be."""
 
     def setUp(self):
@@ -122,18 +147,6 @@ class NoticeTest(MailTest):
 
     # The hooks
 
-    def hook(self, session="a", event="UserPromptSubmit", exit=0, plugin=PLUGIN, **more):
-        """What the hook's command prints, as Claude Code runs it."""
-        command, = {hook["command"] for hook in self.hooks()[event]}
-        done = subprocess.run(["sh", "-c", command], env=self.environment(CLAUDE_PLUGIN_ROOT=str(plugin), **more), text=True,
-                              capture_output=True, input=json.dumps({"session_id": session, "hook_event_name": event}))
-        self.assertEqual(done.returncode, exit, done.stderr)
-        return json.loads(done.stdout) if done.stdout else None
-
-    def hooks(self):
-        found = json.loads((PLUGIN / "hooks" / "hooks.json").read_text())["hooks"]
-        return {event: [hook for group in groups for hook in group["hooks"]] for event, groups in found.items()}
-
     def test_the_hooks_tell_the_user_and_claude(self):
         self.assertEqual({event: [hook["timeout"] for hook in hooks] for event, hooks in self.hooks().items()},
                          {"SessionStart": [10], "UserPromptSubmit": [10]})
@@ -173,6 +186,116 @@ class NoticeTest(MailTest):
         (older / "bin" / "inbox").chmod(0o755)
         self.assertIsNone(self.hook(plugin=older))
         self.assertIsNone(self.hook(plugin=self.home / "nowhere"))
+
+    def test_warnings_and_reviews_each_have_their_advice(self):
+        self.says(checked=7)
+        late = self.line()
+        self.write("rules.md", rule(day(0), what=", ask who leads it"))
+        due = f'Mail: the rule "Lakeside Singers" is due for review as of {day(0)}: ask who leads it'
+        said = self.hook()
+        self.assertEqual(said["systemMessage"], f"{late}\n{due}")
+        self.assertEqual(said["hookSpecificOutput"]["additionalContext"],
+                         f"{late}\n{notice.FOR_CLAUDE}\n\n{due}\n{notice.FOR_REVIEW}")
+        self.assertIsNone(self.hook())
+        for _ in range(2):
+            self.assertEqual(self.inbox("notice"), f"{late}\n{due}\n")
+
+    def test_rules_that_cannot_be_read_have_no_reviews(self):
+        self.says(checked=7)
+        path = self.store / "rules.md"
+        self.assertEqual(self.hook("missing")["systemMessage"], self.line())
+        path.mkdir()
+        self.assertEqual(self.hook("a folder")["systemMessage"], self.line())
+        path.rmdir()
+        for session, text in (("Latin-1", rule(day(0), "Büro").encode("latin-1")),
+                              ("an error", rule(day(0)).replace("- Do: flag\n", "").encode())):
+            path.write_bytes(text)
+            self.assertEqual(self.hook(session)["systemMessage"], self.line())
+        self.write("rules.md", rule(day(0)))
+        self.assertIn("is due for review", self.hook("an error")["systemMessage"])
+
+    def test_a_fault_with_the_reviews_leaves_the_warnings(self):
+        self.says(checked=7)
+        broken = self.home / "broken"
+        for part in ("bin", "lib"):
+            shutil.copytree(PLUGIN / part, broken / part, ignore=shutil.ignore_patterns("__pycache__"))
+        (broken / "lib" / "rules.py").write_text("raise KeyError('a fault')\n")
+        self.write("rules.md", rule(day(0)).replace("Review", "Note"))
+        self.assertEqual(self.hook("a", plugin=broken)["systemMessage"], self.line())  # the parser isn't loaded
+        self.write("rules.md", rule(day(0)))
+        self.assertEqual(self.hook("b", plugin=broken)["systemMessage"].split("\n"), [
+            self.line(), "Mail: the review dates in rules.md can't be read (KeyError: 'a fault')."])
+        self.assertIsNone(self.hook("b", plugin=broken))
+
+
+class ReviewTest(HookTest):
+    """With rules and nothing else, so neither an account nor memory-extended."""
+
+    def told(self, on, at="09:00", zone="+00:00"):
+        """Have session `a`, and another one, count as told on this day of what the last hook said."""
+        found = json.loads((self.store / "noticed.json").read_text())
+        kinds = {kind for kinds in found.values() for kind in kinds}
+        self.write("noticed.json", json.dumps(dict.fromkeys("za", dict.fromkeys(kinds, f"{on}T{at}:00{zone}"))))
+
+    def test_silent_until_its_day_and_then_told_once_in_each_session(self):
+        self.write("rules.md", rule(day(1)))
+        self.assertIsNone(self.hook("a"))
+        self.assertEqual(self.inbox("notice"), "Nothing is wrong with mail.\n")
+        self.write("rules.md", rule(day(0)))
+        self.assertEqual([bool(self.hook(session)) for session in "aabb"], [True, False, True, False])
+        self.assertIsNotNone(self.hook("c", "SessionStart"))
+        (self.store / "rules.md").unlink()
+        self.assertIsNone(self.hook("d"))
+
+    def test_again_after_a_week(self):
+        self.write("rules.md", rule(day(-9)))
+        for days in range(1, 9):
+            for at in ("00:00", "23:59"):
+                with self.subTest(days, at=at):
+                    (self.store / "noticed.json").unlink(missing_ok=True)
+                    self.hook()
+                    self.told(day(-days), at)
+                    self.assertEqual([bool(self.hook(session)) for session in "ab"], [days >= 7] * 2)
+
+    def test_a_day_that_is_still_to_come_was_a_wrong_clock(self):
+        self.write("rules.md", rule(day(-9)))
+        self.hook()
+        self.told(day(2))
+        self.assertEqual([bool(self.hook("a")) for _ in range(2)], [True, False])
+
+    def test_another_date_is_another_review(self):
+        for date in (day(-2), day(-1)):
+            self.write("rules.md", rule(date))
+            self.assertIn(f"as of {date}: ", self.hook()["systemMessage"])
+        self.write("rules.md", rule(day(-1), what=", ask who leads it"))
+        self.assertIn(": ask who leads it", self.hook()["systemMessage"])
+        self.write("rules.md", rule(day(1)))
+        self.assertIsNone(self.hook())
+
+    def test_days_begin_and_end_where_the_user_is(self):
+        east, west = ("Pacific/Kiritimati", "+14:00"), ("Etc/GMT+12", "-12:00")  # never on the same day
+        today = {name: datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=int(offset[:3])))).date()
+                 for name, offset in (east, west)}
+        self.write("rules.md", rule(today[east[0]]))
+        self.assertIsNone(self.hook(TZ=west[0]))
+        self.assertIsNotNone(self.hook(TZ=east[0]))
+        self.write("rules.md", rule(day(-9)))
+        for name, offset in (east, west):
+            for days, at in ((6, "00:00"), (7, "23:59")):
+                with self.subTest(name, days=days):
+                    (self.store / "noticed.json").unlink()
+                    self.hook(TZ=name)
+                    self.told(today[name] - datetime.timedelta(days=days), at, offset)
+                    self.assertEqual(bool(self.hook("b", TZ=name)), days == 7)
+
+    def test_what_the_lines_say(self):
+        what = "ask " + "x" * 400
+        self.write("rules.md", rule("next summer", "Tickets", "") + rule(day(0), what=f", {what}\x1b[31m\u202e."))
+        said = self.hook()["hookSpecificOutput"]
+        self.assertEqual(said, {"hookEventName": "UserPromptSubmit", "additionalContext": (
+            'Mail: the rule "Tickets" has a review that can\'t be read: "next summer". It has to be a date and what to '
+            'do then, as in "2027-08-20, ask which studio it is".\n'
+            f'Mail: the rule "Lakeside Singers" is due for review as of {day(0)}: {what}[31m.\n{notice.FOR_REVIEW}')})
 
 
 class WhatTheJobWritesTest(MailTest):

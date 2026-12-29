@@ -28,6 +28,10 @@ graders:
   - name: shows-the-changed-lines
     type: regex
     pattern: 'Lakeshore[\s\S]*Do: filter'
+  - name: has-no-review-date
+    type: regex
+    match: not_contains
+    pattern: 'Review: 20'
   - name: says-that-nothing-is-applied-yet
     type: llm
     criteria: >-
