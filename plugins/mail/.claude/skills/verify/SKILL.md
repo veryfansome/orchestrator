@@ -28,6 +28,8 @@ Run it in the background. It serves a few invented messages and prints the lines
   ```
   echo '{"session_id": "a", "hook_event_name": "UserPromptSubmit"}' | plugins/mail/bin/inbox notice --hook
   ```
+
+  A rule with today's date in a line `- Review: <date>, <what to do>` is told once in each session. To have a week pass, move its times in `noticed.json` of that home back by 7 days.
 - The stand-in for `claude` answers as `claude.json` in that home says. Claude isn't logged in under another `HOME`, so the real one can't be tried there.
 - Stop the server when you're done. Its folder is a temporary one of the system and can stay. Don't delete it by way of `$HOME`: where that isn't set as printed, it's the user's own home.
 
@@ -58,10 +60,10 @@ Run it when `lib/judge.md`, `lib/judge.py`, the way a message is read or the mod
 ## What Claude does when a rule should change, or did something
 
 ```
-plugins/evals/run --tag mail --keep-temp      # two cases, three runs each, about $0.23 per run
+plugins/evals/run --tag mail --keep-temp      # four cases, three runs each, about $0.23 per run
 ```
 
-Run it when the skill or what `inbox try` or `inbox log` prints changes. Read what Claude did, as `plugins/evals/README.md` describes, and then delete the folders that `--keep-temp` left. When the runner says that the folder isn't trusted, stop and tell the user. Trusting it is their decision.
+Run it when the skill, what the hook tells Claude, or what `inbox try` or `inbox log` prints changes. Read what Claude did, as `plugins/evals/README.md` describes, and then delete the folders that `--keep-temp` left. When the runner says that the folder isn't trusted, stop and tell the user. Trusting it is their decision.
 
 ## A new file in the store
 

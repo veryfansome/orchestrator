@@ -1,5 +1,5 @@
 {
-  "description": "Says in a session that mail isn't handled as it should be. Silent until an account is started.",
+  "description": "Says in a session that a rule is due for review, and once an account is started, that mail isn't handled as it should be.",
   "hooks": {
     "SessionStart": [
       {

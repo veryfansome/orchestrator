@@ -157,6 +157,64 @@ class ParseTest(unittest.TestCase):
         self.assertIn("begin the policy with a sentence", dict(errors)[5])
 
 
+class ReviewTest(unittest.TestCase):
+    ON_THAT_DAY = datetime.date(2027, 8, 20), "ask which studio it is"
+    ANYWHERE = [  # what counts wherever it is in a rule, and what is read
+        ("- Review: 2027-08-20, ask which studio it is", ON_THAT_DAY),
+        ("- review: 2027-08-20 ask which studio it is", ON_THAT_DAY),
+        ("Review: 2027-08-20, ask which studio it is", ON_THAT_DAY),
+        ("* Review: 2027-08-20, ask which studio it is", ON_THAT_DAY),
+        ("- **Review**: 2027-08-20, ask which studio it is", ON_THAT_DAY),
+        ("**Review:** 2027-08-20, ask which studio it is", ON_THAT_DAY),
+        ("- Review 2027-08-20: ask which studio it is", ON_THAT_DAY),
+        ("  - Review date: 2027-08-20 , ask which studio it is ", ON_THAT_DAY),
+        ("- Review: 2027-8-20, ask", (None, "2027-8-20, ask")),
+        ("- Review: 2027/08/20, ask", (None, "2027/08/20, ask")),
+        ("- Review: 2027.08.20, ask", (None, "2027.08.20, ask")),
+        ("- Review: 2027-02-30, ask", (None, "2027-02-30, ask")),
+        ("- Review: 2027-08-200, ask", (None, "2027-08-200, ask")),
+        ("- Review: 2027-08-20", (None, "2027-08-20")),
+        ("- Review: 2027-08-20, ...", (None, "2027-08-20, ..."))]
+    ABOVE_A_POLICY = [  # what counts there alone, since a policy can have such a line
+        ("- Review: next summer", (None, "next summer")),
+        ("- Review: 20.8.2027, ask", (None, "20.8.2027, ask")),
+        ("- review: products, shops", (None, "products, shops")),
+        ("- Review:", (None, ""))]
+    NOWHERE = ["Review: next summer", "Review of 2027-08-20", "Reviews: 2027-08-20, ask"]
+
+    def read(self, *lines):
+        """(the reviews, the policy) of a rule with these lines below its first one."""
+        found, errors = parse("\n".join(["## Choir", "- Text: Studio 4", *lines, "", "## Sale", "- Text: sale", "- Do: keep"]))
+        self.assertEqual(errors, [])
+        self.assertEqual((found[0].matches, found[0].do), ({"text": ["studio 4"]}, ("flag",)))
+        return found[0].reviews, found[0].policy
+
+    def test_among_the_fields(self):
+        for line, review in self.ANYWHERE + self.ABOVE_A_POLICY:
+            with self.subTest(line):
+                self.assertEqual(self.read(line, "- Do: flag", "- Note: x"), ([review], ""))
+                self.assertEqual(self.read("- Do: flag", "", line, "", "Rehearsals."), ([review], "Rehearsals."))
+
+    def test_below_the_policy(self):
+        policy = ["- Do: flag", "", "Rehearsals.", "- **flag**: a new time"]
+        for line, review in self.ANYWHERE:
+            with self.subTest(line):
+                self.assertEqual(self.read(*policy, line), ([review], "\n".join(policy[2:])))
+                self.assertEqual(self.read(*policy[:3], line, policy[3]), ([review], "\n".join(policy[2:])))
+        for line in [line for line, _ in self.ABOVE_A_POLICY] + self.NOWHERE:
+            with self.subTest(line):
+                self.assertEqual(self.read(*policy, line, "Bye."), ([], "\n".join([*policy[2:], line, "Bye."])))
+
+    def test_several_in_one_rule(self):
+        found, _ = self.read("- Review: 2027-08-20, ask which studio it is", "- Do: flag", "- Review: soon", "",
+                             "Rehearsals.", "- Review: 2028-01-02, ask who leads it")
+        self.assertEqual(found, [self.ON_THAT_DAY, (None, "soon"), (datetime.date(2028, 1, 2), "ask who leads it")])
+
+    def test_above_the_first_rule_it_is_words(self):
+        rules, errors = parse("- Review: 2027-08-20, ask\n\n## Sale\n- Subject: sale\n- Do: filter\n")
+        self.assertEqual((errors, [rule.reviews for rule in rules]), ([], [[]]))
+
+
 class MatchTest(unittest.TestCase):
     def test_an_address_is_that_address(self):
         ann = message(sender="Ann <Ann@Example.com>")

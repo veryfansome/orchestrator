@@ -21,7 +21,7 @@ claude plugin install mail@orchestrator --scope local    # in this project
 |---|---|---|
 | Filtering in the background | The same | The same |
 | Changing and trying rules, applying them to older mail, single messages, asking why, undo | In any project | In that project, its subfolders and its worktrees. Elsewhere Claude doesn't know of the rules. If you have memory-extended there, it shows Claude a rule that [names a note](#rules) when that note changes |
-| Warnings that it stopped | In any session | In sessions of that project, so it suits a project that is open most days |
+| Warnings that it stopped, and rules that are [due for review](#review-dates) | In any session | In sessions of that project. They wait until there is one, so it suits a project that is open most days |
 | Context | The skill's description is loaded in each session, and a small hook runs on each message | In that project alone |
 | Transcripts with senders and subjects | Spread over the projects where mail came up | Together in one project |
 
@@ -87,6 +87,7 @@ A personal message that only mentions the gym doesn't count.
 - Do: filter, flag, keep
 - Attachments: read
 - Note: Her name and address are in people/dana-whitlock.md
+- Review: 2027-09-01, ask whether Dana Whitlock still leads the choir
 
 - **filter**: ticket sales, reviews, photos
 - **flag**: a rehearsal that moves, music to learn by a date
@@ -114,6 +115,7 @@ A person writing to me who expects an answer, or anything I'd be sorry to see a 
 | `After` | `12 hours` or `1 day`: how long a message stays before it's moved, for one that you need for a while, such as news of a parcel |
 | `Attachments` | `read`: Claude also gets the PDFs and images that come with the mail, of [people in your notes](#attachments). For rules with a policy |
 | `Note` | For whoever reads the file. When it names the file of a note on a person or an org, [memory-extended](../memory-extended/#when-a-note-changes) shows Claude the rule once that note changes, in whatever project you are then. Like the other lines, it goes above the policy |
+| `Review` | A day and what to do then, on one line and above the policy. From that day on, Claude [brings the rule up](#review-dates). A rule can have several |
 | Text below the lines | The policy. Without one, the rule is a plain match |
 
 - **The first rule that fits decides.** An exception is a rule above, or a sentence in the policy. When Claude finds that a policy isn't about a message, the next rule gets its turn.
@@ -122,6 +124,20 @@ A person writing to me who expects an answer, or anything I'd be sorry to see a 
 - **The last rule can do without match lines.** It then gets each message that no other rule decided. It needs a policy, and can flag or keep but not move anything. Without such a rule, that mail is left alone and Claude doesn't see it.
 - **An error stops the whole file,** and `inbox try` names its line. New mail then stays in the inbox until the file is fixed. Skipping one broken rule could drop the exception that protects something.
 - **The job reads the file each time,** so a change counts within ten minutes. For more than a small edit, change a copy and try it first.
+
+## Review dates
+
+A rule can hold something that ends or changes at a time you know, such as the studio where a choir rehearses this season. Write into the rule when to look at it again and what to do then, or tell Claude to:
+
+```
+- Review: 2027-09-01, ask which studio the choir has this season
+```
+
+- **Until that day it's silent.** From then on it comes up on one day a week, until the line changes: once in each session of that day, at its start or with a message. A session counts even when nobody looks, such as one that a script runs with `claude -p`.
+- **You see the line, and Claude does what it says,** after what you want at that moment. It suggests the edit of the rule together with the next date, or without the line, and waits for your yes. To put it off, name another day.
+- **What can't be read is due now** and doesn't stop the sorting. The date has to be written as above, with something to do behind it. Below the policy, only a line that begins with a date counts, so `- Review: next summer` is part of the policy there.
+- **`inbox try` prints the dates that it read,** and `inbox notice` what is due. While `rules.md` has an error, reviews wait.
+- **It's no part of what Claude judges mail by,** so a new date has nothing judged again.
 
 ## Attachments
 
@@ -257,6 +273,7 @@ With [history](../history/), earlier versions of `rules.md`, drafts, `config.jso
 
 - Whatever runs as you can read the passwords from the keychain and the mail in `mail.json`, Claude's sessions included. The skill tells Claude not to open that file, and no code enforces it. An app-specific password can be revoked and isn't the one of your account.
 - That Claude waits for your yes before it changes `rules.md`, applies rules to mail that is there, moves or flags a message, or undoes many things at once is an instruction to it. No code enforces it. `inbox apply --yes` needs the number of a list, but Claude sees that as soon as it's printed.
+- What is due for [review](#review-dates) is shown with the rule's name and what you wrote, also when others see your screen.
 - Outside auto mode, Claude Code asks before a draft is written or tried. To stop that for trials, add `Bash(inbox try *)` under `/permissions`. `Bash(inbox find *)`, `Bash(inbox log *)` and `Bash(inbox status)` change nothing either. `inbox apply`, `move`, `flag`, `undo` and `run` change mailboxes, so leave them out.
 - The job runs while you're logged in. When the Mac was off or asleep for more than six hours, a session that opens before the first run says so once.
 - For rules that move mail, the server has to be able to remove a single message (UIDPLUS). When it can't, or when a rule names a folder that the server marks as its Trash, Junk, Sent or Drafts, the job leaves that account alone, and `inbox check` says why.

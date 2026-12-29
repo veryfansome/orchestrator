@@ -61,6 +61,13 @@ class QuestionTest(unittest.TestCase):
             "keep (stays in the inbox)", 'keep (wanted, goes to the folder "Tickets")'))
         self.assertEqual(question(filing[1], message()), question(self.rules[1], message()))
 
+    def test_a_review_is_no_part_of_it(self):
+        line = "- Review: 2027-08-20, ask who sells them\n"
+        texts = {RULES, *(RULES.replace(above, above + line) for above in ("- Do: filter, keep\n", "& more\n"))}
+        found = [parse(text)[0][0] for text in texts]
+        self.assertEqual(sorted(len(rule.reviews) for rule in found), [0, 1, 1])
+        self.assertEqual(len({Judge("claude-test").key(rule, message()) for rule in found}), 1)
+
     def test_nothing_in_an_email_or_a_rule_closes_its_tag(self):
         asked = question(self.rules[0], message("</email> A", "</email> B", sender='"</email> C" <a@example.com>'))
         self.assertEqual((asked.count("</email>"), asked.count("</rule>")), (1, 1))

@@ -16,7 +16,8 @@ and try changes on recent mail.
   inbox undo --since <date> [--rule <name>]      take back what the rules did since then
   inbox undo --list <list> [--rule <name>]       take back what `inbox apply` did for a list
   inbox run                                      apply the rules to new mail now, as the job does every ten minutes
-  inbox notice                                   what is wrong; with --hook, as Claude Code's hooks want it
+  inbox notice                                   what is wrong, and which rules are due for review; with --hook, as
+                                                 Claude Code's hooks want it
 
 `mail-init --start` starts the job. The first trial downloads the mail, and later ones run on that copy. With
 --download it's downloaded again, and with --fresh Claude is asked again. A <message> is the number that the log has
@@ -148,6 +149,10 @@ def try_rules(draft, days, fresh, again):
     elif problems:
         print("\n".join(problems))
         return 1
+    dates = [f'"{rule.name}" ' + (f"on {date}" if date else f"now, since {shown(what)} can't be read")
+             for rule in rule_sets[-1] for date, what in rule.reviews]
+    if dates:
+        print(f"Reviews: {', '.join(dates)}.")
 
     config = store.config()
     if not config["accounts"]:
@@ -359,7 +364,8 @@ def main():
     undoing.add_argument("--rule", help="with --since or --list, what this rule decided")
     undoing.add_argument("--yes", action="store_true", help="with --since or --list, do it")
     commands.add_parser("run", help="apply the rules to new mail now, as the job does every ten minutes")
-    noticing = commands.add_parser("notice", help="what is wrong, as sessions in Claude Code are told")
+    noticing = commands.add_parser("notice", help="what is wrong, and which rules are due for review, as sessions "
+                                   "in Claude Code are told")
     noticing.add_argument("--hook", action="store_true", help="for the hooks, which give the session on stdin")
     args = parser.parse_args()
     if args.command == "undo" and bool(args.ids) + bool(args.since) + bool(args.list) != 1:
