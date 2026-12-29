@@ -125,11 +125,12 @@ def unfolded(raw):
 
 def key(raw):
     """What tells a message from others in its account. It's made of header lines as they were sent, so nothing
-    in them can be too malformed for it, and it stays the same when the message moves to another folder. The Received
+    in them can be too malformed for it, and it stays the same when the message moves to another folder. Only their
+    names are as servers like to write them: iCloud sends "FROM:" when it's asked for that. The Received
     lines are different for each delivery, also when a device sends the same report each day without a date or an id.
     Two messages with one key would be taken for a copy and its original, and one of them removed."""
-    lines = [(line.partition(b":")[0].strip().lower(), line) for line in unfolded(raw)]
-    ours = b"\n".join(line for wanted in KEY_HEADERS for name, line in lines if name == wanted)
+    lines = [(name.strip().lower(), value) for name, _, value in (line.partition(b":") for line in unfolded(raw))]
+    ours = b"\n".join(name + b":" + value for wanted in KEY_HEADERS for name, value in lines if name == wanted)
     return hashlib.sha256(ours).hexdigest()[:32]
 
 

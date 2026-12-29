@@ -55,6 +55,12 @@ class LiveTest(MailTest):
         self.server.happens["COPY"] = lambda _: "NO not now"
         self.assertIn("BAD  the server does what it's asked: the server didn't copy it", self.live(1))
         self.assertEqual(repr(self.server.folders), before)
+        self.server.happens = {"SEARCH": lambda _: "OK done"}  # it's there, and the server doesn't list it
+        said = self.live(1)
+        self.assertIn("it was put into the inbox and can't be found there", said)
+        self.assertIn("it has to be deleted by hand", said)
+        self.assertNotIn("nothing of it is left", said)
+        self.server.happens.clear()
         self.server.folders["Orchestrator test"] = []
         self.assertIn("delete it first", self.live(1))
 
