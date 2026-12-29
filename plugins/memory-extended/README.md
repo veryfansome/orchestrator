@@ -70,9 +70,18 @@ session-pointers list
 session-pointers read <id>    # the conversation since the session's previous pointer
 ```
 
+A pointer is to where the session is now, unless you give a time. So you can also ask for pointers to what was done earlier in the session. Claude then looks up where each piece of work ended, and leaves a pointer there:
+
+```
+session-pointers turns        # when each turn of this session began, and where its pointers are
+session-pointers add --at "2026-03-14 15:09" "Chose the new auth client; the old one can't refresh tokens"
+```
+
+This works for the session you are in. After `/clear` you are in another one.
+
 The list has the 20 newest pointers from the last 30 days, and leaves out those whose transcript Claude Code has deleted. To drop one sooner, delete its line in `session-pointers/`. A project is a git repo with its worktrees, or a directory outside one.
 
-`read` depends on Claude Code's transcript format, which can change in any release. When it finds no conversation it says so, and either way it names the transcript file.
+`read`, `turns` and `--at` depend on Claude Code's transcript format, which can change in any release. When they find no conversation they say so and name the transcript file. `add` without `--at` works either way.
 
 ## People and orgs
 

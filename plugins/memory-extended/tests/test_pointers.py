@@ -55,9 +55,9 @@ class PointersTest(unittest.TestCase):
         self.assertEqual(result.returncode == 0, ok, result.stdout + result.stderr)
         return result
 
-    def add(self, note, cwd=None):
+    def add(self, note, *options, cwd=None):
         """Leaves a pointer and returns its ID."""
-        return self.run_command("add", note, cwd=cwd).stdout.split()[2]
+        return self.run_command("add", note, *options, cwd=cwd).stdout.split()[2]
 
     def listed(self, cwd=None):
         """The list without its header."""
@@ -172,6 +172,96 @@ class PointersTest(unittest.TestCase):
                 self.assertEqual(conversation.rstrip("\n").split("\n\n"), [
                     text for turn in expected
                     for text in (f"User: question {turn}", f"Claude: answer {turn}", f"Claude: closing {turn}")])
+
+    def write_turns(self, *turns):
+        """A transcript of turns given as (minutes after START, what the user says), each with an answer."""
+        self.write_transcript([entry for minutes, text in turns for entry in (
+            said("user", text, minutes), said("assistant", f"answer to {text}", minutes + 0.01))])
+
+    def local(self, minutes, form="%Y-%m-%d %H:%M:%S"):
+        return f"{(START + timedelta(minutes=minutes)).astimezone():{form}}"
+
+    def test_a_pointer_to_an_earlier_turn(self):
+        self.write_turns((0, "design"), (10, "build"), (20, "docs"), (30, "pointers please"))
+        docs = self.add("Docs", "--at", self.local(20))
+        added = self.run_command("add", "--at", self.local(0), "Design").stdout.splitlines()
+        design = added[0].split()[2]
+        self.assertEqual(added[1:], [f"It ends with this turn: {self.local(0)}  User: design"])
+        now = self.add("All of it")
+        for id, expected in ((design, ["design"]), (docs, ["build", "docs"]), (now, ["pointers please"])):
+            with self.subTest(expected):
+                conversation = self.run_command("read", id).stdout.split("\n\n", 1)[1]
+                self.assertEqual(re.findall("^User: (.*)$", conversation, re.M), expected)
+        self.assertEqual([line.split()[2] for line in self.listed()], [f"{now}:", f"{docs}:", f"{design}:"])
+
+    def test_at_takes_the_turn_that_was_going_on(self):
+        minute = START.replace(second=0, microsecond=0)
+        self.write_transcript([{**said("user", text), "timestamp": (minute + timedelta(seconds=s)).isoformat()}
+                               for s, text in ((0, "first"), (100.9, "second"), (110, "third"), (400, "fourth"))])
+        for given, expected in (
+            ((0, "%H:%M"), "first"), ((99, "%H:%M:%S"), "first"), ((100, "%H:%M:%S"), "second"),
+            ((60, "%H:%M"), "third"), ((300, "%H:%M"), "third"), ((399, "%H:%M:%S"), "third"),
+        ):
+            seconds, form = given
+            time = f"{(minute + timedelta(seconds=seconds)).astimezone():%Y-%m-%d {form}}"
+            with self.subTest(time, expected=expected):
+                self.assertTrue(self.run_command("add", "note", "--at", time).stdout.endswith(f"  User: {expected}\n"))
+
+    def test_at_when_the_clocks_go_back(self):
+        # A time zone made up so that summer time, an hour ahead, ended at noon UTC two days ago.
+        change = (datetime.now(timezone.utc) - timedelta(days=2)).replace(hour=12, minute=0, second=0, microsecond=0)
+        day = change.timetuple().tm_yday - 1
+        self.env["TZ"] = f"AAA0BBB-1,{(day - 30) % 365}/0,{day}/13"
+        turns = ((-90, "before"), (-30, "summer time"), (30, "winter time"), (90, "after"))
+        self.write_transcript([{**said("user", text), "timestamp": (change + timedelta(minutes=m)).isoformat()}
+                               for m, text in turns])
+        printed = [line.split("  User: ") for line in self.run_command("turns").stdout.splitlines()]
+        self.assertEqual([time[11:] for time, _ in printed], ["11:30:00", "12:30:00", "12:30:00", "13:30:00"])
+        self.write_transcript([{**said("user", text), "timestamp": (change + timedelta(minutes=m)).isoformat()}
+                               for m, text in turns if text != "summer time"])
+        for time, text in printed:
+            if text != "summer time":
+                with self.subTest(text):
+                    self.assertTrue(self.run_command("add", "note", "--at", time).stdout.endswith(f"  User: {text}\n"))
+
+    def test_the_current_minute_is_not_in_the_future(self):
+        self.write_turns((0, "only"))
+        pointer = self.add("note", "--at", f"{datetime.now():%Y-%m-%d %H:%M}")
+        [stored] = [json.loads(line) for line in (self.pointers / f"{SESSION}.jsonl").read_text().split("\n") if line]
+        self.assertEqual(stored["id"], pointer)
+        self.assertLessEqual(datetime.fromisoformat(stored["time"]), datetime.now().astimezone())
+
+    def test_at_refuses_a_time_it_cannot_point_to(self):
+        self.write_turns((-60 * 24 * 40, "long ago"), (0, "today"))
+        day = 60 * 24
+        for time, message in (
+            ("yesterday", "--at takes a time such as"),
+            ("2026-03-14", "--at takes a time such as"),
+            (self.local(3 * day), "is still to come"),
+            (self.local(-31 * day), "is too long ago, since a pointer is listed for 30 days"),
+        ):
+            with self.subTest(time):
+                self.assertIn(message, self.run_command("add", "note", "--at", time, ok=False).stderr)
+        self.write_turns((0, "today"))
+        self.assertIn("this session began after",
+                      self.run_command("add", "note", "--at", self.local(-5), ok=False).stderr)
+        self.write_transcript([{"kind": "message", "body": "hello"}])
+        self.assertIn("transcript format may have changed",
+                      self.run_command("add", "note", "--at", self.local(0), ok=False).stderr)
+        self.assertFalse(self.pointers.exists())
+
+    def test_turns_shows_where_the_pointers_are(self):
+        self.write_turns((0, "design\nthis"), (10, "x" * 200), (20, "docs"))
+        first, last = self.add("Designed", "--at", self.local(0)), self.add("y" * 200)
+        self.assertEqual(self.run_command("turns").stdout.splitlines(), [
+            f"{self.local(0)}  User: design this",
+            f"    pointer {first}: Designed",
+            f"{self.local(10)}  User: {'x' * 113}…",
+            f"{self.local(20)}  User: docs",
+            f"    pointer {last}: {'y' * 119}…",
+        ])
+        self.env["CLAUDE_CODE_SESSION_ID"] = "22222222-bbbb"
+        self.assertIn("this session has no transcript", self.run_command("turns", ok=False).stderr)
 
     def test_read_prints_the_conversation_alone(self):
         human, notification = {"kind": "human"}, {"kind": "task-notification"}
