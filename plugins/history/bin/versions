@@ -1,0 +1,327 @@
+#!/usr/bin/env python3
+"""See and put back earlier versions of the private files in ~/.orchestrator/.
+
+  versions status                                   since when, the last save, how large, and what isn't kept
+  versions list [<file or folder>] [--all]          the 20 newest saves: when, and what changed
+  versions diff <file> <version>                    what putting that version back would change
+  versions show <version> [<file>]                  what that save changed
+  versions restore <file> [<version>]               put it back; a file that is gone needs no version
+  versions restore --deleted-since <time> [--yes]   list what was deleted since then and is missing, or put it back
+  versions save                                     save now; with --hook, as Claude Code's hooks want it
+
+A <version> is the id that `versions list` prints, such as 3f2a91c. A <file> is a path below ~/.orchestrator/, such as
+mail/rules.md, or one in full. The hooks save at session start, with each message and after each step of Claude's work.
+The times are those of the saves, and a change can be older. Each command saves first, so what `restore` replaces can be
+put back too. The history is in ~/.local/share/orchestrator-history/.
+"""
+import argparse
+import datetime
+import os
+import re
+import shlex
+import sys
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "../lib"))
+import files
+import notice
+import repo
+from files import LOG, Trouble
+from words import clock, counted, indented
+
+
+# Looking
+
+def saved(message="Saved"):
+    """What a save did, and why it failed. One of them is None."""
+    try:
+        with files.limited():
+            return repo.save(message), None
+    except Trouble as e:
+        return None, e
+
+
+def save_to_look():
+    done, trouble = saved()
+    if trouble:
+        print(f"This couldn't be saved first ({trouble}), so newer changes may be missing here.", file=sys.stderr)
+    return done
+
+
+def saves_of(path, *options):
+    found = repo.saves("--numstat", *options, path=path)
+    if not found:
+        raise Trouble(f'No version of {path} is kept. "versions status" says what isn\'t.')
+    return found
+
+
+def what_changed(change):
+    if change.status == "D":
+        return "deleted"
+    if not change.lines:
+        return "changed"
+    return " ".join(f"{sign}{number}" for sign, number in zip("+-", change.lines) if number) or "+0"
+
+
+def show_saves(saves, most=10):
+    """Print saves, each with up to so many of its files."""
+    rows = []
+    for save in saves:
+        lines = [(path, what_changed(change)) for path, change in save.changes.items()] or [("no files", "")]
+        if len(lines) > most:
+            lines[most:] = [(f"and {len(lines) - most} more", "")]
+        if save.message == "Put back":
+            lines[0] = lines[0][0], f"{lines[0][1]}  put back"
+        about = [(clock(save.time), save.id), *[("", "")] * (len(lines) - 1)]
+        rows += [(*when, *line) for when, line in zip(about, lines)]
+    widths = [max(len(row[column]) for row in rows) for column in range(3)]
+    for *cells, what in rows:
+        print("  ".join([*(cell.ljust(width) for cell, width in zip(cells, widths)), what]).rstrip())
+
+
+def list_saves(path, everything):
+    save_to_look()
+    show_saves(saves_of(path, *([] if everything else ["-20"])))
+    return 0
+
+
+def check_it_has(version, path):
+    """Raise Trouble when a save doesn't have this file."""
+    kept = repo.tree(version.id)
+    if any(files.is_below(name, path) for name in kept):
+        raise a_folder(path)
+    if path not in kept:
+        raise Trouble(f'{path} isn\'t in {version.id}. "versions list {shlex.quote(path)}" shows its versions.')
+
+
+def a_folder(path):
+    return Trouble(f"{path or '~/.orchestrator'} is a folder, and this takes one file. For what is gone from it, there "
+                   "is --deleted-since.")
+
+
+def say_about_the_log(path, version):
+    if path == LOG:
+        print(f"What was done with mail after {clock(version.time)} isn't in this version. \"inbox undo\" doesn't know "
+              "of it, the rules can be applied to that mail once more, and its numbers are given out again.")
+
+
+def diff(path, version):
+    save_to_look()
+    version = repo.version(version)
+    check_it_has(version, path)
+    changed = repo.git("diff", "--no-renames", "main", version.id, "--", path)
+    if changed:
+        print_bytes(changed)
+        say_about_the_log(path, version)
+    else:
+        print("No difference.")
+    return 0
+
+
+def show(version, path):
+    save_to_look()
+    version = repo.version(version, "--numstat")
+    changes = {name: change for name, change in version.changes.items() if name == path or files.is_below(name, path)}
+    if not changes:
+        raise Trouble(f"{version.id} didn't change {path or 'anything'}.")
+    show_saves([version._replace(changes=changes)], most=len(changes))
+    if version.before or path:  # or it would be each file in full
+        print()
+        print_bytes(repo.git("show", "--format=", "--no-renames", version.id, "--", *filter(None, [path])))
+    return 0
+
+
+def print_bytes(data):
+    sys.stdout.flush()
+    sys.stdout.buffer.write(data)
+    sys.stdout.buffer.flush()
+
+
+def status():
+    done = save_to_look()
+    size = sum(os.path.getsize(os.path.join(folder, name))
+               for folder, _, names in os.walk(repo.folder()) for name in names)
+    newest = repo.newest()
+    parts = [f"Earlier versions are kept since {clock(repo.began())}, in {repo.PLACE}/ ({size / 1e6:.1f} MB).\n"
+             f"The last save is {newest.id}, {clock(newest.time)}. It has {counted(len(repo.tree()), 'file')}."]
+    if done and done.found.left_out:
+        parts.append(indented("Not kept:", sorted(done.found.left_out)))
+    if done and done.found.unread:
+        parts.append(indented("Can't be saved:", [
+            f"{path} ({why})" for path, why in sorted(done.found.unread.items())]))
+    print("\n\n".join(parts))
+    return 0
+
+
+def save_now():
+    """What a hook does, for whoever calls it by hand or from a job."""
+    with files.limited():
+        done = repo.save()
+        newest = repo.newest()
+    print(f"The last save is {newest.id}, {clock(newest.time)}.")
+    troubles = [f"{path} can't be saved ({why})." for path, why in sorted(done.found.unread.items())]
+    if done.unpacked:
+        troubles.append(f"The history can't be packed ({done.unpacked}), so it takes more and more room.")
+    print("".join(f"{trouble}\n" for trouble in troubles), end="", file=sys.stderr)
+    return 1 if troubles else 0
+
+
+# Putting back
+
+def restore(path, version):
+    with files.held([path]):
+        done, trouble = saved()
+        there = files.is_there(path)
+        if version:
+            version = repo.version(version)
+        elif os.path.isdir(files.full(path)):
+            raise a_folder(path)
+        elif there:
+            print(f"{path} is there, so name the version to put back.", file=sys.stderr)
+            show_saves(saves_of(path, "-20"))
+            return 1
+        else:
+            version = last_with(path)
+        check_it_has(version, path)
+        old = repo.content(version.id, path)
+        if there:
+            check_it_is_saved(path, trouble or done.found.unread.get(path) or "it changed just now, or isn't kept")
+            if files.blob(old) == repo.tree()[path]:
+                print(f"{path} is already as it was then.")
+                return 0
+        before = repo.newest()
+        files.write(path, old)
+        save_what_came_back()
+    print(f"Put back {path} as it was on {clock(version.time)} ({version.id}).")
+    print(f"To take that back: versions restore {shlex.quote(path)} {before.id}" if there
+          else "It wasn't there before, so to take that back, delete it.")
+    say_about_the_log(path, version)
+    return 0
+
+
+def last_with(path):
+    """The newest save that has a file that is gone from the disk."""
+    if path in repo.tree():  # the deletion couldn't be saved
+        return repo.newest()
+    return repo.version(saves_of(path, "-1", "--diff-filter=D")[0].before)
+
+
+def check_it_is_saved(path, why):
+    """Raise Trouble when the history doesn't have a file as it is now, which would then be lost."""
+    try:
+        if files.blob(files.content(path)) == repo.tree().get(path):
+            return
+    except OSError as e:
+        why = e.strerror
+    raise Trouble(f"{path} as it is now couldn't be saved ({why}), so it wasn't replaced.")
+
+
+def save_what_came_back():
+    _, trouble = saved("Put back")
+    if trouble:
+        print(f"What was put back couldn't be saved ({trouble}).", file=sys.stderr)
+
+
+def restore_deleted(since, yes):
+    failed = []
+    with files.held(deleted(since)[0] if yes else []):
+        save_to_look()
+        missing, again = deleted(since)
+        for path, version in missing.items() if yes else []:
+            try:
+                files.write(path, repo.content(version, path))
+            except Trouble as e:
+                failed.append(path)
+                print(e, file=sys.stderr)
+        if yes and missing:
+            save_what_came_back()
+    lines = [f"{path}  {version}" for path, version in missing.items() if path not in failed]
+    if not missing:
+        parts = [f"Nothing that was deleted since {clock(since)} is missing."]
+    elif yes:
+        parts = [indented(f"Put back ({len(lines):,}):", lines)]
+    else:
+        parts = [indented(f"Deleted since {clock(since)} and missing ({len(lines):,}), with the version that --yes "
+                          "puts back:", lines)]
+    if again:
+        parts.append(indented("Deleted too, and there again, so left alone. To have the earlier one back:", [
+            f"versions restore {shlex.quote(path)} {version}" for path, version in again.items()]))
+    print("\n\n".join(parts))
+    if LOG in missing:
+        print()
+        say_about_the_log(LOG, repo.version(missing[LOG]))
+    return 1 if failed else 0
+
+
+def deleted(since):
+    """What was deleted since a time, by path with the newest save that had it: what is missing, and what is there again
+    with other content."""
+    now, newest = repo.tree(), repo.newest().id
+    last = {path: (newest, "") for path in now if not files.is_there(path)}  # the deletion isn't saved, or can't be
+    for save in repo.saves(repo.since(since)):
+        for path, change in save.changes.items():
+            if change.status == "D":
+                last.setdefault(path, (save.before, change.old))
+    last = dict(sorted(last.items()))
+    return ({path: version for path, (version, _) in last.items() if not files.is_there(path)},
+            {path: version for path, (version, old) in last.items()
+             if files.is_there(path) and path in now and not now[path].startswith(old)})
+
+
+def a_time(text):
+    """A time as someone types it. Without a zone it's local."""
+    try:
+        return int(datetime.datetime.fromisoformat(re.sub("[zZ]$", "+00:00", text)).timestamp())
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"{text!r} isn't a time such as 2027-01-09 or \"2027-01-09 14:05\"") from None
+
+
+def main():
+    parser = argparse.ArgumentParser(prog="versions", description=__doc__,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    commands = parser.add_subparsers(dest="command", required=True, metavar="command")
+    commands.add_parser("status", help="since when, the last save, how large, and what isn't kept")
+    listing = commands.add_parser("list", help="the 20 newest saves: when, and what changed")
+    listing.add_argument("file", nargs="?", default="", help="a file or folder: the saves that changed it")
+    listing.add_argument("--all", action="store_true", help="the older ones too")
+    comparing = commands.add_parser("diff", help="what putting a version back would change")
+    comparing.add_argument("file")
+    comparing.add_argument("version", help="the id of a save")
+    showing = commands.add_parser("show", help="what a save changed")
+    showing.add_argument("version", help="the id of a save")
+    showing.add_argument("file", nargs="?", default="", help="what it changed in this file or folder")
+    restoring = commands.add_parser("restore", help="put back a file, or what was deleted")
+    restoring.add_argument("file", nargs="?", default="")
+    restoring.add_argument("version", nargs="?", help="the id of a save; a file that is gone needs none")
+    restoring.add_argument("--deleted-since", type=a_time, metavar="time",
+                           help="list what was deleted since then and is missing, or with --yes put it back")
+    restoring.add_argument("--yes", action="store_true", help="with --deleted-since, do it")
+    saving = commands.add_parser("save", help="save now")
+    saving.add_argument("--hook", action="store_true", help="for the hooks, which give the event on stdin")
+    args = parser.parse_args()
+    if args.command == "restore" and bool(args.file) == (args.deleted_since is not None):
+        parser.error("restore takes a file, or --deleted-since")
+    if args.command == "restore" and args.yes and args.file:
+        parser.error("--yes goes with --deleted-since")
+    sys.stdout.reconfigure(encoding="utf-8", errors="surrogateescape")  # a name that isn't UTF-8 stays as it is
+    try:
+        if args.command == "save" and args.hook:
+            return notice.hook()
+        if not repo.is_there():
+            raise Trouble("There is no history yet. It begins with the next message in a session that has this plugin, "
+                          "unless a line from History says why it can't.")
+        path = files.typed(getattr(args, "file", ""))
+        return {"status": status,
+                "list": lambda: list_saves(path, args.all),
+                "diff": lambda: diff(path, args.version),
+                "show": lambda: show(args.version, path),
+                "restore": lambda: restore(path, args.version) if args.file else restore_deleted(
+                    args.deleted_since, args.yes),
+                "save": save_now}[args.command]()
+    except Trouble as e:
+        print(f"versions: {e}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    os.umask(0o077)  # what is written here is the user's alone
+    sys.exit(main())

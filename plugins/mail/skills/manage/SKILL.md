@@ -44,6 +44,7 @@ Run `inbox status`, and then `inbox check` for what is wrong now.
 
 - **A refused password:** the user makes a new app-specific one and stores it with the command that `mail-init <address>` prints. `mail-init --start` then goes on at once.
 - **An error in `rules.md`:** show them the line and the fix, and wait for their yes.
+- **`config.json` is gone or can't be read, or `rules.md` is gone:** if there is a `versions` command, look for an earlier version first, as the skill `history:restore` says, and wait for their yes.
 - **Claude can't be asked:** the error says why, such as a login or a limit. It goes on by itself afterwards.
 - **The job was stopped, doesn't run, or runs an older copy:** `mail-init --start`. If that fails, it says why.
 - **Messages couldn't be judged or moved:** `inbox status` lists them with the reason. The job doesn't try them again. Once the cause is gone, `inbox apply` can sort them, or `inbox move` a single one.

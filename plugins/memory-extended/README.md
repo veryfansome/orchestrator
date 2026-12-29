@@ -50,6 +50,8 @@ A new session loads the index of the shared memories, the project's recent sessi
 
 The files stay on this machine. What Claude reads from them becomes part of the conversation.
 
+With [history](../history/), earlier versions of the notes, todos, memories and `usage.json` are kept, also of what you delete, and can be put back.
+
 ## Shared memories
 
 Shared memories are lessons about how to approach problems and tasks. Their index takes up room in every session, so the bar is high, and what Claude learns about one project still belongs in that project's memory. Claude judges this when it saves a memory, and tells you what it saved.
@@ -197,7 +199,7 @@ To uninstall, ask Claude to run `memory-extended-init --uninstall`, then:
 claude plugin uninstall memory-extended@orchestrator
 ```
 
-The store stays where it is.
+The store stays where it is, and so do earlier versions that [history](../history/) kept.
 
 ## Tests
 

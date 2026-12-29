@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# No network, no model and no real files: a temporary home directory, and on a Mac a sandbox in which the real
+# folders can't be written to. PYTHON=/usr/bin/python3 tries the Python that comes with macOS. Arguments go to
+# unittest, such as `-p test_save.py` or `-k link`.
+cd "$(dirname "$0")/.." || exit 1
+export PYTHONDONTWRITEBYTECODE=1
+tests=("${PYTHON:-python3}" -m unittest discover -s tests "$@")
+command -v sandbox-exec >/dev/null || exec "${tests[@]}"
+# The home of the user list, since HOME can be another one. The sandbox goes by where a link leads.
+closed="$("${PYTHON:-python3}" - <<'END'
+import os
+import pwd
+
+home = pwd.getpwuid(os.getuid()).pw_dir
+for name in (".orchestrator", ".local/share/orchestrator-history", ".claude"):
+    print(f'(subpath "{os.path.realpath(os.path.join(home, name))}")')
+END
+)" || exit 1
+exec sandbox-exec -p "(version 1)(allow default)(deny file-write* $closed)" "${tests[@]}"

@@ -1,0 +1,38 @@
+{
+  "description": "Saves the private files in ~/.orchestrator/ to the history, and says in the session when that fails or files are gone.",
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}\"/bin/versions save --hook || exit 1",
+            "timeout": 30
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}\"/bin/versions save --hook || exit 1",
+            "timeout": 30
+          }
+        ]
+      }
+    ],
+    "PostToolBatch": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}\"/bin/versions save --hook || exit 1",
+            "timeout": 30
+          }
+        ]
+      }
+    ]
+  }
+}

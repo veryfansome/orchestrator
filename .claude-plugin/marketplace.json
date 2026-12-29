@@ -19,6 +19,11 @@
       "name": "mail",
       "source": "./plugins/mail",
       "description": "One set of rules for the email of all your accounts, from plain matches to policies in ordinary words that Claude judges: try them on recent mail, then have them applied to new mail in the background"
+    },
+    {
+      "name": "history",
+      "source": "./plugins/history",
+      "description": "Keeps earlier versions of the private files in ~/.orchestrator/, such as notes on people, todos, memories and mail rules, so that one that was deleted or badly edited can be put back"
     }
   ]
 }

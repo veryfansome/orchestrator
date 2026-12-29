@@ -1,0 +1,9 @@
+{
+  "name": "history",
+  "description": "Keeps earlier versions of the private files in ~/.orchestrator/, such as notes on people, todos, memories and mail rules, so that one that was deleted or badly edited can be put back",
+  "version": "0.1.0",
+  "author": {
+    "name": "veryfansome"
+  },
+  "repository": "https://github.com/veryfansome/orchestrator"
+}

@@ -43,6 +43,10 @@ plugins/evals/run --tag todos --keep-temp       # todos: which are saved, with w
 - When no case fits, write a temporary one for the situation that the change is about, and compare the old and new versions.
 - When the runner says that the folder isn't trusted, stop and tell the user. Trusting it is their decision.
 
+## A new file in the store
+
+The plugin `history` keeps earlier versions of the files under `~/.orchestrator/`, but not of each one. When a change adds a file there, put it into the tree in the README, decide in `plugins/history/lib/files.py` whether it's kept, and run `plugins/history/tests/run`, which asks for that decision.
+
 ## Before committing
 
 Check the diff, the commit message and the PR text against [REVIEW.md](../../../../../REVIEW.md), which says what counts as private data. Trying a change can put the user's own people, todos and memories on screen, and a pushed branch is public before anyone reviews it.
