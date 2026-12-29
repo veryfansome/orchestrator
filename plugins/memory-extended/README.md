@@ -44,9 +44,9 @@ Setup does three things, and is safe to re-run:
 └── browse.html        the last page made by /memory-extended:browse
 ```
 
-You can edit or delete any of it by hand. Changes to people, orgs and todos count from the next session or the next command, and Claude's own edits count at once. `.index.sqlite3` and `browse.html` are made again when needed. `usage.json` is too, but only from the transcripts that Claude Code still has.
+You can edit or delete any of it by hand. Changes to people, orgs and todos count from the next session or the next command, and Claude's own edits count at once. `.index.sqlite3` and `browse.html` are made again when needed. The index also has the day on which each todo was last shown. `usage.json` is made again too, but only from the transcripts that Claude Code still has.
 
-A new session loads the index of the shared memories, the project's recent session pointers, and its open todos that are due or have no date or subject to wait for. The rest is read when it comes up.
+A new session loads the index of the shared memories, the project's recent session pointers, and its open todos that [come up that day](#when-it-comes-up). The rest is read when it comes up.
 
 The files stay on this machine. What Claude reads from them becomes part of the conversation.
 
@@ -136,6 +136,26 @@ people find billing
 
 It needs SQLite's text search (FTS5), which macOS's own Python has. Without it, `find` finds whole names and contact details and says so.
 
+### When a note changes
+
+A [mail rule](../mail/#rules) or a shared memory can repeat something from a note, such as where a choir rehearses. When it names the note's file in a line that begins with `- Note:`, Claude looks at it again once the note changes:
+
+```
+## Lakeside Singers
+- Text: Studio 4
+- Do: flag
+- Note: The studio is in people/dana-whitlock.md
+```
+
+Claude then gets the lines of the note that went and came, together with the rule or memory. If it no longer fits, Claude suggests the edit and makes it after your yes. If the change doesn't matter to it, Claude shouldn't mention it. Both are instructions to Claude, and no code enforces them.
+
+- **It's told in the session that made the change.** A change by hand, or one whose session has ended, is noticed when the next session starts, and the next message you send in any session then brings it up. A subagent isn't told, since it can't ask you.
+- **The text of the rule and the changed lines of the note get into that conversation,** whatever project it's in.
+- **It works in mail rules and shared memories,** so in `~/.orchestrator/mail/rules.md`, where the line goes above the policy, and in the `.md` files directly in the store. A file that is named in a sentence is no link, since a memory that says "look there first" doesn't rest on what the note says.
+- **For the rules and memories you have,** ask Claude once to go through them and add such a line where one repeats a note.
+
+A change by hand goes unnoticed when the index is built again before the next session, for example by an [update](#update). And a session that a script runs, with `claude -p`, can be the one that is told, and then no other is.
+
 ## Todos
 
 What you have to do, kept until it's done. Ask Claude to remind you of something, or say that you have to do it later:
@@ -144,6 +164,7 @@ What you have to do, kept until it's done. Ask Claude to remind you of something
 todos add "Try the new page in Safari"
 todos add "Ask about the holiday schedule" --about priya-natarajan --scope personal
 todos add "Renew the car registration" --due 2027-03-01 --scope personal
+todos add "File the tax return" --due 2027-04-15 --remind "3 weeks" --scope personal
 todos done renew-the-car-registration
 ```
 
@@ -159,19 +180,42 @@ Until then a project covers only its own todos, so private ones don't come up at
 
 ### When it comes up
 
+- **With `--due`**, by its date, at the start of a session. You see these yourself, before you type anything.
 - **With `--about`**, when that person or org is mentioned.
-- **With `--due`**, at the start of each session from that date on. You see these yourself, before you type anything.
 - **With neither**, at the start of each session, for Claude to mention when it fits.
+
+How often one with a date comes up follows from what is at stake. `--due` is the day it's due, and `--remind` says how early it begins:
+
+| | Before it begins | Then | From the date on |
+|---|---|---|---|
+| **Little is at stake:** without `--remind` | silent | | on one day a week until it's done |
+| **Much is at stake, or it takes time:** with `--remind` | silent | step by step more often | the last step goes on until it's done |
+
+A length such as `3 weeks` stands for steps: weekly from then on, every 3 days in the last third, and every session in the last ninth. The command writes the steps into the file:
+
+```
+# File the tax return
+
+- Scope: personal
+- Due: 2027-04-15
+- Remind: weekly from 3 weeks before, every 3 days from 7 days before, every session from 2 days before
+```
+
+To tune it, edit that line, or tell Claude, which runs `todos update file-the-tax-return --remind "weekly from 6 weeks before, every session from 1 week before"`. A step is `weekly`, `every <n> days` or `every session`, and begins `from <n> days before` or `from <n> weeks before`, or on the date when that isn't there. Of the steps that have begun, the last one counts. A line that can't be read has the todo come up weekly from now on, and the list says so.
+
+- **It counts days and not sessions.** On a day on which a todo comes up, each session shows it. A session counts even when nobody looks at it, such as one that a script runs with `claude -p`.
+- **With a person and a date,** a mention brings it up only once it has begun to come up by its date. For the next mention, leave the date out.
+- **`todos add` and `todos update` say when it will come up,** so a wrong guess can be corrected at once.
 
 Nothing runs between sessions, so this isn't an alarm.
 
-`todos list` shows the open todos that can come up in this project, and `todos list --all` shows every one. Done todos keep their file, and `todos update <file> --due <date>` opens one again.
+`todos list` shows the open todos that can come up in this project, with their dates and steps, and `todos list --all` shows every one. Done todos keep their file, and `todos update <file> --due <date>` opens one again.
 
 ## Browse
 
 `/memory-extended:browse` opens a page in your browser with the shared memories, people and orgs, and the current project's memories, todos and session pointers. You can search and filter it, read each record, and copy its file's path to edit it. An org also shows who and what belongs to it, and people and orgs show the open todos about them. Memories of other projects are left out, and so are todos that can't come up in this one.
 
-Under **Problems** it lists memories that `MEMORY.md` doesn't list, which Claude may not find, lines in `MEMORY.md` whose file is gone, and memories and notes that mention a date that has passed since they were last changed.
+Under **Problems** it lists memories that `MEMORY.md` doesn't list, which Claude may not find, lines in `MEMORY.md` whose file is gone, lines `- Note:` in mail rules and shared memories whose [note](#when-a-note-changes) isn't there, and memories and notes that mention a date that has passed since they were last changed.
 
 The page is a snapshot, so run it again after a change. Only you can read the file, and it loads nothing from elsewhere.
 
@@ -185,9 +229,9 @@ All of this is counted from Claude Code's transcripts, of every project, when yo
 
 ## Update
 
-After an update, run `/reload-plugins` in every open session. Until then an old and a new version can each rebuild the other's index, and hints come twice or get lost.
+After an update, run `/reload-plugins` in every open session. Until then an old and a new version can each rebuild the other's index, and hints come twice or get lost. When the index is built again, todos that were shown this week can show once more.
 
-Setup doesn't add starter memories to a store you already have. When an update brings a new one, copy it from `templates/` with its line in `templates/MEMORY.md`, and run `memory-extended-init` again so that new commands run without asking.
+Setup leaves the starter memories of a store you already have alone, and adds none to it. After an update, ask Claude to compare them with `templates/`. When there is a new one, copy it from there with its line in `templates/MEMORY.md`, and run `memory-extended-init` again so that new commands run without asking.
 
 ## Turn off or uninstall
 

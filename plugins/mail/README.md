@@ -20,7 +20,7 @@ claude plugin install mail@orchestrator --scope local    # in this project
 | | Everywhere (`--scope user`, the default) | In one project (`--scope local`) |
 |---|---|---|
 | Filtering in the background | The same | The same |
-| Changing and trying rules, applying them to older mail, single messages, asking why, undo | In any project | In that project, its subfolders and its worktrees. Elsewhere Claude doesn't know of the rules |
+| Changing and trying rules, applying them to older mail, single messages, asking why, undo | In any project | In that project, its subfolders and its worktrees. Elsewhere Claude doesn't know of the rules. If you have memory-extended there, it shows Claude a rule that [names a note](#rules) when that note changes |
 | Warnings that it stopped | In any session | In sessions of that project, so it suits a project that is open most days |
 | Context | The skill's description is loaded in each session, and a small hook runs on each message | In that project alone |
 | Transcripts with senders and subjects | Spread over the projects where mail came up | Together in one project |
@@ -86,6 +86,7 @@ A personal message that only mentions the gym doesn't count.
 - From: Dana Whitlock
 - Do: filter, flag, keep
 - Attachments: read
+- Note: Her name and address are in people/dana-whitlock.md
 
 - **filter**: ticket sales, reviews, photos
 - **flag**: a rehearsal that moves, music to learn by a date
@@ -112,7 +113,7 @@ A person writing to me who expects an answer, or anything I'd be sorry to see a 
 | `Folder` | The folder for what the rule keeps, instead of the inbox. It's created when it's missing. Its name can have the letters a to z, digits, spaces, `-` and `_` |
 | `After` | `12 hours` or `1 day`: how long a message stays before it's moved, for one that you need for a while, such as news of a parcel |
 | `Attachments` | `read`: Claude also gets the PDFs and images that come with the mail, of [people in your notes](#attachments). For rules with a policy |
-| `Note` | For whoever reads the file |
+| `Note` | For whoever reads the file. When it names the file of a note on a person or an org, [memory-extended](../memory-extended/#when-a-note-changes) shows Claude the rule once that note changes, in whatever project you are then. Like the other lines, it goes above the policy |
 | Text below the lines | The policy. Without one, the rule is a plain match |
 
 - **The first rule that fits decides.** An exception is a rule above, or a sentence in the policy. When Claude finds that a policy isn't about a message, the next rule gets its turn.

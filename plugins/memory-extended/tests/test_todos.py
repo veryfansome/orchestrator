@@ -1,5 +1,6 @@
 import datetime
 import json
+import re
 import subprocess
 import sys
 import time
@@ -49,21 +50,46 @@ class TodosTest(StoreTest):
         context = output.get("hookSpecificOutput", {}).get("additionalContext", "")
         return output.get("systemMessage"), [line for line in context.split("\n") if line.startswith("- ")]
 
+    def later(self, days):
+        """What a session start shows the user when that many days have passed: each day that is kept moves back."""
+        self.database().execute("UPDATE shown SET day = date(day, ?)", (f"-{days} days",))
+        for path in self.store.glob("todos/*.md"):
+            path.write_text(re.sub(r"(?<=- Due: )\S+", lambda date: (
+                datetime.date.fromisoformat(date[0]) - datetime.timedelta(days=days)).isoformat(), path.read_text()))
+        return self.started()[0]
+
+    def shown_on(self, sessions, *lines):
+        """Of these days before the due date, those on which a todo is shown when there's a session on each of them."""
+        self.write_todo("pay.md", f"- Due: {day(sessions[0])}", *lines)
+        self.started("compact")  # which updates the index and shows the user nothing
+        self.database().execute("DELETE FROM shown")
+        return [days for before, days in zip([sessions[0], *sessions], sessions) if self.later(before - days)]
+
+    def write_todo(self, name, *lines):
+        """Puts a todo of this project there by hand."""
+        self.todo(name).parent.mkdir(parents=True, exist_ok=True)
+        self.todo(name).write_text("\n".join([f"# {name[:-3].capitalize()}", f"- Scope: {self.work}", *lines, ""]))
+
     # The command
 
     def test_add_writes_the_file(self):
         self.people("add", "Priya Natarajan")
         self.orgs("add", "Harbour 4-B")
         output = self.todos("add", "Ask  about the\nschedule", "--about", "priya-natarajan", "--about", "harbour 4-b",
-                            "--due", "2027-03-01", "--scope", "Club", "--note", "Before the 5th")
+                            "--due", day(60), "--scope", "Club", "--note", "Before the 5th")
         text = ("# Ask about the schedule\n\n- Scope: Club\n- About: people/priya-natarajan.md\n"
-                "- About: orgs/harbour-4-b.md\n- Due: 2027-03-01\n\n## Notes\n- Before the 5th\n")
+                f"- About: orgs/harbour-4-b.md\n- Due: {day(60)}\n\n## Notes\n- Before the 5th\n")
         path = self.todo("ask-about-the-schedule.md")
         self.assertEqual(path.read_text(), text)
         self.assertEqual(output, f"Saved {path}\n\n{text}"
                                  'No project covers "Club" yet, so this scope doesn\'t bring it up anywhere. '
                                  "Run `todos cover Club` in a project where it should, "
-                                 "or `todos cover` to see the scopes in use.\n")
+                                 "or `todos cover` to see the scopes in use.\n"
+                                 f"Where it can come up, it does so on {day(60)}, and from then on about once a week "
+                                 "until it's done.\n"
+                                 "Before then, a mention of the person or org it's about doesn't bring it up.\n"
+                                 "If much depends on it or it takes time, have it come up earlier and more often: "
+                                 '`todos update ask-about-the-schedule --remind "3 weeks"`\n')
         self.assertEqual(path.parent.stat().st_mode & 0o777, 0o700)
 
     def test_add_says_which_projects_cover_the_scope(self):
@@ -79,10 +105,75 @@ class TodosTest(StoreTest):
         self.assertEqual(self.todo("buy-paint.md").read_text(),
                          f"# Buy paint\n\n- Scope: {self.work}\n- Due: 2027-04-01\n\n## Notes\n- Blue\n")
 
+    def test_a_pace_is_replaced_and_kept(self):
+        self.todos("add", "File the tax return", "--due", "2027-04-15", "--remind", "3 weeks")
+        path = self.todo("file-the-tax-return.md")
+        first = "weekly from 3 weeks before, every 3 days from 7 days before, every session from 2 days before"
+        self.assertEqual(path.read_text(), f"# File the tax return\n\n- Scope: {self.work}\n- Due: 2027-04-15\n"
+                                           f"- Remind: {first}\n")
+        self.todos("update", "file-the-tax-return", "--due", "2028-04-15")
+        self.assertIn(f"- Remind: {first}\n", path.read_text())
+        self.todos("done", "file-the-tax-return")
+        self.todos("update", "file-the-tax-return", "--remind", "every  session")
+        self.assertEqual(re.findall("- Remind: (.*)", path.read_text()), ["every session"])
+        self.assertIn(f"- Done: {day(0)}\n", path.read_text())
+        self.todos("update", "file-the-tax-return", "--due", "2029-04-15")
+        self.assertNotIn("- Done: ", path.read_text())
+
+    def test_what_a_length_stands_for(self):
+        self.todos("add", "Pay", "--due", "2027-04-15")
+        for length, steps in (
+            ("6 weeks", "weekly from 6 weeks before, every 3 days from 14 days before, every session from 5 days before"),
+            ("1 Week", "weekly from 1 week before, every 3 days from 2 days before, every session from 1 day before"),
+            ("2 days", "weekly from 2 days before, every 3 days from 1 day before, every session"),
+            ("1 day", "weekly from 1 day before, every session"),
+        ):
+            with self.subTest(length):
+                self.assertIn(f"\n- Remind: {steps}\n", self.todos("update", "pay", "--remind", length))
+
+    def test_the_command_says_when_it_comes_up(self):
+        self.people("add", "Priya Natarajan")
+        self.todos("add", "Pay")
+
+        def said(*lines):
+            self.write_todo("pay.md", *lines)
+            output = self.todos("update", "pay", "--note", "Soon")
+            return output.partition("## Notes\n- Soon\n")[2].splitlines()
+
+        until, about = " until it's done.", "- About: people/priya-natarajan.md"
+        not_before = "Before then, a mention of the person or org it's about doesn't bring it up."
+        earlier = ("If much depends on it or it takes time, have it come up earlier and more often: "
+                   '`todos update pay --remind "3 weeks"`')
+        three_weeks = "- Remind: 3 weeks"
+        self.assertEqual(said(f"- Due: {day(9)}", "- Done: 2026-12-01"),
+                         ["It's marked as done, so it doesn't come up. A new --due opens it again."])
+        self.assertEqual(said(three_weeks), [])
+        self.assertEqual(said(f"- Due: {day(1)}"), [
+            f"Where it can come up, it does so on {day(1)}, and from then on about once a week{until}", earlier])
+        for date in (day(0), day(-3)):
+            self.assertEqual(said(f"- Due: {date}", about), [
+                f"Where it can come up, it does so from now on, about once a week{until}", earlier])
+        self.assertEqual(said(f"- Due: {day(30)}", three_weeks, about), [
+            f"Where it can come up, it does so weekly from {day(9)}, every 3 days from {day(23)}, and in every session "
+            f"from {day(28)}{until}", not_before])
+        self.assertEqual(said(f"- Due: {day(7)}", three_weeks, about), [
+            f"Where it can come up, it does so every 3 days from now on, and in every session from {day(5)}{until}"])
+        self.assertEqual(said(f"- Due: {day(2)}", three_weeks), [
+            f"Where it can come up, it does so in every session from now on{until}"])
+        # Of two that begin on one day the more frequent one counts.
+        self.assertEqual(said(f"- Due: {day(2)}", "- Remind: every session, weekly"), [
+            f"Where it can come up, it does so in every session from {day(2)}{until}"])
+        [line] = said(f"- Due: {day(300)}", "- Remind: soon", about)
+        self.assertRegex(line, '^Its line "Remind: soon" can\'t be read, so it comes up weekly from now on. .*"3 weeks"')
+
     def test_what_is_refused(self):
         self.people("add", "Priya Natarajan")
         self.people("add", "Priya Shah")
         self.todos("add", "Buy paint")
+        before = self.todo("buy-paint.md").read_text()
+        needs_a_date = "todos: --remind counts back from a date, so it needs a --due\n"
+        no_pace = ('doesn\'t look like a length or pace, as in "3 weeks" or "weekly from 3 weeks before, '
+                   'every 3 days from 1 week before, every session from 2 days before"\n')
         for args, message in (
             (["add", "buy PAINT"], f"todos: already saved, in {self.store}/:\n"
                                    '- "buy PAINT" matched todo: todos/buy-paint.md\n'
@@ -94,12 +185,19 @@ class TodosTest(StoreTest):
             (["add", "Call", "--about", "Nobody"], 'todos: no person or org is saved as "Nobody"\n'),
             (["add", "Call", "--scope", "two words"], 'todos: "two words" doesn\'t look like a scope\n'),
             (["add", "?"], 'todos: "?" doesn\'t look like a todo\n'),
+            (["add", "Call", "--remind", "3 weeks"], needs_a_date),
+            (["update", "buy-paint", "--remind", "3 weeks"], needs_a_date),
+            (["update", "buy-wood", "--remind", "3 weeks"], "todos: no such file: buy-wood\n"),
+            *((["add", "Call", "--due", "2027-03-01", "--remind", text], f'todos: "{text}" {no_pace}') for text in (
+                "soon", "0 days", "3 months", "weekly from 3 weeks", "every 0 days", "every 100 days",
+                "weekly from 3 weeks before, soon", "weekly,")),
             (["done", "buy-wood"], "todos: no such file: buy-wood\n"),
             (["cover", "two words"], 'todos: "two words" doesn\'t look like a scope; use one word, such as club\n'),
         ):
             with self.subTest(args):
                 self.assertEqual(self.todos(*args, ok=False), message)
         self.assertEqual([path.name for path in self.store.glob("todos/*")], ["buy-paint.md"])
+        self.assertEqual(self.todo("buy-paint.md").read_text(), before)
 
     def test_about_a_name_that_two_have(self):
         self.people("add", "Sam Lee")
@@ -260,13 +358,17 @@ class TodosTest(StoreTest):
         self.todos("add", "Send the budget", "--about", "harbour-4-b", "--due", day(9))
         self.todos("add", "Buy cake", "--about", "priya-natarajan", "--scope", "club")
         self.assertEqual(self.started(), (None, []))
+        self.assertEqual(self.tool("minutes of Harbour 4-B"), ['- "Harbour 4-B" matched name: orgs/harbour-4-b.md'])
+        self.todos("update", "send-the-budget", "--remind", "2 weeks")
         self.assertEqual(self.prompt("write to Priya"), [
             '- "Priya" matched name: people/priya-natarajan.md', "The collaborator has open todos about them:",
             "- todos/ask-about-the-schedule.md: Ask about the schedule (about people/priya-natarajan.md)"])
         self.assertEqual(self.prompt("write to Priya Natarajan"),
                          ['- "Priya Natarajan" matched name: people/priya-natarajan.md'])
-        self.assertEqual(self.tool("minutes of Harbour 4-B")[-1],
-                         f"- todos/send-the-budget.md: Send the budget (due {day(9)}; about orgs/harbour-4-b.md)")
+        # Once it has begun to come up by its date, a mention brings it up too, once in each session.
+        budget = f"- todos/send-the-budget.md: Send the budget (due {day(9)}; about orgs/harbour-4-b.md)"
+        self.assertEqual(self.tool("minutes of Harbour 4-B", session="2")[-1], budget)
+        self.assertEqual(self.tool("minutes of Harbour 4-B", session="2"), [])
 
     def test_a_todo_comes_up_when_the_notes_are_already_read(self):
         path = self.write("priya-natarajan.md", "# Priya Natarajan\n")
@@ -297,11 +399,104 @@ class TodosTest(StoreTest):
 
     def test_no_more_than_ten_at_once(self):
         for number in range(12):
-            self.todo("x").parent.mkdir(parents=True, exist_ok=True)
-            self.todo(f"job-{number:02}.md").write_text(f"# Job {number}\n- Scope: {self.work}\n- Due: 2026-01-{number + 1:02}\n")
+            self.write_todo(f"job-{number:02}.md", f"- Due: 2026-01-{number + 1:02}")
         shown, lines = self.started()
         self.assertEqual((len(shown.split("\n")), len(lines)), (12, 11))
         self.assertEqual((shown.split("\n")[-1], lines[-1]), ("- and 2 more", "- and 2 more, see `todos list`"))
+        self.write_todo("taxes.md", f"- Due: {day(9)}", "- Remind: 3 weeks")
+        self.assertEqual(self.started()[0], f"{shown}\nTodos that are coming up:\n- Taxes (due {day(9)})")
+        # Those that were left out weren't shown, so they come on the next day.
+        self.assertEqual(self.later(1), f"Todos that are due:\n- Job-10 (due 2026-01-10)\n- Job-11 (due 2026-01-11)")
+
+    def test_a_todo_with_little_at_stake_comes_up_one_day_a_week(self):
+        self.assertEqual(self.shown_on([1, 1, 0, 0, -1, -1, -6, -6, -7, -7, -8, -13, -14]), [0, 0, -7, -7, -14])
+
+    def test_a_todo_with_much_at_stake_comes_up_more_and_more_often(self):
+        pace = "- Remind: 3 weeks"
+        self.assertEqual(self.shown_on(range(22, -4, -1), pace), [21, 14, 7, 4, 2, 1, 0, -1, -2, -3])
+        self.assertEqual(self.shown_on([days for days in range(22, -2, -1) if days % 7 not in (4, 5)], pace),  # weekdays
+                         [21, 14, 7, 3, 2, 1, 0, -1])
+        self.assertEqual(self.shown_on([8, 7], pace), [8, 7])  # a new step begins with a showing
+
+    def test_steps_of_ones_own(self):
+        for steps, sessions, shown in (
+            ("every session from 1 day before, weekly from 1 week before", [8, 7, 6, 1, 0, -1], [7, 1, 0, -1]),
+            ("every session from 3 days before, weekly from 3 days before", [4, 3, 2, 1], [3, 2, 1]),
+            ("every session", [1, 0, -1, -2], [0, -1, -2]),
+            ("Every 40 Days", [0, -31, -39, -40], [0, -40]),
+            # A date that has come is shown, though none of these has a step on that day.
+            ("weekly from 6 days before", [6, 5, 0, -1], [6, 0]),
+            ("every 3 days from 1 week before", [7, 5, 4, 1, 0, -1], [7, 4, 1, 0]),
+            ("soon", [3, 2, 0, -1], [3, 0]),
+        ):
+            with self.subTest(steps):
+                self.assertEqual(self.shown_on(sessions, f"- Remind: {steps}"), shown)
+
+    def test_a_new_date_shows_on_its_day(self):
+        self.write_todo("pay.md", f"- Due: {day(0)}")
+        self.assertIsNotNone(self.started()[0])
+        self.todos("update", "pay", "--due", day(3))
+        self.assertIsNone(self.started()[0])
+        self.assertEqual(self.later(3), f"Todos that are due:\n- Pay (due {day(0)})")
+
+    def test_a_last_day_that_is_still_to_come(self):
+        # As after a flight west, or when the clock was wrong.
+        self.write_todo("pay.md", f"- Due: {day(-3)}")
+        self.started()
+        self.database().execute("UPDATE shown SET day = ?", (day(1),))
+        self.assertIsNotNone(self.started()[0])
+        self.assertEqual(self.database().execute("SELECT day FROM shown").fetchall(), [(day(0),)])
+
+    def test_a_list_after_a_compaction_does_not_count(self):
+        self.write_todo("pay.md", f"- Due: {day(0)}")
+        self.assertEqual(self.started("compact"), (None, [f"- todos/pay.md: Pay (due {day(0)})"]))
+        self.assertIsNotNone(self.later(1))
+        self.assertIsNone(self.later(1))
+
+    def test_what_is_known_about_a_todo_goes_with_its_file(self):
+        self.write_todo("pay.md", f"- Due: {day(0)}")
+        self.started()
+        self.todo("pay.md").unlink()
+        self.started()
+        self.assertEqual(self.database().execute("SELECT * FROM shown").fetchall(), [])
+
+    def test_the_index_of_version_0_8(self):
+        self.write_todo("pay.md", f"- Due: {day(0)}")
+        self.started()
+        db = self.database()
+        for statement in ("DROP TABLE shown", "DROP TABLE changed", "PRAGMA user_version = 3"):
+            db.execute(statement)
+        self.assertEqual(self.started()[0], f"Todos that are due:\n- Pay (due {day(0)})")
+
+    def test_a_pace_written_by_hand(self):
+        steps = "weekly from 3 weeks before"
+        unread = 'which can\'t be read'
+        for lines, shown, listed in (  # what the user's list has, if it's there, and Claude's
+            ([f"- due: {day(21)}", "- remind: 3 weeks"], f"(due {day(21)})", f"(due {day(21)}; remind 3 weeks)"),
+            ([f"- Due: {day(22)}", "- Remind: 3 weeks"], None, f"(due {day(22)}; remind 3 weeks)"),
+            ([f"- Due: {day(22)}", "- Remind: \uff13 weeks"], None, f"(due {day(22)}; remind \uff13 weeks)"),
+            ([f"- Due: {day(21)}", "- Remind: 3 weeks (taxes)"], f"(due {day(21)})", f"(due {day(21)}; remind 3 weeks)"),
+            ([f"- Due: {day(300)}", "- Remind: soon"], *[f'(due {day(300)}; remind "soon", {unread})'] * 2),
+            ([f"- Due: {day(9)}", "- Remind: every session", f"- Remind: {steps}"], f"(due {day(9)})",
+             f"(due {day(9)}; remind every session; remind {steps})"),
+            ([f"- Due: {day(9)}", "", "## Notes", "- Remind: 3 weeks"], None, f"(due {day(9)})"),
+            (["- Due: 0001-01-05", "- Remind: 3 weeks"], "(due 0001-01-05)", "(due 0001-01-05; remind 3 weeks)"),
+            (["- Due: \uff12\uff10\uff12\uff16-01-05"], *["(due \uff12\uff10\uff12\uff16-01-05)"] * 2),
+            ([f"- Remind: {steps}"], None, f"(remind {steps})"),
+            (["- Due: May", f"- Remind: {steps}"], None, f'(remind {steps}; due "May", {unread})'),
+        ):
+            with self.subTest(lines):
+                self.write_todo("good.md", f"- Due: {day(-1)}")
+                self.write_todo("odd.md", *lines)
+                message, for_claude = self.started()
+                self.assertIn(f"- Good (due {day(-1)})", message.split("\n"))
+                self.assertEqual([line for line in message.split("\n") if line.startswith("- Odd")],
+                                 [f"- Odd {shown}"] if shown else [])
+                self.assertIn(f"- todos/odd.md: Odd {listed}\n", self.todos("list"))
+                # Without a date that can be read, nothing else brings it up, so Claude gets it at each start.
+                there = shown or listed.startswith("(remind")
+                self.assertEqual([line for line in for_claude if "odd.md" in line],
+                                 [f"- todos/odd.md: Odd {listed}"] if there else [])
 
     def test_the_words_of_a_todo_cause_no_hint(self):
         self.todos("add", "Paint", "--due", day(5))

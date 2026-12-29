@@ -20,6 +20,7 @@ from urllib.parse import unquote
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "lib"))
 import entries
+import links
 import todos
 import usage
 
@@ -121,6 +122,13 @@ def notes(folder, kind, scopes=()):
     return found
 
 
+def broken_links(known):
+    """A record for each line of a mail rule or shared memory that names a note that isn't among the known ones."""
+    return [record("Links", note, Path(path), line,
+                   problem=f"Line {number} names this note, but there is no such file.")
+            for path, number, line, note in links.broken(r["names"][0] for r in known)]
+
+
 def pointers(module):
     return [record("Pointers", p["note"], module.transcript(p["session"]),
                    f"To see the conversation, ask Claude to run `session-pointers read {p['id']}`.",
@@ -155,7 +163,8 @@ def main():
         date = usage.passed(f"{r['about']}\n{r['text']}", r["time"])
         if date and not r["problem"]:
             r["problem"] = f"Mentions {date}, which has passed since this was last changed."
-    records += notes("todos", "Todos", todos.covered(project)) + pointers(module) + usage_records(known)
+    records += (notes("todos", "Todos", todos.covered(project)) + broken_links(known) + pointers(module)
+                + usage_records(known))
     records.sort(key=lambda r: r["time"], reverse=True)
     for r in records:
         r["date"] = time.strftime("%Y-%m-%d", time.localtime(r.pop("time")))

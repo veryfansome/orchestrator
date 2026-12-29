@@ -23,7 +23,7 @@ INDEX = os.path.join(STORE, ".index.sqlite3")
 # How the names in a folder match: a "name" by any of its parts, a "title" only as a whole, a "todo" not at all.
 FOLDERS = {"people": "name", "orgs": "title", "todos": "todo"}
 
-VERSION = 3       # of the tables and the keys; another number has the index built again
+VERSION = 4       # of the tables and the keys; another number has the index built again
 MAX_LISTED = 8    # files in a line of a hint, and lines in a hint
 MAX_WORDS = 4     # in a name that is looked for in a text
 MAX_STEM = 60     # characters in a file name, without the .md
@@ -33,17 +33,25 @@ SCHEMA = """
 DROP TABLE IF EXISTS entry;
 DROP TABLE IF EXISTS key;
 DROP TABLE IF EXISTS hint;
+DROP TABLE IF EXISTS shown;
+DROP TABLE IF EXISTS changed;
 CREATE TABLE entry (file TEXT PRIMARY KEY, mtime INTEGER, size INTEGER, text TEXT);
 CREATE TABLE key (kind TEXT, key TEXT, file TEXT, value TEXT, PRIMARY KEY (kind, key, file)) WITHOUT ROWID;
 CREATE INDEX key_file ON key (file);
 CREATE TABLE hint (session TEXT, kind TEXT, key TEXT, value TEXT, told INTEGER, day TEXT,
-                   PRIMARY KEY (session, kind, key)) WITHOUT ROWID
+                   PRIMARY KEY (session, kind, key)) WITHOUT ROWID;
+CREATE TABLE shown (file TEXT PRIMARY KEY, day TEXT);
+CREATE TABLE changed (file TEXT PRIMARY KEY, was TEXT, session TEXT)
 """
+# In `shown` is the local day on which a todo was last in the user's list. In `changed` is what a note said before
+# someone changed it, until the session that did is told what rests on it. Without a session that's any session.
 
 KINDS = ("name", "org", "email", "phone", "handle", "address")
 NOTES = "## Notes"
-TODO_KINDS = ("scope", "about", "due", "done")
-LINE = re.compile(r"- (Name|Org|Email|Phone|Handle|Address|Scope|About|Due|Done): (.+?)(?: \(([^()]*)\))?\s*$", re.I)
+TODO_KINDS = ("scope", "about", "due", "remind", "done")
+PACES = '"3 weeks" or "weekly from 3 weeks before, every 3 days from 1 week before, every session from 2 days before"'
+LINE = re.compile(r"- (Name|Org|Email|Phone|Handle|Address|Scope|About|Due|Remind|Done): (.+?)"
+                  r"(?: \(([^()]*)\))?\s*$", re.I)
 
 # The lookbehinds in EMAIL and FILE keep them linear on a long text without a break.
 EMAIL = re.compile(r"(?<![\w.+-])(?<![\w.+-]')[\w.+-]+(?:'[\w.+-]+)*@[\w-]+(?:\.[\w-]+)+")
@@ -212,6 +220,9 @@ def keys(kind, value):
             return {value} if re.fullmatch(r"\d{4}-\d\d-\d\d", value) and datetime.date.fromisoformat(value) else set()
         except ValueError:
             return set()
+    if kind == "remind":
+        import todos  # here, because it needs this module too
+        return {value} if todos.pace(value) else set()
     if kind == "address":
         return {value.lower(), *extract(value, strict=False)["address"]}
     if kind == "phone":
@@ -281,8 +292,8 @@ def edit(file, text, values, notes):
     lines = text.rstrip("\n").split("\n")
     for kind, value, label in values:
         found = parse(file, "\n".join(lines))
-        if kind in ("due", "done"):  # a todo has one of each, and a new date opens it again
-            for number in reversed([number for number, k, _ in found if k == kind or k == "done"]):
+        if kind in ("due", "remind", "done"):  # a todo has one of each, and a new date opens it again
+            for number in reversed([number for number, k, _ in found if k == kind or kind == "due" and k == "done"]):
                 del lines[number]
             found = parse(file, "\n".join(lines))
         heading = [number for number, _, _ in found if lines[number].startswith("# ")]
@@ -346,8 +357,11 @@ def synced():
         yield db
 
 
-def sync(db):
-    """Index the files that are new, changed or gone. Runs in the caller's transaction."""
+def sync(db, session=None):
+    """Index the files that are new, changed or gone, and keep what a note said before. Runs in the caller's
+    transaction. Without a session the changes belong to the one that the command runs in."""
+    if session is None:
+        session = os.environ.get("CLAUDE_CODE_SESSION_ID", "")
     found = {}
     for folder in filter(is_there, FOLDERS):
         with os.scandir(os.path.join(STORE, folder)) as entries:
@@ -362,6 +376,10 @@ def sync(db):
     for file in known.keys() | found.keys():
         if known.get(file) == found.get(file):
             continue
+        if not file.startswith("todos/"):
+            # Of several changes the first text stays, and the last session is told. A new note has no text here yet.
+            db.execute("INSERT INTO changed SELECT file, text, ? FROM entry WHERE file = ? "
+                       "ON CONFLICT (file) DO UPDATE SET session = excluded.session", (session, file))
         db.execute("DELETE FROM entry WHERE file = ?", (file,))
         db.execute("DELETE FROM key WHERE file = ?", (file,))
         if file in found:
@@ -455,25 +473,31 @@ def recall():
     if event_name == "SessionStart":
         with db:
             db.execute("BEGIN IMMEDIATE")
-            sync(db)
+            sync(db, "")
             db.execute("DELETE FROM hint WHERE day < date('now', '-30 days')")
-            if event["source"] == "compact":
+            db.execute("DELETE FROM shown WHERE file NOT IN (SELECT file FROM entry)")
+            compacted = event["source"] == "compact"
+            if compacted:
                 # What still waits stays, because Claude hasn't seen it.
                 db.execute("DELETE FROM hint WHERE session = ? AND told", (session,))
-            due, rest = todos.at_start(db)
-            output, context = {}, []
-            if due:
-                context += [f"Todos of the collaborator that are due, in {STORE}/:", *todos.listed(db, due, "due", "about")]
-                if event["source"] != "compact":
-                    shown = [f"- {todos.described(db, todo, 'due')}" for todo in due[:todos.MAX_SHOWN]]
-                    if len(due) > len(shown):
-                        shown.append(f"- and {len(due) - len(shown)} more")
-                    output["systemMessage"] = "\n".join(["Todos that are due:", *shown])
+            else:
+                # A change whose session ended is told with the next message anywhere. Not here, since nobody may be
+                # looking yet.
+                db.execute("UPDATE changed SET session = ''")
+            due, coming, rest = todos.at_start(db)
+            output, context, message = {}, [], []
+            for when, files in (("due", due), ("coming up", coming)):
+                if files:
+                    context += [f"Todos of the collaborator that are {when}, in {STORE}/:",
+                                *todos.listed(db, files, "due", "remind", "about")]
+                    if not compacted:  # the user doesn't get a message then
+                        message += [f"Todos that are {when}:", *todos.for_user(db, files)]
             if rest:
-                context += [f"Open todos of the collaborator without a date, in {STORE}/:", *todos.listed(db, rest, "due")]
-            problem = todos.problem()
-            if problem:
-                output["systemMessage"] = "\n".join(filter(None, [output.get("systemMessage"), problem]))
+                context += [f"Open todos of the collaborator without a date, in {STORE}/:",
+                            *todos.listed(db, rest, "due", "remind")]
+            message += filter(None, [todos.problem()])
+            if message:
+                output["systemMessage"] = "\n".join(message)
         if context:
             context.append("Mention one when it fits what they are doing. `todos done <file>` marks it as done.")
             output["hookSpecificOutput"] = {"hookEventName": event_name, "additionalContext": "\n".join(context)}
@@ -485,7 +509,7 @@ def recall():
     if ANY_HOME in seen:  # Claude may just have edited a file
         with db:
             db.execute("BEGIN IMMEDIATE")
-            sync(db)
+            sync(db, event["session_id"])
     saved = [title for title, in db.execute("SELECT DISTINCT value FROM key WHERE kind = 'title'")]
     found = extract(text, event_name == "PostToolBatch", saved)
     # MessageDisplay can't pass anything to Claude, so its matches wait for the next hook that can.
@@ -498,7 +522,10 @@ def recall():
     for kind, key, value in waiting:
         found[kind].setdefault(key, value)
     hits = {query: files for query, files in lookup(db, found).items() if query[:2] not in told}
-    if not hits and not waiting:
+    # A subagent can't ask the user, so what changed waits for the main conversation.
+    mine = "FROM changed LEFT JOIN entry USING (file) WHERE session IN (?, '')"
+    tells = delivers and not event.get("agent_id") and db.execute(f"SELECT 1 {mine}", (session,)).fetchone()
+    if not hits and not waiting and not tells:
         return  # the usual case, without taking the write lock
 
     named = set(FILE.findall(seen)) if ANY_HOME in seen else set()
@@ -522,6 +549,7 @@ def recall():
         open_todos = [todo for todo in todos.about(db, about)
                       if ("todo", todo) not in told and not shown(todo)]
         rows += [("todo", todo, "", 1) for todo in open_todos[:todos.MAX_SHOWN]]
+    changed = []
     with db:
         db.execute("BEGIN IMMEDIATE")
         # Those read above and no others: Claude's text may have added more meanwhile.
@@ -530,6 +558,9 @@ def recall():
         db.executemany("INSERT INTO hint VALUES (?, ?, ?, ?, ?, date('now')) "
                        "ON CONFLICT (session, kind, key) DO UPDATE SET told = max(told, excluded.told)",
                        [(session, *row) for row in rows])
+        if tells:
+            changed = db.execute(f"SELECT file, was, text {mine} ORDER BY file", (session,)).fetchall()
+            db.execute("DELETE FROM changed WHERE session IN (?, '')", (session,))
     context = []
     if hints:
         context = [f"Text here matched notes on people and orgs, in {STORE}/:"]
@@ -540,6 +571,12 @@ def recall():
         context.append("The collaborator has open todos about them:" if hints else
                        f"The collaborator has open todos about someone or something mentioned here, in {STORE}/:")
         context += todos.listed(db, open_todos, "due", "about")
+    if changed:
+        try:
+            import links  # here, because most hooks end without it
+            context += links.told(changed)
+        except Exception as error:  # whatever it is, the hints and todos still come
+            context.append(f"A note changed, and what rests on it can't be told ({type(error).__name__}: {error}).")
     if context:
         print(json.dumps({"hookSpecificOutput": {"hookEventName": event_name,
                                                  "additionalContext": "\n".join(context)}}))
@@ -553,7 +590,8 @@ def is_there(folder):
 
 def checked(folder, kind, text):
     """(kind, value, label) for a value given on the command line."""
-    called = {"phone": "phone number", "org": "org's name", "due": "date, as in 2027-03-01"}.get(kind, kind)
+    called = {"phone": "phone number", "org": "org's name", "due": "date, as in 2027-03-01",
+              "remind": f"length or pace, as in {PACES}"}.get(kind, kind)
     # A project's directory may have two spaces in a row.
     line = value_line(folder, f"- {kind}: " + (text if text.startswith("/") else " ".join(text.split())))
     if kind == "name":
@@ -615,7 +653,7 @@ def read_file(db, folder, entry):
 
 
 def save(folder, args):
-    """`add` and `update`."""
+    """`add` and `update`. Returns the file."""
     values = [checked(folder, kind, text) for kind in (TODO_KINDS if folder == "todos" else KINDS)
               for text in getattr(args, kind, [])]
     notes = [" ".join(note.split()) for note in args.note]
@@ -652,6 +690,7 @@ def save(folder, args):
         os.replace(tmp, target)
         sync(db)
     print(f"Saved {path}\n\n{text}", end="")
+    return file
 
 
 def find(text, everything=False):

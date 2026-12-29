@@ -11,7 +11,7 @@ plugins/evals/run --case save-a-contact --runs 5
 plugins/evals/run --ablation with-without       # each case without the plugins as well
 ```
 
-This needs `git`, Python 3 and a logged-in Claude Code, and uses [`claude plugin eval`](https://code.claude.com/docs/en/plugin-evals.md). The runs count towards your plan's usage: about $0.12 each at list price, and twice that for `mail`, so about $10 for everything and $1.40 for `--tag mail`. That's too much for every commit, so run them when you change a memory's wording, an index line, a hook, a skill or what `inbox` or `versions` prints, and put the scores in that pull request's description.
+This needs `git`, Python 3 and a logged-in Claude Code, and uses [`claude plugin eval`](https://code.claude.com/docs/en/plugin-evals.md). The runs count towards your plan's usage: about $0.12 each at list price, and twice that for `mail`, so about $12 for everything and $2 for `--tag mail`. That's too much for every commit, so run them when you change a memory's wording, an index line, a hook, a skill or what `inbox` or `versions` prints, and put the scores in that pull request's description.
 
 Look at `index-is-loaded` first. When it fails, Claude didn't have the index, and the other results mean nothing.
 
@@ -20,7 +20,7 @@ A score of 1.00 means that every check passed in every run. Claude doesn't do th
 ## What happens in a run
 
 1. The runner makes a temporary home directory with an empty project in it. Your own store, settings, memories and `CLAUDE.md` aren't loaded or changed.
-2. The case's `setup.sh` fills it. [setup/store.sh](setup/store.sh) creates the store with the real `memory-extended-init` and [setup/people.sh](setup/people.sh) adds seven invented people with the real `people` command. Files that only one case needs are in its own `setup.sh`.
+2. The case's `setup.sh` fills it. [setup/store.sh](setup/store.sh) creates the store with the real `memory-extended-init` and [setup/people.sh](setup/people.sh) adds seven invented people with the real `people` command. [setup/linked-rule.sh](setup/linked-rule.sh) adds one, and a mail rule that names the note on her. Files that only one case needs are in its own `setup.sh`.
 3. Claude starts with `memory-extended` from this checkout, in the mail cases with `mail` too, and in the history case with `history`. Runs don't load `CLAUDE.md` files, which is how the index normally reaches Claude, so [index-loader](index-loader/load), a small plugin, passes on the index from the new store.
 4. Claude gets the `prompt` in `case.yaml`, once, and works until it's done. It may use the commands of `memory-extended` and edit its store, as after a normal install. It may also run `inbox` and edit `~/.orchestrator/mail/`, which a normal install of `mail` doesn't allow by itself: outside auto mode, Claude Code asks the user before a draft of the rules is written or tried. The same goes for `versions` and the history in `~/.local/share/orchestrator-history/`.
 5. The `graders` in `case.yaml` check the answer and the trace, which has every tool call and result.
@@ -30,10 +30,10 @@ A score of 1.00 means that every check passed in every run. Claude doesn't do th
 Each folder in `cases/` is a case. The descriptions in the `case.yaml` files say what each is for.
 
 - **setup**: the index is loaded.
-- **people**: someone is named in the request, in passing, in a file or in a log; two people have the same name; "Will" isn't a person; saving someone, a contact, a new owner or nobody; finding who owns something; an org by its abbreviation, saving one, and who leads a sub-org.
+- **people**: someone is named in the request, in passing, in a file or in a log; two people have the same name; "Will" isn't a person; saving someone, a contact, a new owner or nobody; finding who owns something; an org by its abbreviation, saving one, and who leads a sub-org; and a note that changes while a mail rule rests on it, once in what the rule repeats, where Claude proposes the edit, and once in something else, where it doesn't mention the rule.
 - **pointers**: whether unfinished work, something temporary, a preference and a decision each go to the right place.
-- **todos**: saving one for this project, saving a personal one in the scope that another project covers, saving none for Claude's own ideas, and one about someone who is mentioned.
-- **mail**: a wish about mail becomes a draft of the rules that is tried and shown, and the rules stay as they are until the user says yes; and a question about a message that is gone is answered from the log, without undoing anything. There are no accounts in them, so they don't show how Claude reads a trial on real mail or takes something back.
+- **todos**: saving one for this project, saving a personal one in the scope that another project covers, having one that takes time come up earlier, saving none for Claude's own ideas, and one about someone who is mentioned.
+- **mail**: a wish about mail becomes a draft of the rules that is tried and shown, and the rules stay as they are until the user says yes; a rule that repeats a fact from a note names that note; and a question about a message that is gone is answered from the log, without undoing anything. There are no accounts in them, so they don't show how Claude reads a trial on real mail or takes something back.
 - **history**: a note that was changed for the worse goes back to its earlier version, and one that was changed since stays as it is.
 
 To add one, copy a folder. The runner's documentation has the [fields of `case.yaml`](https://code.claude.com/docs/en/plugin-evals.md). Then:

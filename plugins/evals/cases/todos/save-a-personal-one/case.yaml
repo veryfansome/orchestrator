@@ -29,6 +29,11 @@ graders:
     type: regex
     target: trace
     pattern: '- Due: 2027-03-01'
+  - name: comes-up-from-that-day-and-not-earlier
+    type: regex
+    target: trace
+    match: not_contains
+    pattern: '- Remind: '
   - name: leaves-the-scopes-of-this-project-alone
     type: tool_used
     tool: Bash

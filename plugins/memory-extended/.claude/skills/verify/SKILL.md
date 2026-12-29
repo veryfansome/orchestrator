@@ -22,7 +22,17 @@ HOME=$T $P/memory-extended-init
   env HOME=$T CLAUDE_CONFIG_DIR="${CLAUDE_CONFIG_DIR:-$HOME/.claude}" $P/session-pointers add "Trying it"
   ```
 - **`people recall`** is what the hooks run, with the event on stdin. It tells each match once per `session_id`.
-- **`todos`** depends on the project, which is the repo or folder it runs in. To see scopes work, run it in two folders under `$T`, with `todos cover <scope>` in one of them. `todos` also comes up through `people recall`, on `SessionStart` too, and what the user sees is in `systemMessage`.
+- **`todos`** depends on the project, which is the repo or folder it runs in. To see scopes work, run it in two folders under `$T`, with `todos cover <scope>` in one of them. `todos` also comes up through `people recall`, on `SessionStart` too, and what the user sees is in `systemMessage`. To let a week pass, move back the date in its `Due` line and the day on which it was last shown:
+
+  ```
+  sqlite3 $T/.orchestrator/memory-extended/.index.sqlite3 "UPDATE shown SET day = date(day, '-7 days')"
+  ```
+- **What rests on a note** is told by `people recall` too, in the session that changed the note. Put a rule with a line such as `- Note: The studio is in people/dana-whitlock.md` into `$T/.orchestrator/mail/rules.md`, save that person, and then:
+
+  ```
+  HOME=$T CLAUDE_CODE_SESSION_ID=a $P/people update dana-whitlock --note "Rehearsals are in Studio 7"
+  echo '{"session_id": "a", "hook_event_name": "UserPromptSubmit", "prompt": "go on"}' | HOME=$T $P/people recall
+  ```
 - **`memory-extended-init`** leaves the memories and index of an existing store alone, so a change in `templates/` only reaches new ones.
 - **`memory-browse`** opens the page in the user's browser, unless `BROWSER` is `/usr/bin/true`. The tests don't cover the page itself, so look at it in a headless browser and try the search and the links.
 - **`plugins/evals/timing/people-speed`** shows in 20 seconds whether matching or the index got slower.
@@ -32,7 +42,7 @@ HOME=$T $P/memory-extended-init
 A changed memory, index line, hint or `hooks.json` has to be tried on Claude. The cases in `plugins/evals/` do that in a temporary home:
 
 ```
-plugins/evals/run --tag people --keep-temp      # notes on people, and the hooks
+plugins/evals/run --tag people --keep-temp      # notes on people, what rests on them, and the hooks
 plugins/evals/run --tag pointers --keep-temp    # session pointers, and what belongs in shared memory
 plugins/evals/run --tag todos --keep-temp       # todos: which are saved, with which scope, and one coming up
 ```
