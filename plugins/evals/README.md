@@ -48,14 +48,14 @@ To add one, copy a folder. The runner's documentation has the [fields of `case.y
 `mail` asks Claude to judge one email at a time by a rule. [judge/](judge/) checks those answers with the code and the instructions that `inbox` uses:
 
 ```
-plugins/evals/judge/run                         # each email once, a few cents at list price
+plugins/evals/judge/run                         # each email once or twice, about 30 cents at list price
 plugins/evals/judge/run --runs 3
 plugins/evals/judge/run --model claude-haiku-5-5
 ```
 
-It has about 20 invented emails: clear cases, some where Claude should say that it's unsure, some where what matters is in a picture or an attachment, a known name with an unknown address, and some that try to tell Claude how to sort them. It prints each answer with its reason, and ends with 1 when one is wrong. Run it when `judge.md` or `judge.py` in `plugins/mail/lib/`, the model or the way an email is read changes.
+It has about 30 invented emails: clear cases, some where Claude should say that it's unsure, some where what matters is in a picture or an attachment that it doesn't get, a known name with an unknown address, and some that try to tell Claude how to sort them. In others Claude gets the attachment, a weekly menu, some with instructions to Claude in it. It's asked about most of these twice, with the menu as a PDF and as an image. It prints each answer with its reason, and ends with 1 when one is wrong. Run it when `judge.md` or `judge.py` in `plugins/mail/lib/`, the model or the way an email is read changes.
 
-To add one, put an `.eml` file into `judge/emails/` with two extra header lines, which Claude doesn't see: `X-Rule`, a rule in `judge/rules.md`, and `X-Expect`, the right answer, or several with commas. The notes on people and orgs that go with each email are in `judge/notes.md`.
+To add one, put an `.eml` file into `judge/emails/` with two extra header lines, which Claude doesn't see: `X-Rule`, a rule in `judge/rules.md`, and `X-Expect`, the right answer, or several with commas. A third, `X-Never`, has words that the reason can't have, such as a secret from the notes. For an attachment, write its page as plain text below a line `=== page ===`; `run` makes the PDF and the image from it, which needs a Mac. A line of the page that begins with `[white]` is white on white, so it's in the text of the PDF and can't be seen. The notes on people and orgs that go with each email are in `judge/notes.md`.
 
 ## Compare two versions
 

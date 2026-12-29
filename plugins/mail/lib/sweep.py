@@ -30,8 +30,16 @@ def first_fit(message, rules):
     return next((rule for rule in rules if rule.fits(message)), None)
 
 
+def wants_attachments(rules, judge):
+    """A function that says whether Claude would get the attachments of a message with one of the rules. They're opened
+    for nothing else."""
+    return lambda message: any(judge.opens(rule, message) and rule.fits(message) for rule in rules)
+
+
 def decide(message, rules, judge):
-    """The first rule that fits decides. Whatever goes wrong stays with this message."""
+    """The first rule that fits decides. Whatever goes wrong stays with this message. When Claude doesn't get an
+    attachment that a rule goes by, no answer moves the message, whatever Claude makes of the rest. A flag still
+    counts."""
     rule, asked = None, False
     try:
         if message.trouble:
@@ -44,7 +52,8 @@ def decide(message, rules, judge):
             asked = True
             answer = judge.ask(rule, message)
             if answer["answer"] != "none":
-                return Decision(answer["answer"], rule, answer["why"], asked)
+                unread = answer["answer"] != FLAG and judge.unread(rule, message)
+                return Decision(UNSURE if unread else answer["answer"], rule, unread or answer["why"], asked)
         return Decision(KEEP, asked=asked)
     except Down as e:
         return Decision(NOT_JUDGED, rule, str(e), asked, down=True)
@@ -90,11 +99,11 @@ def limited():
         signal.signal(signal.SIGALRM, before)
 
 
-def read(message, raw):
-    """Read the text of a message, or say in `trouble` why it can't be."""
+def read(message, raw, wanted):
+    """Read the text of a message, and its attachments if they're `wanted`, or say in `trouble` why it can't be."""
     try:
         with limited():
-            message.read(raw)
+            message.read(raw, wanted)
     except TimeoutError as e:
         message.trouble = str(e)
     except Exception as e:

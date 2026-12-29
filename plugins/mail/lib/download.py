@@ -15,7 +15,7 @@ from store import Trouble
 
 FILE = "mail.json"
 VALUES = ("account", "folder", "uid", "size", "key", "flagged", "answered", "deleted", "sender", "name", "subject",
-          "list_id", "to", "text", "attachments", "cut", "trouble")
+          "list_id", "to", "text", "attachments", "cut", "opened", "trouble")
 
 
 class Mail:
@@ -27,7 +27,8 @@ class Mail:
         self.at, self.remarks, self.complete = at, remarks, complete
 
 
-def download(accounts, days):
+def download(accounts, days, wanted):
+    """The mail as it is now, with the attachments of the messages for which they're `wanted`."""
     at = datetime.datetime.now(datetime.timezone.utc)
     since = at - datetime.timedelta(days=days)
     messages, remarks, complete = [], [], True
@@ -38,7 +39,7 @@ def download(accounts, days):
                 there = {mailbox.named(folder) for folder in job_folders} - {None}
                 places = {INBOX: INBOX, TRASH: mailbox.trash, **{folder: folder for folder in sorted(there)}}
                 for place, folder in places.items():
-                    for found in with_texts(mailbox, folder, since) if folder else ():
+                    for found in with_texts(mailbox, folder, since, wanted) if folder else ():
                         found.folder = place
                         messages.append(found)
                 if not mailbox.trash:
@@ -49,7 +50,7 @@ def download(accounts, days):
     return Mail(messages, at, remarks, complete)
 
 
-def with_texts(mailbox, folder, since):
+def with_texts(mailbox, folder, since, wanted):
     """The messages that a folder got since a time, each once its text was read. The folder is opened once, or a uid
     could be another message's by then. One that has left meanwhile is dropped. One whose text doesn't come has that as
     its `trouble`, so nothing is decided on it, and when the connection breaks, these come before the Trouble."""
@@ -63,7 +64,7 @@ def with_texts(mailbox, folder, since):
                 if raw is None:
                     found.trouble = "the server didn't send it"
                 else:
-                    sweep.read(found, raw)
+                    sweep.read(found, raw, wanted)
                 yield found
     except Trouble as e:
         for found in missing.values():
@@ -87,8 +88,9 @@ def save(mail, accounts, days):
                      for found in mail.messages]}))
 
 
-def saved(accounts, days):
-    """The last days of the copy, or None when there is no copy that has them."""
+def saved(accounts, days, wanted):
+    """The last days of the copy, or None when there is no copy that has them, with the attachments that are `wanted`.
+    A message that can't be read has none, and isn't judged."""
     try:
         with open(store.path(FILE), encoding="utf-8") as f:
             copy = json.load(f)
@@ -96,8 +98,10 @@ def saved(accounts, days):
             return None
         at = datetime.datetime.fromisoformat(copy["at"])
         messages = [restored(values) for values in copy["messages"]]
-        return Mail([found for found in messages if found.received >= at - datetime.timedelta(days=days)],
-                    at, copy["remarks"])
+        messages = [found for found in messages if found.received >= at - datetime.timedelta(days=days)]
+        if any(wanted(found) for found in messages if found.attachments and not (found.opened or found.trouble)):
+            return None
+        return Mail(messages, at, copy["remarks"])
     except (OSError, ValueError, KeyError, TypeError):
         return None
 
@@ -105,5 +109,6 @@ def saved(accounts, days):
 def restored(values):
     found = message.Message.__new__(message.Message)
     vars(found).update({name: values[name] for name in VALUES}, to=[tuple(mailbox) for mailbox in values["to"]],
+                       attachments=[message.Attachment(*one) for one in values["attachments"]],
                        received=datetime.datetime.fromisoformat(values["received"]))
     return found

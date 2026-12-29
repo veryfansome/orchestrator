@@ -1,16 +1,17 @@
+import base64
 import datetime
 import os
 import time
 import unittest
 
-from home import UTC
-from message import Message, mailbox, ref
+from home import PDF, PNG, UTC, email
+from message import LIMIT, Attachment, Message, mailbox, ref
 
 
-def message(raw):
+def message(raw, size=0, **reading):
     raw = raw.encode() if isinstance(raw, str) else raw
-    made = Message("you", "INBOX", "1", datetime.datetime.now(UTC), raw.partition(b"\n\n")[0] + b"\n")
-    made.read(raw)
+    made = Message("you", "INBOX", "1", datetime.datetime.now(UTC), raw.partition(b"\n\n")[0] + b"\n", size=size)
+    made.read(raw, **reading)
     return made
 
 
@@ -150,7 +151,9 @@ class TextTest(unittest.TestCase):
         made = sent(plain="Attached.", more="Content-Type: text/plain; name=\"notes.txt\"\n\nSECRET\n"
                     "--XX\nContent-Type: application/pdf\n\nSECRET\n"
                     "--XX\nContent-Type: message/rfc822\n\nSubject: SECRET\n\nSECRET\n")
-        self.assertEqual((made.text, made.attachments), ("Attached.", ["notes.txt", "application/pdf", "message/rfc822"]))
+        self.assertEqual((made.text, made.attachments, made.opened), ("Attached.", [
+            Attachment("notes.txt"), Attachment("application/pdf"), Attachment("message/rfc822")], False))
+        self.assertEqual(message(email(files=[("menu.pdf", PDF)])).attachments, [Attachment("menu.pdf")])
 
     def test_leaves_out_what_the_html_hides(self):
         for html, text in [
@@ -192,3 +195,41 @@ class TextTest(unittest.TestCase):
 
     def test_a_container_without_parts_is_shown_as_text(self):
         self.assertEqual(message("From: a@example.com\nContent-Type: multipart/mixed\n\nHi there").text, "Hi there")
+
+
+class AttachmentTest(unittest.TestCase):
+    def opened(self, *files, **more):
+        return message(email(files=files, **more), wanted=lambda _: True)
+
+    def test_its_first_bytes_say_what_it_is(self):
+        found = {b"%PDF-1.7\n": "application/pdf", b"\x89PNG\r\n\x1a\n\0": "image/png",
+                 b"\xff\xd8\xff\xe0": "image/jpeg", b"GIF87a..": "image/gif", b"GIF89a..": "image/gif",
+                 b"RIFF\n\r\n\0WEBPVP8 ": "image/webp"}
+        files = [(name, start + bytes(range(256)) * 9) for name, start in zip(
+            ("menu.docx", "menu.pdf", "menu", "menu.txt", "menu.png", "menu.jpg"), found)]
+        made = self.opened(*files)
+        self.assertEqual([(one.name, one.kind) for one in made.attachments],
+                         [(name, kind) for (name, _), kind in zip(files, found.values())])
+        self.assertEqual([base64.b64decode(one.data) for one in made.attachments], [data for _, data in files])
+        self.assertTrue(made.opened)
+
+    def test_what_claude_cannot_read_stays_a_name(self):
+        for name, data in [("menu.pdf", b"PK\x03\x04 %PDF-1.4"), ("menu.pdf", b" %PDF-1.4"), ("menu.png", b"PNG"),
+                           ("menu.webp", b"RIFF....WAVEfmt "), ("menu.pdf", b"The menu"), ("menu.pdf", b"")]:
+            self.assertEqual(self.opened((name, data)).attachments, [Attachment(name)], data)
+        made = message("From: a@example.com\nContent-Type: multipart/mixed; boundary=XX\n\n--XX\n"
+                       "Content-Type: message/rfc822\n\nContent-Type: application/pdf\n\n%PDF-1.4\n--XX--\n",
+                       wanted=lambda _: True)
+        self.assertEqual((made.attachments, made.trouble), ([Attachment("message/rfc822")], None))
+
+    def test_a_message_over_the_limit_gives_none(self):
+        for size, given in ((LIMIT, True), (LIMIT + 1, False)):
+            made = message(email(files=[("menu.pdf", PDF), ("hall.png", PNG)]), size=size, wanted=lambda _: True)
+            self.assertEqual([one.name for one in made.attachments], ["menu.pdf", "hall.png"])
+            self.assertEqual([bool(one.data) for one in made.attachments], [given] * 2)
+            self.assertEqual((made.cut, made.opened), (not given, True))
+
+    def test_what_wants_them_sees_the_text(self):
+        for text, given in (("The menu.", True), ("The bill.", False)):
+            made = message(email(body=text, files=[("menu.pdf", PDF)]), wanted=lambda made: made.text == "The menu.")
+            self.assertEqual((made.opened, bool(made.attachments[0].data)), (given, given))

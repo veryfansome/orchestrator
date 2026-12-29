@@ -85,6 +85,7 @@ A personal message that only mentions the gym doesn't count.
 ## Choir
 - From: Dana Whitlock
 - Do: filter, flag, keep
+- Attachments: read
 
 - **filter**: ticket sales, reviews, photos
 - **flag**: a rehearsal that moves, music to learn by a date
@@ -110,6 +111,7 @@ A person writing to me who expects an answer, or anything I'd be sorry to see a 
 | `Do` | `filter`, `flag` or `keep`: moved to `Filtered`, marked with your mail app's flag, or left alone. With a policy, several: the ones it may choose from |
 | `Folder` | The folder for what the rule keeps, instead of the inbox. It's created when it's missing. Its name can have the letters a to z, digits, spaces, `-` and `_` |
 | `After` | `12 hours` or `1 day`: how long a message stays before it's moved, for one that you need for a while, such as news of a parcel |
+| `Attachments` | `read`: Claude also gets the PDFs and images that come with the mail, of [people in your notes](#attachments). For rules with a policy |
 | `Note` | For whoever reads the file |
 | Text below the lines | The policy. Without one, the rule is a plain match |
 
@@ -119,6 +121,16 @@ A person writing to me who expects an answer, or anything I'd be sorry to see a 
 - **The last rule can do without match lines.** It then gets each message that no other rule decided. It needs a policy, and can flag or keep but not move anything. Without such a rule, that mail is left alone and Claude doesn't see it.
 - **An error stops the whole file,** and `inbox try` names its line. New mail then stays in the inbox until the file is fixed. Skipping one broken rule could drop the exception that protects something.
 - **The job reads the file each time,** so a change counts within ten minutes. For more than a small edit, change a copy and try it first.
+
+## Attachments
+
+Claude gets the names of attachments and not what is in them, unless the rule says `Attachments: read`. That is for mail such as a weekly menu, where the PDF alone says that they're closed on Friday.
+
+PDFs and images (JPEG, PNG, GIF, WebP) then go to Claude with the question, when the sender's address is in your notes on people and orgs, in a line of its own such as `- Email: priya@example.com (work)`. The name isn't enough, and an address that a note mentions in a sentence doesn't count. Attachments of other senders stay unopened. Once you save an address, new mail from it is read, and `inbox apply` sorts what is there already, except for what has [a flag](#mail-that-is-already-there). The notes are those of [memory-extended](../memory-extended/). Claude also adds to them by itself, so look there to see whose attachments can be opened.
+
+**A rule with this line moves a message only when Claude was given each of its attachments.** When an attachment is of another kind, such as a Word file, a calendar entry or a digital signature, when the message is larger than 5 MB, or when the sender isn't in your notes, the message stays in the inbox. It gets its flag if Claude says so. Otherwise it's listed as unsure, and the reason says which it was. When Claude finds that the rule isn't about the message, the next rule gets its turn, as without the line. A file with a password is given, and Claude has to notice that it can't read it. So use the line in rules about people and places you know.
+
+A page or an image costs about a cent at list price. There is no limit on pages, and a PDF of several hundred can cost a few dollars. When Claude needs more than 90 seconds for one, it's paid for without an answer, up to three times by the job and again in each trial, and `inbox` can't count it.
 
 ## Try them
 
@@ -130,15 +142,15 @@ inbox try --download                            # get the mail again
 inbox try --fresh                               # ask Claude again about messages it has judged
 ```
 
-The first trial downloads the inbox and the Trash of each account, because the Trash has what you threw away yourself, and the folders that the job moved mail to. That can take a few minutes. Later trials run on that copy, without asking the servers, so a difference between two trials comes from the rules and not from new mail. Each says when the mail was downloaded. It's downloaded again with `--download`, and when you ask for more days or have added an account.
+The first trial downloads the inbox and the Trash of each account, because the Trash has what you threw away yourself, and the folders that the job moved mail to. That can take a few minutes. Later trials run on that copy, without asking the servers, so a difference between two trials comes from the rules and not from new mail. Each says when the mail was downloaded. It's downloaded again with `--download`, when you ask for more days or have added an account, and when a rule needs [attachments](#attachments) that the copy doesn't have.
 
-A trial lists the messages by what would happen to them. The costly mistakes come first: what would be filtered, or go to a folder, and is still in your inbox. Then come those that Claude was unsure about and those that couldn't be judged, which stay where they are. The last line says whether the job applies the rules, and to which accounts.
+A trial lists the messages by what would happen to them. The costly mistakes come first: what would be filtered, or go to a folder, and is still in your inbox. Then come those that are unsure, each with the reason, and those that couldn't be judged, which stay where they are. The last line says whether the job applies the rules, and to which accounts.
 
 With a changed copy it shows the lines that differ and the messages that would end up differently.
 
 A trial changes nothing, neither in a mailbox nor for the job. When you change a rule, mail that was handled before stays where it is until you [have the rules applied to it](#mail-that-is-already-there).
 
-Claude's answers are saved, so trying again asks only what it hasn't answered yet: about new messages, and where a rule's name, `Do`, `Folder` or policy changed or a message reaches it for the first time. A note that you add on someone counts for mail that hasn't been judged yet, unless you use `--fresh`.
+Claude's answers are saved, so trying again asks only what it hasn't answered yet: about new messages, and where a rule's name, `Do`, `Folder` or policy changed, a message reaches it for the first time, or Claude gets the attachments for the first time. A note that you add on someone counts for mail that hasn't been judged yet, unless you use `--fresh`.
 
 When you tell Claude to change a rule, it writes a draft, tries it, and shows you both before it changes `rules.md`.
 
@@ -179,7 +191,8 @@ These stay in the inbox, and the list says how many they are:
 - What you flagged, and what you answered when a rule would move it. A flag that a rule set counts too. To have a changed rule sort that mail, take those flags off first, with `inbox undo --since <date> --rule <name>`.
 - What you put back, by dragging or with `inbox undo <id>`, and what you last moved or flagged with a command. What `inbox undo --since` or `--list` took back is listed again, with a mark.
 - What the job has yet to decide on, and what `After` holds back.
-- What Claude is unsure about, and what couldn't be judged.
+- What Claude is unsure about, and what has [attachments that weren't read](#attachments). These are listed too, each with the reason.
+- What couldn't be judged.
 
 A message takes about three seconds, and new mail waits until all are done. So go back in steps, such as 30 days and then 60. You can end it at any point, and the same command goes on with the rest. `inbox undo --list 4c1f9a` says how much would be taken back, and does it with `--yes`, in about the same time. `inbox log` shows the number of the list with each message.
 
@@ -210,9 +223,9 @@ A session that nobody types in shows nothing. To hear of it there, leave a loop 
 
 ## What Claude gets
 
-If no rule has a policy, nothing goes to Claude. Otherwise, for each message that reaches a rule with one, `inbox try`, `inbox apply` and the job start `claude -p`, without tools, with that rule, the message, and your notes on people and orgs if you use [memory-extended](../memory-extended/). Of the message it gets the sender, the recipients, the date, the subject, the names of attachments and the first 15,000 characters of the text, but not images or attachments. Claude can only pick one of the rule's own answers, or say that the rule doesn't fit or that it's unsure.
+If no rule has a policy, nothing goes to Claude. Otherwise, for each message that reaches a rule with one, `inbox try`, `inbox apply` and the job start `claude -p`, without tools, with that rule, the message, and your notes on people and orgs if you use [memory-extended](../memory-extended/). Of the message it gets the sender, the recipients, the date, the subject, the names of attachments and the first 15,000 characters of the text. What is in images and attachments stays out, unless a rule has [`Attachments: read`](#attachments). Claude can only pick one of the rule's own answers, or say that the rule doesn't fit or that it's unsure.
 
-This counts towards your plan's usage, at less than a cent per message at list price when the notes are short. The model is a line in `config.json`.
+This counts towards your plan's usage, at less than a cent per message without attachments at list price when the notes are short. The model is a line in `config.json`.
 
 To send less, put plain rules above the policies, and leave out the last rule without match lines.
 
@@ -235,7 +248,7 @@ To send less, put plain rules above the policies, and leave out the last rule wi
 ~/Library/LaunchAgents/io.github.veryfansome.orchestrator.mail.plist
 ```
 
-The passwords are in the login keychain, under `orchestrator-mail`. `mail.json` has the senders, recipients, subjects, texts and names of attachments of the days you last tried rules on, in plain text that only your user account can read. It stays until the next download replaces it or you delete it, and backups such as Time Machine include it. `log.jsonl` keeps the sender and the subject of each message, and not its text. Undo and `inbox status` go by it, so what you delete there can't be undone, unless [history](../history/) has an earlier version. `apply.json` has the subjects of what was listed. Claude's reasons in these files can mention what a message was about, and what `inbox` prints in a conversation is in that session's transcript.
+The passwords are in the login keychain, under `orchestrator-mail`. `mail.json` has the senders, recipients, subjects, texts and names of attachments of the days you last tried rules on, in plain text that only your user account can read, and the PDFs and images that a rule with [`Attachments: read`](#attachments) gives to Claude. It stays until the next download replaces it or you delete it, and backups such as Time Machine include it. `log.jsonl` keeps the sender and the subject of each message, and not its text. Undo and `inbox status` go by it, so what you delete there can't be undone, unless [history](../history/) has an earlier version. `apply.json` has the subjects of what was listed. Claude's reasons in these files can mention what a message was about, and what `inbox` prints in a conversation is in that session's transcript.
 
 With [history](../history/), earlier versions of `rules.md`, drafts, `config.json` and `log.jsonl` are kept, also of what you delete, and can be put back. The texts of mail aren't.
 
@@ -256,7 +269,7 @@ With [history](../history/), earlier versions of `rules.md`, drafts, `config.jso
 - `inbox status` doesn't know of a message that you put back and deleted before you ran it.
 - The log knows an account by its name in `config.json`. With another name, mail since its start would be handled again.
 - A policy is about one message. "Until a newer one arrives" can't be judged.
-- Senders can be forged, so a flag means "look at this" and not "this is genuine".
+- Senders can be forged, so a flag means "look at this" and not "this is genuine". Someone who writes an address from your notes into From, or yours if it's in there, can also have an attachment read by a rule with [`Attachments: read`](#attachments). Claude has no tools then, so the attachment can sway how that message is sorted and what the reason says.
 - Phrases are found between spaces and punctuation, so not inside a Chinese or Japanese sentence.
 - Junk isn't read. Where no folder is marked as the Trash, `inbox check` says so and trials go without it.
 

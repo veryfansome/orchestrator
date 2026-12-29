@@ -1,5 +1,6 @@
 """A temporary home directory with accounts on a server on localhost, and ways to run the commands in it."""
 import atexit
+import base64
 import datetime
 import json
 import os
@@ -17,6 +18,7 @@ sys.path[:0] = [str(PLUGIN / "lib"), str(PLUGIN / "tests")]
 from fake_imap import ADDRESS, PASSWORD, UTC, FakeImap, make_certificate
 
 PATH = f"{PLUGIN / 'tests' / 'stand-ins'}:/usr/bin:/bin"
+PDF, PNG = b"%PDF-1.4\nMenu", b"\x89PNG\r\n\x1a\nMenu"  # as much of them as the plugin looks at
 for command in ("claude", "security", "launchctl"):  # or the tests would reach the user's keychain and jobs
     assert shutil.which(command, path=PATH) == str(PLUGIN / "tests" / "stand-ins" / command), command
 
@@ -25,7 +27,14 @@ atexit.register(certificates.cleanup)
 CERTIFICATE, KEY = make_certificate(certificates.name)
 
 
-def email(subject="Hello", sender="Priya Natarajan <priya@example.org>", body="Hi there.", more=""):
+def email(subject="Hello", sender="Priya Natarajan <priya@example.org>", body="Hi there.", more="", files=()):
+    """`files` are pairs of a name and bytes, attached without saying what they are."""
+    if files:
+        more += "Content-Type: multipart/mixed; boundary=XX\r\n"
+        body = f"--XX\r\n\r\n{body}\r\n" + "".join(
+            f'--XX\r\nContent-Type: application/octet-stream; name="{name}"\r\n'
+            f"Content-Transfer-Encoding: base64\r\n\r\n{base64.encodebytes(data).decode()}\r\n"
+            for name, data in files) + "--XX--"
     return f"From: {sender}\r\nTo: {ADDRESS}\r\nSubject: {subject}\r\n{more}\r\n{body}\r\n".encode()
 
 
@@ -126,6 +135,13 @@ class MailTest(unittest.TestCase):
         path.write_text(text, encoding="utf-8")
         return path
 
+    def note(self, name, *lines):
+        """A note of memory-extended, such as people/priya.md, with these lines below its title."""
+        path = self.home / ".orchestrator" / "memory-extended" / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("\n".join(["# Someone", "", *lines, ""]), encoding="utf-8")
+        return path
+
     def keychain(self, items=(), fail=None):
         (self.home / "keychain.json").write_text(json.dumps({"items": dict(items), "fail": fail}))
 
@@ -139,7 +155,11 @@ class MailTest(unittest.TestCase):
 
     def questions(self):
         """What Claude was asked so far, without the made-up emails."""
-        return [call["stdin"] for call in self.recorded("claude.jsonl") if "Lunch on Friday" not in call["stdin"]]
+        return [call["question"] for call in self.asked()]
+
+    def asked(self):
+        """What the stand-in recorded of each question, without the made-up emails."""
+        return [call for call in self.recorded("claude.jsonl") if "Lunch on Friday" not in call["question"]]
 
     def add(self, subject="Hello", hours=1, folder="INBOX", flags=(), **parts):
         self.server.add(email(subject, **parts), folder, ago(hours), flags)

@@ -51,18 +51,18 @@ def list_mail(days, name):
     if not accounts:
         raise Trouble("there are no accounts yet; mail-init <address> adds one")
 
+    asked = judge.Judge(config["model"], judge.notes(), store.answers(), store.save_answer)
     messages, fine = [], True
     for account in accounts.values():
         try:
-            messages += in_inbox(account, found, days)
+            messages += in_inbox(account, found, days, sweep.wants_attachments(found, asked))
         except Trouble as e:
             print(f"{account['name']}: {clean_reason(e)}. So this is without its mail.")
             fine = False
     log = Log()  # after the inbox, so that it has what a run did meanwhile
     ours = [message for message in messages if not the_jobs(
         message, log.of(message), accounts[message.account], state["accounts"].get(message.account, {}))]
-    asked = judge.Judge(config["model"], judge.notes(), store.answers(), store.save_answer)
-    left, would = collections.Counter(), []
+    left, would, unsure = collections.Counter(), [], []
     for message, (decision,) in zip(ours, sweep.decide_each(ours, [found], asked)):
         if wanted and decision.rule is not wanted and decision.outcome != NOT_JUDGED:
             continue
@@ -71,6 +71,8 @@ def list_mail(days, name):
         why = stays(message, log.of(message), decision)
         if why:
             left[why] += 1
+            if decision.outcome == UNSURE:
+                unsure.append((message, decision))
         else:
             would.append((message, decision))
     left["that the job has yet to decide on"] = len(messages) - len(ours)
@@ -78,7 +80,7 @@ def list_mail(days, name):
     if asked.down:
         print(f"Claude can't be asked now ({clean_reason(asked.down)}). Its answers so far are kept.")
         fine = False
-    print_list(would, log)
+    print_list(would + unsure, log)
     print(f"\n{counted(len(messages), 'message')} looked at in the inbox, from {counted(days, 'day')}. "
           f"{f'[{wanted.name}]' if wanted else 'The rules'} would act on {len(would):,}.")
     if any(left.values()):
@@ -89,13 +91,14 @@ def list_mail(days, name):
     return 0 if fine else 1
 
 
-def in_inbox(account, found, days):
-    """The messages in the inbox of an account with their texts. Of two copies of a message it's one."""
+def in_inbox(account, found, days, wanted):
+    """The messages in the inbox of an account with their texts, and the attachments that are `wanted`. Of two copies of
+    a message it's one."""
     since = store.now() - datetime.timedelta(days=days)
     with imap.connect(account) as mailbox:
         mailbox.allow({folder for rule in found for folder in rule.targets()})
         there = {}
-        for message in with_texts(mailbox, INBOX, since):
+        for message in with_texts(mailbox, INBOX, since, wanted):
             if not message.deleted:
                 there.setdefault(message.key, message)
         return list(there.values())
@@ -119,7 +122,7 @@ def stays(message, entry, decision):
     if decision.outcome == NOT_JUDGED:
         return "that couldn't be judged"
     if decision.outcome == UNSURE:
-        return "that Claude was unsure about"
+        return "unsure"
     if the_users(entry) or entry and entry.outcome == FLAG == decision.outcome and not message.flagged:
         return "that you dealt with yourself"
     if message.flagged or message.answered and decision.folder:
@@ -129,17 +132,17 @@ def stays(message, entry, decision):
     return None
 
 
-def print_list(would, log):
+def print_list(listed, log):
     """By group, rule and sender, so that it can be summed up."""
-    groups = {"Would be filtered": [], "Would go to a folder": [], "Would get a flag": []}
-    filtered, to_folder, flagged = groups.values()
-    for message, decision in sorted(would, key=lambda both: (both[1].rule.line, both[0].sender, both[0].received)):
+    groups = {"Would be filtered": [], "Would go to a folder": [], "Would get a flag": [], "Unsure, so left alone": []}
+    filtered, to_folder, flagged, unsure = groups.values()
+    for message, decision in sorted(listed, key=lambda both: (both[1].rule.line, both[0].sender, both[0].received)):
         entry = log.of(message)
-        (filtered if decision.outcome == FILTER else flagged if decision.outcome == FLAG else to_folder).append(line(
+        {FILTER: filtered, FLAG: flagged, UNSURE: unsure}.get(decision.outcome, to_folder).append(line(
             message, f"[{clean(decision.rule.name)}]", shown(decision.why) if decision.why else "",
             f'→ "{decision.folder}"' if decision.outcome == KEEP else "", *marks(message),
             "(taken back before)" if entry and entry.outcome == UNDONE else "", name=log.name(message)))
-    if would:
+    if listed:
         print(f"\n{STRANGERS}")
     for title, lines in groups.items():
         show(title, lines)

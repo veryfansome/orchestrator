@@ -12,6 +12,14 @@ A personal message that only mentions the gym doesn't count.
 - **filter**: ticket sales, reviews, photos
 - **flag**: a rehearsal that moves, music to learn by a date
 
+## Menus
+- From: @harbour-canteen.example
+- Do: filter, flag
+- Attachments: read
+
+The weekly menu of the canteen where I have lunch goes. Flag it when there is something to plan for: a day when they're
+closed, other hours, or something to sign up for by a date.
+
 ## Marketing
 - Text: unsubscribe
 - Do: filter, keep
