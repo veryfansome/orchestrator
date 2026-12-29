@@ -1,11 +1,12 @@
 import json
 import re
 
-from home import ago, group
+from home import PDF, ago, group
 from test_run import LOG, NEWS, SALE, TICKETS, RunTest
 from words import STRANGERS
 
 FILTERED, TO_FOLDER, FLAGGED = "Would be filtered", "Would go to a folder", "Would get a flag"
+LEFT = "Unsure, so left alone"
 ANN = "\n## Ann\n- From: ann@example.org\n- Do: flag\n"
 FLAG, ANSWERED, DELETED = "\\Flagged", "\\Answered", "\\Deleted"
 
@@ -225,7 +226,8 @@ class ListTest(ApplyTest):
         output, name = self.ask()
         self.assertTrue(group(output, FILTERED)[0].endswith('"Bad news"  [News]  "as told"'), output)
         self.assertTrue(group(output, TO_FOLDER)[0].endswith('"Good news"  [News]  "as told"  → "News"'), output)
-        self.assertIn("Left alone: 1 that Claude was unsure about.", output)
+        self.assertTrue(group(output, LEFT)[0].endswith('"Odd news"  [News]  "as told"'), output)
+        self.assertIn("would act on 2.\nLeft alone: 1 unsure.", output)
         self.assertEqual(len(self.questions()), 3)
         self.claude(["", "flag"])
         (self.store / "answers.jsonl").unlink()
@@ -237,6 +239,23 @@ class ListTest(ApplyTest):
         self.claude(["", "exit"])
         self.assertIn("Claude can't be asked now (Claude gave no valid answer: claude: something broke). Its answers "
                       "so far are kept.\n", self.ask(exit=1)[0])
+
+    def test_a_rule_that_goes_by_attachments(self):
+        self.write("rules.md", NEWS.lstrip().replace("- Do", "- Attachments: read\n- Do"))
+        self.note("people/priya.md", "- Email: priya@example.org")
+        self.claude(["", "filter"])
+        self.add("Good news", hours=5, files=[("news.pdf", PDF)])
+        self.add("Odd news", hours=5, files=[("news.pdf", PDF), ("news.docx", b"PK")])
+        output, name = self.ask()
+        self.assertEqual(self.subjects(output, FILTERED), ["Good news"])
+        self.assertEqual(self.subjects(output, LEFT), ["Odd news"])
+        self.assertIn("\"an attachment wasn't read: it's neither a PDF nor a JPEG", group(output, LEFT)[0])
+        self.assertEqual([[kind for _, kind, _ in call["files"]] for call in self.asked()], [["application/pdf"]] * 2)
+        self.do(name)
+        self.assertEqual((self.there(), self.there("Filtered")), (["Odd news"], ["Good news"]))
+        output, name = self.ask()
+        self.assertEqual((self.subjects(output, LEFT), name), (["Odd news"], None))
+        self.assertLess(output.index(STRANGERS), output.index(LEFT))
 
     def test_what_stands_in_its_way(self):
         self.write("rules.md", SALE + "\n## Ann\n- From: ann@example.org\n")

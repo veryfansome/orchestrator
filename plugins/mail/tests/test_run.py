@@ -3,7 +3,7 @@ import fcntl
 import json
 import time
 
-from home import PASSWORD, MailTest, ago, email
+from home import PASSWORD, PDF, MailTest, ago, email
 
 SALE = "## Sale\n- Subject: sale\n- Do: filter\n"
 TICKETS = "\n## Choir\n- Subject: your tickets\n- Do: keep\n- Folder: Tickets\n"
@@ -656,6 +656,20 @@ class PolicyTest(RunTest):
                          (True, 0, "left for the next run", 1))
         self.apply()
         self.assertEqual((self.there(), len(self.questions())), ([], 3))
+
+    def test_a_rule_that_goes_by_attachments(self):
+        self.write("rules.md", NEWS.lstrip().replace("- Do", "- Attachments: read\n- Do"))
+        self.note("people/priya.md", "- Email: priya@example.org")
+        self.claude(["", "filter"], why="as told")
+        self.add("Good news", hours=2, files=[("news.pdf", PDF)])
+        self.add("Odd news", hours=1, files=[("news.pdf", PDF)], sender="Priya Natarajan <priya@evil.example>")
+        self.apply()
+        self.assertEqual((self.there(), self.there("Filtered")), (["Odd news"], ["Good news"]))
+        self.assertEqual([len(call["files"]) for call in self.asked()], [1, 0])
+        good, odd = self.last("Good news"), self.last("Odd news")
+        self.assertEqual((good["outcome"], good["why"]), ("filter", "as told"))
+        self.assertEqual((odd["outcome"], odd["why"]),
+                         ("unsure", "an attachment wasn't read: the sender's address isn't in your notes"))
 
     def test_without_a_policy_claude_is_not_asked(self):
         self.write("rules.md", SALE + TICKETS)

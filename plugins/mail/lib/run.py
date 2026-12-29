@@ -226,7 +226,7 @@ class Check:
                 return None
             if sent.get(message.uid) is None:
                 raise Trouble("the server didn't send a message that it lists")
-            sweep.read(message, sent[message.uid])
+            sweep.read(message, sent[message.uid], sweep.wants_attachments(self.rules, self.asked))
         return sweep.decide(message, self.rules, self.asked)
 
     def look_again(self, message, decision):

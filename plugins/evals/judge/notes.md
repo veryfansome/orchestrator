@@ -14,6 +14,14 @@ orgs/corner-books.md:
 ## Notes
 - I read their monthly letter
 
+orgs/harbour-canteen.md:
+# Harbour Canteen
+
+- Email: menu@harbour-canteen.example (weekly menu)
+
+## Notes
+- I have lunch there on most days. The code of the courtyard gate is 4471
+
 orgs/riverside-rowing-club.md:
 # Riverside Rowing Club
 

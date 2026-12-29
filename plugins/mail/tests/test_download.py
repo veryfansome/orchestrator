@@ -1,11 +1,12 @@
+import base64
 import datetime
 import json
 from unittest import mock
 
-from home import ADDRESS, PASSWORD, UTC, MailTest, ago, email, group
+from home import ADDRESS, PASSWORD, PDF, UTC, MailTest, ago, email, group
 import download
 from message import Message
-from test_try import FILTERED, NO_LONGER, REST, SALE, TICKETS, subjects
+from test_try import FILTERED, NO_LONGER, REST, SALE, TICKETS, UNSURE, subjects
 
 COPIED = "This is the mail as downloaded on "
 
@@ -132,10 +133,92 @@ class CopyTest(MailTest):
             found = Message("you", "INBOX", "7", ago(len(messages)), raw, ("\\flagged", "\\answered"), 6 * 1024 * 1024)
             found.read(raw)
             messages.append(found)
+        found = Message("you", "INBOX", "8", ago(9), email())
+        found.read(email(files=[("menu.pdf", PDF), ("invite.ics", b"BEGIN")]), lambda _: True)
+        messages.append(found)
         self.assertEqual({*download.VALUES, "received"}, set(vars(messages[0])))
         accounts = [{"name": "you", "address": ADDRESS, "host": "imap.example"}]
         with mock.patch.object(download.store, "path", lambda *names: str(self.store.joinpath(*names))):
             download.save(download.Mail(messages, datetime.datetime.now(UTC), ["Remark"]), accounts, 7)
-            copy = download.saved(accounts, 7)
+            copy = download.saved(accounts, 7, lambda _: False)
         self.assertEqual([vars(found) for found in copy.messages], [vars(found) for found in messages])
         self.assertEqual((copy.remarks, copy.complete), (["Remark"], True))
+        self.assertEqual([one.kind for one in copy.messages[-1].attachments], ["application/pdf", ""])
+
+
+class AttachmentTest(MailTest):
+    """Trials with a rule that goes by attachments. The sender of the menus is in the notes, and Tobias too."""
+    SILENT = "## Menus\n- Subject: menu\n- Do: filter, flag\n\nThe menu goes.\n"
+    READING = SILENT.replace("- Do", "- Attachments: read\n- Do")
+    MENU = [("menu.pdf", PDF)]
+    GIVEN = ["document", "application/pdf", base64.b64encode(PDF).decode()]
+
+    def setUp(self):
+        super().setUp()
+        self.serve()
+        self.write("rules.md", self.SILENT)
+        self.draft = self.write("draft.md", self.READING)
+        self.priya = self.note("people/priya.md", "- Email: priya@example.org")
+        self.note("orgs/choir.md", "- Email: tobias@example.org (choir)")
+        self.claude(["", "filter"])
+
+    def kept(self):
+        """The files that the copy of the mail has, by subject."""
+        messages = json.loads((self.store / "mail.json").read_text())["messages"]
+        return {found["subject"]: [[name, kind, base64.b64decode(data)] for name, kind, data in found["attachments"]]
+                for found in messages}
+
+    def files(self):
+        """What Claude was given with each question so far."""
+        return [call["files"] for call in self.asked()]
+
+    def test_the_copy_has_the_files_that_a_rule_gives_to_claude(self):
+        self.add("The menu", files=self.MENU)
+        self.add("My taxes", files=[("taxes.pdf", PDF)])
+        self.add("A menu", files=self.MENU, sender="a@evil.example")
+        names = {subject: [[f"{name}.pdf", "", b""]]
+                 for subject, name in (("The menu", "menu"), ("My taxes", "taxes"), ("A menu", "menu"))}
+        self.inbox("try")
+        self.assertEqual((self.kept(), self.files()), (names, [[], []]))
+        output = self.inbox("try", self.draft)
+        self.assertNotIn(COPIED, output)
+        self.assertEqual(self.kept(), {**names, "The menu": [["menu.pdf", "application/pdf", PDF]]})
+        self.assertEqual(self.files()[2:], [[self.GIVEN]])  # and what a stranger sent is the same question as before
+        self.server.commands.clear()
+        self.assertIn(COPIED, self.inbox("try", self.draft))
+        self.assertIn(COPIED, self.inbox("try"))
+        self.write("rules.md", self.READING)
+        output = self.inbox("try")
+        self.assertIn(COPIED, output)
+        self.assertEqual(subjects(group(output, FILTERED)), ["The menu"])
+        self.assertIn("\"an attachment wasn't read: the sender's address isn't in your notes\"",
+                      group(output, UNSURE)[0])
+        self.assertEqual((self.server.commands, len(self.files())), ([], 3))
+
+    def test_a_file_that_is_there_is_not_given_once_the_sender_is_no_longer_known(self):
+        self.write("rules.md", self.READING)
+        self.add("The menu", files=self.MENU)
+        self.assertEqual(subjects(group(self.inbox("try"), FILTERED)), ["The menu"])
+        self.priya.unlink()
+        output = self.inbox("try")
+        self.assertIn(COPIED, output)
+        self.assertEqual(self.kept()["The menu"][0][2], PDF)
+        self.assertEqual(subjects(group(output, UNSURE)), ["The menu"])
+        self.assertEqual(self.files(), [[self.GIVEN], []])
+
+    def test_a_message_that_cannot_be_read_has_nothing_downloaded_again(self):
+        self.add("Slow menu", more="Content-Type: text/html\r\n", body="<a " * 17_000)
+        self.write("rules.md", self.READING)
+        self.assertIn("reading it took more than 1 seconds", self.inbox("try", INBOX_READ_SECONDS="1"))
+        self.assertIn(COPIED, self.inbox("try", INBOX_READ_SECONDS="1"))
+
+    def test_a_message_without_a_file_has_nothing_downloaded_again(self):
+        self.add("The menu")
+        self.inbox("try")
+        self.assertIn(COPIED, self.inbox("try", self.draft))
+
+    def test_a_message_from_before_the_days_has_nothing_downloaded_again(self):
+        self.add("The menu", files=self.MENU, hours=5 * 24)
+        self.inbox("try")
+        self.assertIn(COPIED, self.inbox("try", self.draft, "--days", 2))
+        self.assertNotIn(COPIED, self.inbox("try", self.draft))

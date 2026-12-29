@@ -21,6 +21,7 @@ Run it in the background. It serves a few invented messages and prints the lines
 - To see other mail, change the messages in `serve()` for the moment, or write rules in the `rules.md` of that home.
 - `inbox run` is what the job does. Afterwards look at `inbox status`, `inbox log` and `inbox try --download`, and undo something.
 - `inbox apply` lists the mail that is there already, and `inbox apply --yes <list>` does it. Kill that in between and give it again, and take it back with `inbox undo --list <list> --yes`. Then `inbox find`, `move`, `flag` and `undo` for one message, and `inbox run` after each, which has to leave it alone.
+- For attachments, write a note with the sender's address into `.orchestrator/memory-extended/people/` of that home, put `- Attachments: read` into a rule with a policy, and add a message with a file in `serve()`. `email` in `tests/home.py` makes such a message. `claude.jsonl` in that home has what Claude would have got.
 - `mail-init --start` there takes the plugin from `main` and not your change, so try a changed job with `inbox run`.
 - The hooks run `inbox notice --hook`, with the event on stdin. In that home it says that the job's copy is gone, once per session. `inbox notice` prints the same each time:
 
@@ -49,7 +50,7 @@ Run it when something changes in how mail is moved, undone or logged, or in what
 ## How Claude judges
 
 ```
-plugins/evals/judge/run                       # about 20 invented emails, a few cents of the user's plan
+plugins/evals/judge/run                       # about 30 invented emails, about 30 cents of the user's plan
 ```
 
 Run it when `lib/judge.md`, `lib/judge.py`, the way a message is read or the model changes. Read the reasons as well as the score.

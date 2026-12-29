@@ -106,6 +106,11 @@ class ParseTest(unittest.TestCase):
                 ("## A\n- From: ann@example.com\n- Do: keep\n- Folder: A/B", 8, "can't be a folder"),
                 ("## A\n- From: ann@example.com\n- Do: keep\n- Folder: Entwürfe", 8, "can't be a folder"),
                 ("## A\n- From: ann@example.com\n- Do: keep\n- Folder:", 8, "has no value"),
+                ("## A\n- From: ann@example.com\n- Do: flag\n- Attachments: open\n\nMenus.", 8,
+                 '"Attachments" can\'t be "open"; write "Attachments: read", or leave the line out'),
+                ("## A\n- From: ann@example.com\n- Do: flag\n- Attachments: read", 5,
+                 '"A" has "Attachments", which is for rules with a policy'),
+                ("## A\n- From: ann@example.com\n- Do: flag\n\nMenus.\n- Attachments: read", 10, "below the policy"),
                 ("## A\n- From: Ann <ann@example.com>\n- Do: filter", 6, "neither an address"),
                 ("## A\n- From: *@example.com\n- Do: filter", 6, "neither an address"),
                 ("## A\n- List: *.club.example\n- Do: filter", 6, 'has a "*"'),
@@ -140,6 +145,12 @@ class ParseTest(unittest.TestCase):
                          ["Filtered", "My Tickets_1-2", None, None, None])
         self.assertEqual((choir.targets(), sale.targets()), ({"Filtered", "My Tickets_1-2"}, {"S"}))
         self.assertEqual((choir.wait(), sale.wait()), (datetime.timedelta(0), datetime.timedelta(hours=12)))
+
+    def test_a_rule_says_whether_attachments_are_read(self):
+        text = "## Menus\n- Subject: menu\n- Do: filter, flag\n- Attachments: Read\n\nThe menu goes.\n"
+        for lines, read in ((text, True), (text.replace("- Attachments: Read\n", ""), False)):
+            (rule,), errors = parse(lines)
+            self.assertEqual((rule.attachments, rule.policy, errors), (read, "The menu goes.", []))
 
     def test_a_policy_that_looks_like_a_field_is_told_how_to_begin(self):
         _, errors = parse("## A\n- From: ann@example.com\n- Do: filter, keep\n\n- filter: sales talk\n")

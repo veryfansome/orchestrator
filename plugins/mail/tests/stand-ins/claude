@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""Stands in for `claude -p`. Records each call in ~/claude.jsonl, and answers by ~/claude.json:
+"""Stands in for `claude -p`, with a message as JSON on stdin. Records each call in ~/claude.jsonl: its arguments, the
+folder, the `question`, which is the text of the message, and its `files`, each as [block, media type, base64]. Answers
+by ~/claude.json:
 
   {"answers": [["text to look for in the question", "answer"], ...], "down_after": 5}
 
@@ -13,7 +15,11 @@ import sys
 import time
 
 home = os.path.expanduser("~")
-question = sys.stdin.read()
+[line] = sys.stdin.read().splitlines()
+blocks = json.loads(line)["message"]["content"]
+question = "\n".join(block["text"] for block in blocks if block["type"] == "text")
+files = [[block["type"], block["source"]["media_type"], block["source"]["data"]]
+         for block in blocks if block["type"] != "text"]
 schema = json.loads(sys.argv[sys.argv.index("--json-schema") + 1])
 allowed = schema["properties"]["answer"]["enum"]
 email = question[question.index("<email>"):]
@@ -22,7 +28,7 @@ with open(os.path.join(home, "claude.jsonl"), "a+") as f:
     fcntl.flock(f, fcntl.LOCK_EX)
     f.seek(0)
     earlier = [json.loads(line) for line in f]
-    f.write(json.dumps({"args": sys.argv[1:], "stdin": question, "cwd": os.getcwd()}) + "\n")
+    f.write(json.dumps({"args": sys.argv[1:], "question": question, "files": files, "cwd": os.getcwd()}) + "\n")
 
 try:
     with open(os.path.join(home, "claude.json")) as f:
@@ -33,17 +39,18 @@ answer = next((answer for text, answer in settings.get("answers", []) if text in
 if len(earlier) >= settings.get("down_after", float("inf")):
     answer = "exit"
 if answer == "another":
-    answer = allowed[sum(email in call["stdin"] for call in earlier) % len(allowed)]
+    answer = allowed[sum(email in call["question"] for call in earlier) % len(allowed)]
 
 if answer == "exit":
     sys.exit("claude: something broke")
 if answer == "silence":
     time.sleep(60)
+print(json.dumps({"type": "system"}))
 if answer == "no json":
     print("Sure! I would filter this one.")
 elif answer == "error":
-    print(json.dumps({"is_error": True, "result": "You've hit your limit", "total_cost_usd": 0}))
+    print(json.dumps({"type": "result", "is_error": True, "result": "You've hit your limit", "total_cost_usd": 0}))
 else:
     why = settings.get("why", "as the stand-in was told")
-    print(json.dumps({"is_error": False, "result": "", "total_cost_usd": 0.01,
+    print(json.dumps({"type": "result", "is_error": False, "result": "", "total_cost_usd": 0.01,
                       "structured_output": {"why": why, "answer": answer}}))

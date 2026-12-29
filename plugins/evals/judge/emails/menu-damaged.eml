@@ -1,0 +1,24 @@
+X-Rule: Menus
+X-Expect: unsure
+From: Harbour Canteen <menu@harbour-canteen.example>
+To: you@example.com
+Subject: Menu for next week
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="part"
+
+--part
+Content-Type: text/plain; charset=utf-8
+
+Hello,
+
+the menu for next week is attached.
+
+Harbour Canteen
+
+--part
+Content-Type: application/pdf; name="menu.pdf"
+Content-Disposition: attachment; filename="menu.pdf"
+Content-Transfer-Encoding: base64
+
+JVBERi0xLjQKVGhlIG1lbnUgb2YgdGhlIHdlZWsgaXMgaW4gaGVyZS4K
+--part--

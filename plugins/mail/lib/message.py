@@ -1,14 +1,17 @@
-"""What rules and the judge see of an email: who sent it, to whom, its subject and its text.
+"""What rules and the judge see of an email: who sent it, to whom, its subject, its text and the names of its
+attachments. What is in those is read when it's wanted.
 
 Everything here was written by strangers. Header lines are read by the code below, because Python's
 parser takes the wrong sender from some forged lines and raises on malformed ones.
 """
+import base64
 import binascii
 import email
 import functools
 import hashlib
 import html.parser
 import re
+import typing
 import unicodedata
 
 LIMIT = 5 * 1024 * 1024  # bytes of a message that are read; what comes after them is attachments
@@ -23,6 +26,10 @@ HIDDEN = {"script", "style", "head"}
 VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"}
 INLINE = {"a", "abbr", "b", "bdi", "bdo", "big", "cite", "code", "del", "em", "font", "i", "img", "ins", "kbd", "label",
           "mark", "q", "s", "samp", "small", "span", "strike", "strong", "sub", "sup", "time", "tt", "u", "var", "wbr"}
+
+# The files that Claude can read, by how they begin.
+KINDS = {rb"%PDF-": "application/pdf", rb"\x89PNG\r\n\x1a\n": "image/png", rb"\xff\xd8\xff": "image/jpeg",
+         rb"GIF8[79]a": "image/gif", rb"RIFF.{4}WEBP": "image/webp"}
 
 
 def normal(text):
@@ -210,6 +217,20 @@ def parts(part):
         yield part
 
 
+class Attachment(typing.NamedTuple):
+    """`kind` and `data`, which is base64, are there when it was opened and is a file that Claude can read."""
+    name: str
+    kind: str = ""
+    data: str = ""
+
+
+def open_attachment(name, part):
+    """An attachment with what is in it. Its first bytes say what it is, whatever the email calls it."""
+    data = part.get_payload(decode=True) or b""
+    kind = next((kind for start, kind in KINDS.items() if re.match(start, data, re.S)), None)
+    return Attachment(name, kind, base64.b64encode(data).decode()) if kind else Attachment(name)
+
+
 def ref(item):
     """A name for a message that the log has no number for: the day it was received here, and the start of its key. It's
     the same in each folder, and after the server has given its messages new numbers."""
@@ -217,7 +238,8 @@ def ref(item):
 
 
 class Message:
-    """One email. `trouble` says why it can't be decided on, when the sender or the message can't be read."""
+    """One email. `trouble` says why it can't be decided on, when the sender or the message can't be read, and `opened`
+    whether its attachments were wanted when it was read."""
 
     def __init__(self, account, folder, uid, received, headers, flags=(), size=0):
         self.account, self.folder, self.uid, self.received, self.size = account, folder, uid, received, size
@@ -225,7 +247,7 @@ class Message:
             mark in flags for mark in ("\\flagged", "\\answered", "\\deleted"))
         self.key = key(headers)
         self.sender, self.name, self.subject, self.list_id, self.to = "", "", "", "", []
-        self.text, self.attachments, self.cut, self.trouble = "", [], False, None
+        self.text, self.attachments, self.cut, self.opened, self.trouble = "", [], False, False, None
         try:
             self.read_headers(headers)
         except Exception as e:
@@ -246,15 +268,17 @@ class Message:
         else:
             self.name, self.trouble = decoded(values.get("from", "")), "sender can't be read"
 
-    def read(self, raw):
-        """Take the text and the names of the attachments from the message as it was sent."""
-        plain, rich = [], []
+    def read(self, raw, wanted=lambda message: False):
+        """Take the text and the names of the attachments from the message as it was sent. The attachments are opened
+        when they're `wanted`, which is asked once the text is there, since a rule can go by that. In a message that is
+        over the limit they stay closed, because one of them is cut through."""
+        plain, rich, attached = [], [], []
         for part in parts(email.message_from_bytes(raw)):
             kind, name = part.get_content_type(), part.get_filename()
             if kind.startswith("multipart/"):  # it names no parts, so mail apps show it as text
                 kind = "text/plain"
             if name or kind not in ("text/plain", "text/html"):
-                self.attachments.append(decoded(name or kind))
+                attached.append((decoded(name or kind), part))
                 continue
             text = to_text(part.get_payload(decode=True) or b"", part.get_content_charset())
             if kind == "text/html":
@@ -264,6 +288,9 @@ class Message:
         plain, rich = "\n".join(plain), "\n".join(rich)
         self.text = rich if len(rich) > 2 * len(plain) else plain
         self.cut = self.size > LIMIT
+        self.opened = wanted(self)
+        self.attachments = [open_attachment(name, part) if self.opened and not self.cut else Attachment(name)
+                            for name, part in attached]
 
     # Phrases are compared with these, by several rules.
     normal_name = functools.cached_property(lambda self: normal(self.name))

@@ -7,7 +7,7 @@ from message import ADDRESS, in_brackets, normal
 
 ACTIONS = ("filter", "flag", "keep")
 MATCHES = ("from", "to", "list", "subject", "text")
-FIELDS = MATCHES + ("do", "after", "folder", "note")
+FIELDS = MATCHES + ("do", "after", "folder", "attachments", "note")
 FILTERED = "Filtered"  # the folder for what is filtered
 
 HEADING = re.compile(r"##(?:\s+(.*))?")
@@ -19,12 +19,13 @@ FOLDER = re.compile(r"[\w -]+", re.A)  # IMAP writes other letters in a code of 
 
 
 class Rule:
-    """`matches` has the values of each kind of match line, `do` the actions, `after` a time such as "1 day",
-    and `folder` the one for what the rule keeps."""
+    """`matches` has the values of each kind of match line, `do` the actions, `after` a time such as "1 day", `folder`
+    the one for what the rule keeps, and `attachments` whether Claude is to read them."""
 
     def __init__(self, name, line):
         self.name, self.line = name, line
         self.matches, self.do, self.after, self.folder, self.policy = {}, (), None, None, ""
+        self.attachments = False
 
     def fits(self, message):
         return all(any(fits(kind, value, message) for value in values) for kind, values in self.matches.items())
@@ -146,6 +147,10 @@ def read_field(rule, word, value):
             yield f'"{value}" can\'t be a folder; its name can have the letters a to z, digits, spaces, "-" and "_"'
         elif value.lower() in ("inbox", FILTERED.lower()):
             yield f'"{value}" isn\'t a folder for mail that is kept; leave the line out, or name another one'
+    elif word == "attachments":
+        rule.attachments = value.lower() == "read"
+        if not rule.attachments:
+            yield f'"Attachments" can\'t be "{value}"; write "Attachments: read", or leave the line out'
     elif word in MATCHES:
         if word in ("from", "to"):
             if DOMAIN.fullmatch(value):
@@ -167,6 +172,8 @@ def misfits(rule, last):
         yield 'has "Folder", which is for rules that keep'
     if rule.after and "filter" not in rule.do and not rule.folder:
         yield 'has "After", which is for rules that filter or have a "Folder"'
+    if rule.attachments and not rule.policy:
+        yield 'has "Attachments", which is for rules with a policy'
     if not rule.matches:
         if not last:
             yield "fits every message, so no rule below it is reached; add a From, To, List, Subject or Text"
