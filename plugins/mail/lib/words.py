@@ -30,3 +30,25 @@ def counted(number, thing):
 
 def clock(moment):
     return f"{moment.astimezone():%Y-%m-%d %H:%M}"
+
+
+def called(folder):
+    """A folder in a sentence. INBOX is what IMAP calls the inbox."""
+    return "the inbox" if folder == "INBOX" else f'"{clean(folder)}"'
+
+
+def line(item, *more, name=""):
+    """A message, or one of the log, on a line of its own: its `name` in a command if that is given, when it came, who
+    sent it and its subject, and then what else there is to say."""
+    return "  " + "  ".join(filter(None, [
+        name, clock(item.received), item.account, sender(item), shown(item.subject), *more]))
+
+
+def marks(message):
+    return ["(flagged)" * message.flagged, "(answered)" * message.answered]
+
+
+def show(title, lines, number=None):
+    if lines:
+        print(f"\n{title} ({len(lines) if number is None else number:,})")
+        print("\n".join(lines))

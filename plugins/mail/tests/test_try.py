@@ -260,9 +260,10 @@ class ServerTest(MailTest):
             output = self.inbox("check", exit=can_move == "no")
             self.assertIn(f"you (localhost:{server.port}): signed in\n  Can move single messages: {can_move}\n"
                           f'  Trash: "Deleted Messages"\n  Offers: {offers}\n', output)
-            self.assertEqual("so rules that move mail can't be applied" in output, can_move == "no")
+            self.assertEqual("so mail can't be moved" in output, can_move == "no")
         server.offers, server.folders["Filtered"], server.marks["Filtered"] = "IMAP4rev1 UIDPLUS", [], "\\Junk"
-        self.assertIn('a rule moves mail to "Filtered", which is the server\'s own folder', self.inbox("check", exit=1))
+        self.assertIn('mail can\'t be moved to "Filtered", which is the server\'s own folder',
+                      self.inbox("check", exit=1))
         output = self.inbox("check", "You@example.com", exit=1)
         self.assertNotIn("work (", output)
         self.assertNotIn(NOTHING_APPLIES, output)
@@ -326,6 +327,20 @@ class PlacesTest(MailTest):
         self.assertIn('filter → keep  [no rule]  (in "Filtered")', group(output, NO_LONGER)[0])
         self.assertEqual(len(group(output, OTHER)), 3)
         self.assertIn('to "Tickets" → keep  [Choir]', group(output, OTHER)[0])
+
+    def test_what_was_moved_by_command_is_in_a_trial_once(self):
+        """The folder of the user's that it went to isn't read for it."""
+        self.server.folders["Archive"] = []
+        for subject in ("Winter sale", "Summer sale", "Autumn sale"):
+            self.add(subject)
+        self.add("Filed by hand", folder="Archive")
+        self.inbox("run")
+        for number, folder in ((1, "Archive"), (2, "inbox"), (3, "trash")):
+            self.inbox("move", number, "--to", folder)
+        output = self.inbox("try")
+        self.assertEqual((subjects(group(output, FILTERED)), subjects(group(output, TRASHED))),
+                         (["Summer sale"], ["Autumn sale"]))
+        self.assertIn("\n2 messages in 7 days", output)
 
     def test_a_draft_that_adds_a_folder(self):
         self.write("rules.md", SALE + TICKETS.replace("- Folder: Tickets\n", ""))

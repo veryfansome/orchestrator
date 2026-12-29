@@ -1,15 +1,18 @@
 """Decide what the rules do with a message."""
+import concurrent.futures
 import contextlib
 import signal
 
 import store
 from judge import Down, Failed
+from words import counted
 
 FILTER, FLAG, KEEP, UNSURE, NOT_JUDGED = "filter", "flag", "keep", "unsure", "not judged"
 # What else can become of a message once the job acts on it: `After` holds it back, it left the inbox before it was
 # its turn, or `inbox undo` took back what was done with it alone, or with those of a rule or a time.
 WAITING, GONE, PUT_BACK, UNDONE = "waiting", "gone", "put back", "undone"
-OUTCOMES = (FILTER, FLAG, KEEP, UNSURE, NOT_JUDGED, WAITING, GONE, PUT_BACK, UNDONE)
+BY_COMMAND = "by command"  # no rule decided, but the user: `inbox move` or `inbox flag`
+OUTCOMES = (FILTER, FLAG, KEEP, UNSURE, NOT_JUDGED, WAITING, GONE, PUT_BACK, UNDONE, BY_COMMAND)
 
 
 class Decision:
@@ -49,6 +52,25 @@ def decide(message, rules, judge):
         return Decision(NOT_JUDGED, rule, str(e), asked)
     except Exception as e:
         return Decision(NOT_JUDGED, rule, type(e).__name__, asked)
+
+
+def decide_each(messages, rule_sets, asked):
+    """For each message a list with the decision of each set of rules."""
+    to_judge = answered = 0
+    for message in messages:
+        policies = [rule for rule in (first_fit(message, found) for found in rule_sets) if rule and rule.policy]
+        if policies and not message.trouble:
+            to_judge += 1
+            answered += all(asked.answered(rule, message) for rule in policies)
+    print(f"{counted(to_judge, 'message')} to judge with {asked.model}, {answered:,} of them answered before")
+    pool = concurrent.futures.ThreadPoolExecutor(8)
+    try:
+        return list(pool.map(lambda message: [decide(message, found, asked) for found in rule_sets], messages))
+    except KeyboardInterrupt:
+        asked.down = "stopped"  # or the open calls, which end too, would each be followed by another
+        raise
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
 
 
 @contextlib.contextmanager

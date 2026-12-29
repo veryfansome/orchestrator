@@ -107,7 +107,8 @@ def locked(wait):
                 break
             except BlockingIOError:
                 if time.monotonic() >= end:
-                    raise Busy("the job is at work, or an undo is; try again in a minute") from None
+                    raise Busy('the job or another command is at work; try again in a few minutes. After "inbox apply '
+                               '--yes" it can take longer') from None
                 time.sleep(0.1)
         yield
 

@@ -20,6 +20,7 @@ Run it in the background. It serves a few invented messages and prints the lines
 - `INBOX_FROM_CLONE=1` is among the lines because `inbox` otherwise hands over to the copy that a job runs, once there is one.
 - To see other mail, change the messages in `serve()` for the moment, or write rules in the `rules.md` of that home.
 - `inbox run` is what the job does. Afterwards look at `inbox status`, `inbox log` and `inbox try --download`, and undo something.
+- `inbox apply` lists the mail that is there already, and `inbox apply --yes <list>` does it. Kill that in between and give it again, and take it back with `inbox undo --list <list> --yes`. Then `inbox find`, `move`, `flag` and `undo` for one message, and `inbox run` after each, which has to leave it alone.
 - `mail-init --start` there takes the plugin from `main` and not your change, so try a changed job with `inbox run`.
 - The hooks run `inbox notice --hook`, with the event on stdin. In that home it says that the job's copy is gone, once per session. `inbox notice` prints the same each time:
 
@@ -35,15 +36,15 @@ Run it in the background. It serves a few invented messages and prints the lines
 plugins/mail/tests/sequences                  # about a minute, with uv
 ```
 
-Run it when something changes in how mail is moved, undone or logged, or in what tells one message from another. It makes up sequences of runs, undos, kills, refusals and what the user does meanwhile, and prints the shortest one it finds in which something is wrong.
+Run it when something changes in how mail is moved, undone or logged, or in what tells one message from another. It makes up sequences of runs, lists that are applied, commands, undos, kills, refusals and what the user does meanwhile, and prints the shortest one it finds in which something is wrong.
 
-- That can be the code, or what the script expects. Decide which by what the README promises. When it's the code, add the sequence to `tests/test_run.py` or `tests/test_undo.py` as well, where it's tried each time.
+- That can be the code, or what the script expects. Decide which by what the README promises. When it's the code, add the sequence to `tests/test_run.py`, `test_apply.py`, `test_single.py` or `test_undo.py` as well, where it's tried each time.
 - It finds only what is among its steps. For a new way to move or undo mail, add a step or a check.
-- After a change to the script, put a bug back in a copy of the plugin and see that it's found, such as `if original:` in `settle`. A script that finds nothing looks the same as code that has nothing wrong.
+- After a change to the script, put a bug back in a copy of the plugin and see that it's found, such as `if original:` or `INBOX` for `entry.source` in `settle`. A script that finds nothing looks the same as code that has nothing wrong.
 
 ## A real server
 
-`plugins/mail/tests/live <account>` puts one made-up message into the inbox of an account that is set up, moves it with the plugin's own code, and removes it again. It uses the user's real mailbox and keychain, so run it only when they allow it, for a change to how mail is moved or for a provider that is new.
+`plugins/mail/tests/live <account>` puts one made-up message into the inbox of an account that is set up, moves it to a folder, to the Trash and back with the plugin's own code, and removes it again. It uses the user's real mailbox and keychain, so run it only when they allow it, for a change to how mail is moved or for a provider that is new.
 
 ## How Claude judges
 

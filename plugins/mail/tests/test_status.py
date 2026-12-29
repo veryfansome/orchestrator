@@ -2,7 +2,7 @@ import json
 import re
 
 from home import MailTest, ago, group
-from test_run import NEWS, SALE, TICKETS, RunTest
+from test_run import LOG, NEWS, SALE, TICKETS, RunTest
 
 
 class StatusTest(RunTest):
@@ -54,6 +54,57 @@ class StatusTest(RunTest):
         self.assertIn("1 not moved", output)
         self.assertIn("\nyou: not checked yet (the server didn't copy it to \"Filtered\"", output)
 
+    def test_what_was_done_by_command(self):
+        """It belongs to no rule, and what is in Filtered by command or was there before one isn't new to the user."""
+        self.server.folders["Archive"] = []
+        for subject in ("Winter sale", "Summer sale", "Lunch", "Hello", "Dinner"):
+            self.add(subject)
+        self.apply()
+        numbers = {subject: self.last(subject)["id"] for subject in self.logged()}
+        self.inbox("move", numbers["Lunch"], "--to", "Filtered")
+        self.inbox("move", numbers["Winter sale"], "--to", "Archive")
+        self.inbox("move", numbers["Summer sale"], "--to", "inbox")
+        self.inbox("undo", numbers["Summer sale"])
+        self.inbox("flag", numbers["Hello"])
+        self.add("Dragged there", folder="Filtered")
+        self.add("Added by hand", folder="Archive")
+        output = self.inbox("status")
+        by_command = next(line for line in output.split("\n") if line.startswith("  by command  "))
+        self.assertEqual(sorted(by_command[len("  by command  "):].split(", ")),
+                         ["1 flagged", "1 of them put back", '1 to "Archive"', '1 to "Filtered"', "1 to the inbox"])
+        self.assertIn("\n  no rule     1 left alone\n", output)
+        self.assertNotIn("[Sale]", output)
+        dragged, = group(output, 'In "Filtered" and not put there by the job')
+        self.assertRegex(dragged, r'^  \d{4}-\d\d-\d\d-[0-9a-f]{8}  .* "Dragged there"$')
+        self.inbox("move", dragged.split()[0], "--to", "Archive")  # so it can be named to a command
+        self.assertEqual(group(self.inbox("status"), 'In "Filtered" and not put there by the job'), [])
+        self.assertIn('"Winter sale"  by command  from "Filtered"  → "Archive"  moved\n', self.inbox("log"))
+        self.assertIn('"Hello"  by command  flag set\n', self.inbox("log", "--outcome", "by command"))
+        self.assertIn('  by command  from the inbox  → "Filtered"\n', self.inbox("log", numbers["Lunch"]))
+        archive = self.server.folders["Archive"]
+        self.server.folders["INBOX"].append(archive.pop(self.there("Archive").index("Winter sale")))
+        self.assertIn('"Winter sale"', "\n".join(group(self.inbox("status"), "Put back")))
+
+    def test_work_on_older_mail(self):
+        """It's from today, however old the mail is, also in an account whose job wasn't started."""
+        for started in (False, True):
+            with self.subTest(started=started):
+                self.begin_again()
+                self.serve()
+                if started:
+                    self.start(hours=1)
+                self.add("Winter sale", hours=24 * 40)
+                self.add("Summer sale", hours=24 * 50)
+                self.add("Older mail", hours=24 * 45, folder="Deleted Messages")
+                name = re.search(r"--yes (\S+)`", self.inbox("apply", "--days", 60))[1]
+                self.inbox("apply", "--yes", name)
+                self.assertIn("[Sale]  2 filtered\n", self.inbox("status"))
+                self.assertIn("\n2 messages in 1 day.\n", self.inbox("log", "--days", 1))
+                self.server.folders["INBOX"].append(self.server.folders["Filtered"].pop())  # dragged back
+                output = self.inbox("status")
+                self.assertIn("[Sale]  2 filtered, 1 of them put back\n", output)
+                self.assertEqual([line.split('"')[3] for line in group(output, "Put back")], ["Winter sale"])
+
     def test_an_account_that_cannot_be_reached_leaves_the_rest(self):
         self.serve("work", "you", "club")
         self.start("work", "you")
@@ -79,6 +130,12 @@ class LogTest(RunTest):
         self.start(hours=60 * 24)
         self.add("Old sale", hours=40 * 24)
         self.apply()
+        self.assertEqual(self.subjects("--days", 1), ["Lunch", "Your tickets", "Winter sale", "Old sale"])
+        ids, lines = {}, self.recorded(LOG)
+        for line in lines:  # as if each was handled when it came
+            ids.setdefault(line["id"], line.get("received"))
+            line["at"] = ids[line["id"]]
+        self.write("log.jsonl", "".join(json.dumps(line) + "\n" for line in lines))
         self.assertEqual(self.subjects(), ["Lunch", "Your tickets", "Winter sale"])
         self.assertEqual(self.subjects("--days", 50)[-1], "Old sale")
         self.assertEqual(self.subjects("--days", 1), ["Lunch", "Your tickets"])

@@ -33,37 +33,43 @@ def download(accounts, days):
     messages, remarks, complete = [], [], True
     job_folders = [FILTERED, *Log().folders()]
     for account in accounts:
-        missing = {}
         try:
             with imap.connect(account) as mailbox:
                 there = {mailbox.named(folder) for folder in job_folders} - {None}
                 places = {INBOX: INBOX, TRASH: mailbox.trash, **{folder: folder for folder in sorted(there)}}
                 for place, folder in places.items():
-                    if not folder:
-                        continue
-                    listed = {found.uid: found for found in mailbox.messages(folder, since)}
-                    for found in listed.values():
+                    for found in with_texts(mailbox, folder, since) if folder else ():
                         found.folder = place
-                    missing = {uid: found for uid, found in listed.items() if not found.trouble}
-                    messages += [found for uid, found in listed.items() if uid not in missing]
-                    for uid, raw in mailbox.texts(folder, list(missing)):
-                        found = missing.pop(uid, None)
-                        if found:
-                            messages.append(found)
-                            if raw is None:
-                                found.trouble = "the server didn't send it"
-                            else:
-                                sweep.read(found, raw)
-                    missing = {}  # the server knows nothing of these any more
+                        messages.append(found)
                 if not mailbox.trash:
                     remarks.append(f"{account['name']}: no folder is marked as the Trash, so this is without it.")
         except Trouble as e:
             remarks.append(f"{account['name']}: {e}")
             complete = False
-            for found in missing.values():
-                found.trouble = str(e)
-                messages.append(found)
     return Mail(messages, at, remarks, complete)
+
+
+def with_texts(mailbox, folder, since):
+    """The messages that a folder got since a time, each once its text was read. The folder is opened once, or a uid
+    could be another message's by then. One that has left meanwhile is dropped. One whose text doesn't come has that as
+    its `trouble`, so nothing is decided on it, and when the connection breaks, these come before the Trouble."""
+    listed = {found.uid: found for found in mailbox.messages(folder, since)}
+    missing = {uid: found for uid, found in listed.items() if not found.trouble}
+    yield from (found for uid, found in listed.items() if uid not in missing)
+    try:
+        for uid, raw in mailbox.sent(list(missing)):
+            found = missing.pop(uid, None)
+            if found:
+                if raw is None:
+                    found.trouble = "the server didn't send it"
+                else:
+                    sweep.read(found, raw)
+                yield found
+    except Trouble as e:
+        for found in missing.values():
+            found.trouble = str(e)
+            yield found
+        raise
 
 
 def origin(accounts):

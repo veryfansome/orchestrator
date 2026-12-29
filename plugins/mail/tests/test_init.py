@@ -86,7 +86,7 @@ class InitTest(MailTest):
 
     def test_uninstall(self):
         self.init("you@gmail.com")
-        for name in ("answers.jsonl", "draft.md", "mail.json", "mail.json.tmp", "log.jsonl"):
+        for name in ("answers.jsonl", "draft.md", "mail.json", "mail.json.tmp", "apply.json", "log.jsonl"):
             self.write(name, "")
         self.keychain(items={"you@gmail.com": PASSWORD, "gone@example.com": PASSWORD})
         self.assertIn("Removed 2 passwords from the keychain.\n", self.init("--uninstall"))

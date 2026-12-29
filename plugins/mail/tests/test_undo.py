@@ -127,19 +127,51 @@ class UndoTest(RunTest):
         self.assertEqual((days("INBOX"), days("Filtered")), ([b"Day 0."], [b"Day 1."]))
 
     def test_an_undo_that_was_cut_off(self):
-        self.add("Winter sale")
+        for command, left in (("STORE", ["Winter sale"]), ("EXPUNGE", ["-Winter sale"])):
+            with self.subTest(command):
+                self.begin_again()
+                self.add("Winter sale")
+                self.apply()
+                self.killed_at(command, "undo", 1)
+                self.assertEqual(self.where(), (["Winter sale"], left))
+                self.inbox("undo", 1)
+                self.assertEqual(self.where(), (["Winter sale"], []))
+
+    def test_what_was_done_by_command(self):
+        """A message goes back to where it was. By the time or the rule, it's left alone."""
+        self.server.folders["Archive"] = []
+        for subject in ("Winter sale", "Summer sale", "Autumn sale"):
+            self.add(subject)
         self.apply()
-        self.killed_at("STORE", "undo", 1)
-        self.assertEqual(self.where(), (["Winter sale"], ["Winter sale"]))
-        self.inbox("undo", 1)
-        self.assertEqual(self.where(), (["Winter sale"], []))
+        self.inbox("move", 1, "--to", "Archive")
+        self.inbox("move", 2, "--to", "inbox")
+        since = ago(1).isoformat()
+        for args in ((), ("--rule", "Sale")):
+            self.assertIn("with 1 message (1 moved)", self.inbox("undo", "--since", since, *args))
+        self.inbox("undo", "--since", since, "--yes")
+        self.assertEqual((sorted(self.there()), self.there("Filtered"), self.there("Archive")),
+                         (["Autumn sale", "Summer sale"], [], ["Winter sale"]))
+        self.assertIn('  1  "Winter sale"  is back in "Filtered"\n  2  "Summer sale"  is back in "Filtered"\n',
+                      self.inbox("undo", 1, 2))
+        self.assertEqual((self.there(), sorted(self.there("Filtered"))),
+                         (["Autumn sale"], ["Summer sale", "Winter sale"]))
+        self.server.folders["Filtered"].clear()
+        self.inbox("flag", 3)
+        self.server.folders["INBOX"].clear()
+        self.assertIn('3  "Autumn sale"  not taken back: it isn\'t in the inbox\n', self.inbox("undo", 3, exit=1))
 
     def test_what_stands_in_its_way(self):
         self.add("Winter sale")
         self.apply()
         with open(self.store / "lock", "w") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
-            self.assertIn("the job is at work, or an undo is", self.inbox("undo", 1, exit=1, INBOX_LOCK_SECONDS="0.3"))
+            self.server.commands.clear()
+            for args in (("undo", 1), ("undo", "--since", "2020-01-01", "--yes"), ("move", 1, "--to", "trash"),
+                         ("flag", 1), ("apply", "--yes", "4c1f9a")):
+                with self.subTest(args):
+                    self.assertIn("the job or another command is at work",
+                                  self.inbox(*args, exit=1, INBOX_LOCK_SECONDS="0.3"))
+            self.assertEqual(self.server.commands, [])
         self.server.happens["COPY"] = lambda _: "NO not now"
         self.assertIn('1  "Winter sale"  not taken back: the server didn\'t copy it to "INBOX" (not now)',
                       self.inbox("undo", 1, exit=1))

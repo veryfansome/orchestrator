@@ -1,8 +1,10 @@
 import datetime
+import os
+import time
 import unittest
 
 from home import UTC
-from message import Message, mailbox
+from message import Message, mailbox, ref
 
 
 def message(raw):
@@ -18,6 +20,23 @@ def sent(html=None, plain=None, more=""):
              for kind, text in (("plain", plain), ("html", html)) if text is not None]
     return message("From: a@example.com\nContent-Type: multipart/mixed; boundary=XX\n\n"
                    + "".join(f"--XX\n{part}" for part in [*parts, *([more] if more else [])]) + "--XX--\n")
+
+
+class RefTest(unittest.TestCase):
+    def test_it_is_the_same_for_each_copy_and_has_the_day_here(self):
+        head, zone = b"From: a@example.com\r\nSubject: Hi\r\n", os.environ.get("TZ")
+
+        def set_zone(name):
+            os.environ.pop("TZ", None) if name is None else os.environ.update(TZ=name)
+            time.tzset()
+        self.addCleanup(set_zone, zone)
+        received = datetime.datetime(2027, 1, 9, 23, 30, tzinfo=UTC)
+        made = Message("you", "INBOX", "1", received, head)
+        copy = Message("you", "Archive", "17", received, head.replace(b"From", b"FROM"), ["\\flagged"])
+        for name, day in (("UTC", "2027-01-09"), ("Etc/GMT-1", "2027-01-10"), ("Etc/GMT+12", "2027-01-09")):
+            set_zone(name)
+            self.assertEqual((ref(made), ref(copy)), (f"{day}-{made.key[:8]}",) * 2)
+        self.assertNotEqual(ref(made), ref(Message("you", "INBOX", "1", received, head + b"Received: later\r\n")))
 
 
 class SenderTest(unittest.TestCase):

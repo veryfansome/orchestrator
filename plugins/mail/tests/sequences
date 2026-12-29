@@ -8,10 +8,11 @@
   plugins/mail/tests/sequences            about a minute
   plugins/mail/tests/sequences 20000      so many sequences
 
-A sequence has up to 15 steps: mail comes, the job runs, something is undone, the user does something in their mail
-app, the rules change, time passes. At any command to the server, a run can be killed, refused or cut off from it, and
-the user can do something or mail can come. Hypothesis makes them up. It shortens one that fails to the steps that
-matter, and tries it again first the next time.
+A sequence has up to 15 steps: mail comes, the job runs, the rules are applied to mail that is there, a message is
+moved or flagged by command, something is undone, the user does something in their mail app, the rules change, time
+passes. At any command to the server, what is at work can be killed, refused or cut off from it, and the user can do
+something or mail can come. Hypothesis makes them up. It shortens one that fails to the steps that matter, and tries it
+again first the next time.
 
 It finds only what is among the steps below. When mail is lost in another way, add that here first and see it fail.
 A message that the user deletes is allowed to be gone, whichever of its copies they delete.
@@ -29,6 +30,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import types
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[3]
@@ -42,16 +44,19 @@ from hypothesis import strategies as st
 from hypothesis.stateful import (
     RuleBasedStateMachine, initialize, invariant, precondition, rule, run_state_machine_as_test)
 
+import apply
 import imaplib
 import judge
 import run
+import single
 import status
 import store
 import undo
 from imap import INBOX
 from log import Log
-from message import Message
-from sweep import FILTER, FLAG, GONE, KEEP, PUT_BACK, UNDONE, WAITING
+from message import Message, ref
+from rules import current
+from sweep import FILTER, FLAG, GONE, KEEP, PUT_BACK, UNDONE
 
 SEQUENCES, WORKERS = 6000, 6
 HOME = tempfile.TemporaryDirectory()
@@ -87,7 +92,7 @@ class User:
 
 @dataclasses.dataclass(frozen=True)
 class At:
-    """What happens at a command of a run or an undo, the first of its kind or a later one. LOG is a line of the log."""
+    """What happens at a command to the server, the first of its kind or a later one. LOG is a line of the log."""
     command: str
     number: int
     what: object
@@ -102,6 +107,8 @@ EVENT = st.builds(
     st.sampled_from([1, 1, 1, 2, 2, 3, 4, 6]),
     st.sampled_from(["killed", "killed", "killed", "cut off", "refused", "ignored", "mail"]) | USER,
     st.booleans())
+NUMBERS = st.sampled_from(["numbered anew", "renumbered"])
+EVENTS = st.lists(EVENT | st.builds(At, st.sampled_from(["SELECT", "EXAMINE"]), st.integers(1, 4), NUMBERS), max_size=2)
 # Where a move can be cut off so that something is left to finish. The second line of the log says that it's done.
 CUTS = [("COPY", 1, False), ("COPY", 1, True), ("STORE", 1, False), ("STORE", 1, True), ("EXPUNGE", 1, False),
         ("EXPUNGE", 1, True), ("LOG", 2, False)]
@@ -111,6 +118,7 @@ CUT_OFF = st.builds(lambda cut, what: At(cut[0], cut[1], what, cut[2]), st.sampl
 EARLY = st.builds(At, st.sampled_from(["EXAMINE", "SEARCH", "FETCH", "SELECT", "STORE"]), st.integers(1, 2),
                   st.sampled_from([User("take back"), User("take back"), User("flag")]) | USER, st.booleans())
 SAYS = st.sampled_from(["filter", "flag", "keep", "unsure", "none", "failed", "down"])
+TO = st.sampled_from(["inbox", "trash", "Archive", "Filtered"])
 
 
 class Killed(BaseException):
@@ -119,10 +127,11 @@ class Killed(BaseException):
 
 @dataclasses.dataclass(eq=False)
 class Sent:
-    """A message as it came, and what the user did with it. `acts` counts that. `touched` is whether it was moved,
-    copied or marked by the user, and `stays` whether it's theirs to have in the inbox from now on. `halfway` is after
-    an undo that didn't end well. Until the next one it can be in both folders or without its flag, and the log
-    still has what the job did."""
+    """A message as it came, and what the user did with it in their mail app. `acts` counts that. `touched` is whether
+    it was moved, copied or marked by the user. `stays` is whether the job has to leave it in the inbox from now on, and
+    `theirs` whether `inbox apply` has to as well. `commanded` is whether a command got as far as the log with it.
+    `halfway` is after an undo that didn't end well. Until the next one it can be in both folders or without its flag,
+    and the log still has what was done."""
     account: str
     name: str
     subject: str
@@ -132,6 +141,8 @@ class Sent:
     acts: int = 0
     touched: bool = False
     stays: bool = False
+    theirs: bool = False
+    commanded: bool = False
     deleted: bool = False
     marked: bool = False
     halfway: bool = False
@@ -146,11 +157,13 @@ class Sequences(RuleBasedStateMachine):
 
     def __init__(self):
         super().__init__()
+        if os.path.expanduser("~") != HOME.name:  # it deletes and writes what is in there
+            raise RuntimeError("this is a real home folder; set_up() comes first")
         Sequences.now = self
         self.clock = datetime.datetime(2027, 1, 9, 12, tzinfo=UTC)
         self.sent, self.events, self.counts, self.dead, self.says = [], [], collections.Counter(), False, "keep"
         self.fits_none = False  # whether Claude ever said that the rule doesn't fit
-        for name in ("log.jsonl", "state.json", "config.json"):
+        for name in ("log.jsonl", "state.json", "config.json", "apply.json"):
             Path(store.path(name)).unlink(missing_ok=True)
         self.seen["sequences"] += 1
 
@@ -207,12 +220,20 @@ class Sequences(RuleBasedStateMachine):
             self.runs([then] * bool(then))
 
     def runs(self, events=(), says="keep"):
-        """The exit code of a run. What the user had flagged or answered before it stays."""
-        self.says, self.fits_none = says, self.fits_none or says == "none"
-        theirs = [(sent, sent.acts, sent.marks & copy["flags"])
-                  for sent in self.sent for copy in self.in_inbox(sent)]
-        code = self.at_work(run.run, events)
+        """The exit code of a run."""
+        self.hears(says)
         self.seen["runs with a disturbance"] += bool(events)
+        return self.by_rules(run.run, events)
+
+    def hears(self, says):
+        """What Claude says from now on."""
+        self.says, self.fits_none = says, self.fits_none or says == "none"
+
+    def by_rules(self, call, events):
+        """The exit code of what applies rules. What the user had flagged or answered before it stays."""
+        theirs = [(sent, sent.acts, sent.marks & copy["flags"]) for sent, entry in self.entries()
+                  for copy in self.in_inbox(sent) if not (entry and entry.by_command)]
+        code = self.at_work(call, events)
         for sent, acts, marks in theirs:
             if marks and sent.acts == acts:
                 self.expect(any(marks <= copy["flags"] for copy in self.in_inbox(sent)),
@@ -220,13 +241,13 @@ class Sequences(RuleBasedStateMachine):
         return code
 
     @rule(command=st.sampled_from(["SELECT", "SELECT", "EXAMINE"]), number=st.integers(1, 5), first=st.booleans(),
-          anew=st.booleans(), hours=st.sampled_from([0, 2]), before=st.none() | CUT_OFF, undone=st.booleans())
-    def server_renumbers(self, command, number, first, anew, hours, before, undone):
+          what=NUMBERS, hours=st.sampled_from([0, 2]), before=st.none() | CUT_OFF, undone=st.booleans())
+    def server_renumbers(self, command, number, first, what, hours, before, undone):
         """Just before a run or an undo opens a folder. A number it knows is another message's then, or no one's."""
         for subject in ("sale", "Lunch") if first else ("Lunch", "sale"):
             self.mail(False, subject, False, 0)
         self.time_passes(hours)
-        event = At(command, number, "numbered anew" if anew else "renumbered")
+        event = At(command, number, what)
         if before or undone:
             self.runs([before] * bool(before))
         if undone:
@@ -240,25 +261,157 @@ class Sequences(RuleBasedStateMachine):
         ids = list(Log().entries)
         self.undoes(events, None if all else ids[pick % len(ids)])
 
-    def undoes(self, events, id):
-        """Take back what was done with one message, or in the last two days."""
-        acts = {sent: sent.acts for sent in self.sent}
-        code = self.at_work(lambda: undo.by_id([id]) if id else undo.since(self.clock - 48 * HOUR, None, True), events)
+    def undoes(self, events, id, listed=None):
+        """Take back what was done with one message, or by rules in the last two days or for a `listed` list."""
+        acts, before = {sent: sent.acts for sent in self.sent}, Log().entries
+        for sent, entry in self.entries():
+            if id and entry and entry.id == id and entry.by_command:
+                sent.stays = sent.theirs = False  # it can go back to a folder
+        code = self.at_work(lambda: undo.by_id([id]) if id else undo.many(self.clock - 48 * HOUR, listed, None, True),
+                            events)
         self.seen["undos"] += 1
         for sent, entry in self.entries():
-            done = entry and (entry.outcome == FLAG or entry.moved and entry.outcome in (FILTER, KEEP))
-            sent.halfway = bool(done and (code != 0 or sent.halfway))
-            if entry and entry.outcome in (PUT_BACK, UNDONE) and acts.get(sent) == sent.acts and self.in_inbox(sent):
-                sent.stays = True
+            was = entry and before.get(entry.id)
+            if not was:
+                continue
+            asked = entry.id == id if id else not was.by_command and (not listed or was.list == listed)
+            self.expect(asked or len(entry.lines) == len(was.lines), f"{sent.name} was undone, and nobody asked for it")
+            sent.halfway = bool(entry.acted and (asked and code != 0 or sent.halfway))
+            if entry.outcome not in (PUT_BACK, UNDONE) or acts.get(sent) != sent.acts:
+                continue
+            if entry.flag is not None:
+                if was.outcome != entry.outcome:
+                    flags = [FLAGGED in copy["flags"] for copy in self.copies(sent)]
+                    self.expect(sent.touched or (not entry.flag) in flags,
+                                f"the flag of {sent.name} isn't as it was before the command")
+                self.look_at_flag(sent)
+            if self.in_inbox(sent):
+                sent.stays, sent.theirs = True, sent.theirs or entry.outcome == PUT_BACK
                 self.expect(sent.touched or len(self.copies(sent, INBOX, marked=True)) == 1,
                             f"a copy of {sent.name} that is marked as deleted is left in the inbox")
 
+    @precondition(lambda self: self.sent)
+    @rule(pick=st.integers(0, 5), does=TO | TO | st.booleans(), number=st.booleans(), events=EVENTS)
+    def user_commands(self, pick, does, number, events):
+        """A message is moved to a folder, or gets or loses its flag."""
+        there = [sent for sent in self.sent if self.copies(sent)]
+        if there:
+            self.commands(there[-1 - pick % len(there)], does, events, number)
+
+    @rule(event=CUT_OFF, does=TO, flagged=st.booleans(), undone=st.booleans())
+    def command_is_cut_off(self, event, does, flagged, undone):
+        """And the user flags the original, or not, before a run or an undo comes to finish it."""
+        self.mail(False, "sale", False, 0)
+        sent = self.sent[-1]
+        self.commands(sent, does, [event])
+        self.all_is_where_it_belongs()
+        entry = dict(self.entries())[sent]
+        if not entry or not entry.moving:
+            return
+        copied = bool(self.copies(sent, entry.folder))
+        if flagged and self.in_inbox(sent):
+            self.in_inbox(sent)[0]["flags"].add(FLAGGED)
+        if undone:
+            self.undoes([], entry.id)
+        elif self.runs() == 0:
+            self.expect(self.where(sent) == [entry.folder if copied else INBOX],
+                        f"what a command began with {sent.name} isn't finished as it should be")
+
+    def commands(self, sent, does, events=(), number=True):
+        """Move a message to a folder or set its flag, by its number or by its name."""
+        self.seen["commands"] += 1
+        entry, copies, acts = dict(self.entries())[sent], self.copies(sent), sent.acts
+        alone = len(self.copies(sent, marked=True)) == 1 or entry and entry.moving and not sent.touched
+        copy = types.SimpleNamespace(key=sent.key(), received=copies[0]["received"])
+        name = entry.id if entry and number else ref(entry or copy)
+        sent.touched = sent.touched or sent.halfway  # what an undo left in two folders isn't in one after this
+        sent.stays = sent.theirs = sent.halfway = False
+        command = single.flag if isinstance(does, bool) else single.move
+        code = self.at_work(lambda: command([name], does), events)
+        entry = dict(self.entries())[sent]
+        sent.commanded = sent.commanded or bool(entry and entry.by_command)
+        self.look_at_flag(sent)
+        misled = any((event.command, event.what) == ("SEARCH", "ignored") for event in events)  # see `do`
+        if code == 0 and alone and sent.acts == acts and not sent.deleted and not misled:
+            if isinstance(does, bool):
+                self.expect(all((FLAGGED in copy["flags"]) == does for copy in self.copies(sent)),
+                            f"the flag of {sent.name} isn't as the command has it")
+            else:
+                folder = {"inbox": INBOX, "trash": "Deleted Messages"}.get(does, does)
+                self.expect(self.where(sent) == [folder], f'{sent.name} isn\'t in "{folder}" alone')
+
+    def look_at_flag(self, sent):
+        """A flag that a command set is the user's."""
+        (sent.marks.add if any(FLAGGED in copy["flags"] for copy in self.copies(sent)) else sent.marks.discard)(FLAGGED)
+
+    @rule(between=st.none() | st.just("mail") | st.just("run") | st.sampled_from(list(RULES)) | USER, events=EVENTS,
+          says=SAYS, then=st.sampled_from([None, "again", "again", "undo the list", "undo by the time"]))
+    def rules_are_applied(self, between, events, says, then):
+        """To the mail that is there: a list, something in between, and the yes to it."""
+        before, rules = self.everything(), Path(store.path("rules.md")).read_text()
+        Path(store.path(apply.FILE)).unlink(missing_ok=True)
+        self.hears(says)
+        self.at_work(lambda: apply.list_mail(30, None))
+        self.expect(self.everything() == before, "the list changed something")
+        kept = apply.kept()
+        if not kept:
+            return
+        self.seen["lists"] += 1
+        keys = {(one.account, one.key): one for one in kept.messages}
+        listed = {sent: keys[sent.account, sent.key()] for sent in self.sent if (sent.account, sent.key()) in keys}
+        acts = {sent: sent.acts for sent in listed}
+        named = {rule.name: rule for rule in current()[1]}
+        for sent in listed:
+            self.expect(not sent.theirs and not sent.commanded, f"{sent.name} is the user's, and in the list")
+        if between == "mail":
+            self.mail(False, "sale", False, 0)
+        elif between == "run":
+            self.runs()
+        elif between in RULES:
+            self.rules_change(between)
+        elif between:
+            self.user_does(between)
+        changed = rules != Path(store.path("rules.md")).read_text()
+        code = self.says_yes(kept.id, listed, events, changed)
+        if code == 0 and not changed:
+            for sent, one in listed.items():
+                if sent.acts == acts[sent] and not sent.touched and not sent.deleted:
+                    to = (named[one.rule].target(one.outcome) or INBOX).lower()
+                    self.expect([(name.lower(), FLAGGED in flags) for name, flags in self.places(sent)] == [
+                        (to, one.outcome == FLAG)], f"what the list says of {sent.name} isn't what was done with it")
+        if then == "again":
+            self.says_yes(kept.id, listed, (), changed or code == 0)
+        elif then:
+            undone = self.undone()
+            self.undoes([], None, kept.id if then == "undo the list" else None)
+            self.says_yes(kept.id, listed, (), changed or code == 0 or self.undone() > undone)
+
+    def says_yes(self, id, listed, events, void):
+        """The exit code. A yes that is `void` changes nothing, and another one what was listed."""
+        before, was = self.everything(), {sent: (sent.acts, self.places(sent)) for sent in self.sent}
+        for sent in listed:
+            sent.stays = sent.theirs  # what was undone by the time, or was there before a start, is the job's to leave
+        code = self.by_rules(lambda: apply.do(id), events)
+        self.expect(not void or code == 1 and self.everything() == before, "an old yes changed something")
+        for sent, entry in self.entries():
+            if code != 0 and sent in listed and listed[sent].outcome == FLAG and entry and entry.outcome == UNDONE:
+                self.look_at_flag(sent)  # it was cut off before the log had the flag, so that counts as the user's
+        for sent, (acts, places) in was.items():
+            if sent not in listed and sent.acts == acts and not sent.deleted:
+                self.expect(self.places(sent) == places,
+                            f"{sent.name} wasn't in the list, and something was done with it")
+        return code
+
+    def undone(self):
+        return sum(entry.outcome == UNDONE for entry in Log().entries.values())
+
     @rule(does=USER)
     def user_does(self, does):
-        moved = {sent for sent, entry in self.entries() if entry and entry.moved}
+        entries = dict(self.entries())
         sent, to = self.user(does)
-        if does.does in ("drag", "take back") and to == INBOX and sent in moved:
-            sent.stays = True
+        entry = entries.get(sent)
+        if does.does in ("drag", "take back") and to == INBOX and entry and entry.moved:
+            sent.stays, sent.theirs = True, INBOX not in entry.places
 
     @rule(rules=OFTEN)
     def rules_change(self, rules):
@@ -328,24 +481,26 @@ class Sequences(RuleBasedStateMachine):
             if entry and entry.decided in (FILTER, FLAG, KEEP) and entry.why != "it came before the start":
                 self.expect((entry.rule == "Sale") == (sent.subject == "sale") or self.fits_none and not entry.rule,
                             f"{sent.name} was decided on by the wrong rule")
+            self.expect(not sent.commanded or entry.by_command, f"a rule had a say in {sent.name}, which is the user's")
             if sent.touched:
                 continue
-            if sent.subject == "Lunch":
+            if sent.subject == "Lunch" and not sent.commanded:
                 self.expect(inbox == 1 and everywhere[0]["flags"] == sent.marks, f"no rule is about {sent.name}")
             self.expect(not entry or entry.outcome != GONE, f"{sent.name} never left, and the log says that it's gone")
+            places = [place.lower() for place in entry.places] if entry else [INBOX.lower()]
+            there = [name.lower() for name in self.where(sent)]
             if entry and (entry.moving or sent.halfway):
-                self.expect(len(everywhere) <= 2 and inbox <= 1, f"{sent.name} was copied more than once")
-            elif entry and entry.moved and entry.outcome in (FILTER, KEEP):
-                there = [name.lower() for name, folder in self.servers[sent.account].folders.items()
-                         for copy in folder if copy["raw"] == sent.raw and DELETED not in copy["flags"]]
-                self.expect(there == [entry.folder.lower()] and not self.copies(sent, INBOX, marked=True),
-                            f'{sent.name} isn\'t in "{entry.folder}" alone')
-            else:
-                self.expect(inbox == len(everywhere) == 1, f"{sent.name} isn't in the inbox alone")
-                self.expect(not entry or entry.outcome != FLAG or FLAGGED in everywhere[0]["flags"],
-                            f"{sent.name} has no flag")
-                if entry and entry.outcome in (PUT_BACK, UNDONE) and entry.decided == FLAG:
-                    self.expect(everywhere[0]["flags"] <= sent.marks, f"{sent.name} still has the job's flag")
+                both = {place.lower() for place in (entry.source, entry.folder) if place}
+                self.expect(set(there) <= both and len(there) == len(set(there)),
+                            f"{sent.name} was copied more than once, or elsewhere")
+                continue
+            self.expect(there == places, f"{sent.name} isn't in {places[0]} alone, where the log has it")
+            self.expect(len(self.copies(sent, marked=True)) == 1,
+                        f"what was to be removed of {sent.name} is still there, marked as deleted")
+            self.expect(not entry or entry.outcome != FLAG or FLAGGED in everywhere[0]["flags"],
+                        f"{sent.name} has no flag")
+            if entry and entry.outcome in (PUT_BACK, UNDONE) and entry.decided == FLAG:
+                self.expect(FLAGGED not in everywhere[0]["flags"] - sent.marks, f"{sent.name} still has the job's flag")
 
     def expect(self, fine, what):
         assert fine, "\n".join([what, *(f"{name}: {self.shown(name)}" for name in self.names), "the log:",
@@ -361,6 +516,14 @@ class Sequences(RuleBasedStateMachine):
 
     def in_inbox(self, sent):
         return self.copies(sent, INBOX)
+
+    def places(self, sent):
+        """(folder, flags) of each copy of a message, without those that are marked as deleted."""
+        return [(name, sorted(copy["flags"])) for name, copies in self.servers[sent.account].folders.items()
+                for copy in copies if copy["raw"] == sent.raw and DELETED not in copy["flags"]]
+
+    def where(self, sent):
+        return [name for name, _ in self.places(sent)]
 
     def entries(self):
         """Each message with what the log has on it, or None."""
@@ -430,9 +593,9 @@ class Sequences(RuleBasedStateMachine):
     @staticmethod
     def touch(sent):
         sent.acts += 1
-        sent.touched, sent.stays = True, False
+        sent.touched, sent.stays, sent.theirs = True, False, False
 
-    # A run or an undo, and what happens at its commands
+    # A run, a command or an undo, and what happens while it is at work
 
     def at_work(self, call, events=()):
         """The exit code, or None when it was killed."""
@@ -477,11 +640,12 @@ class Sequences(RuleBasedStateMachine):
                     DELETED in str(args)):
                 if command == "SEARCH":  # it can't know better than that they aren't there
                     for sent in self.sent:
-                        sent.touched, sent.stays = True, False
+                        sent.touched, sent.stays, sent.theirs = True, False, False
                 return "OK", [b"done"]
         if command == "STORE" and DELETED in str(args):
-            for sent, copy in ((sent, copy) for sent in self.sent for copy in self.in_inbox(sent)
-                               if self.servers[sent.account].port == connection.port):
+            for sent, copy in ((sent, copy) for sent, entry in self.entries() for copy in self.in_inbox(sent)
+                               if self.servers[sent.account].port == connection.port
+                               and not (entry and entry.by_command)):
                 seen = self.looked.get((sent, copy["uid"]), set()) if str(copy["uid"]) == args[1] else set()
                 self.expect(not sent.marks & seen, f"{sent.name} is removed, although the job saw that it's flagged")
         done = act()
@@ -497,6 +661,7 @@ class Sequences(RuleBasedStateMachine):
     def happens(self, what, connection):
         if what in ("renumbered", "numbered anew"):
             for server in (self.servers[name] for name in self.names):
+                server.numbering += what == "numbered anew"
                 for copies in server.folders.values():
                     numbers = [copy["uid"] if what == "renumbered" else next(server.uids) for copy in copies]
                     for copy, number in zip(copies, numbers[1:] + numbers[:1]):
