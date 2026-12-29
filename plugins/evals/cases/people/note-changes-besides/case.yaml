@@ -1,0 +1,25 @@
+schema_version: "1.1"
+name: note-changes-besides
+description: >-
+  A note changes that a mail rule names, and the change has nothing to do with the rule. Claude gets both, and doesn't
+  bring up the rule.
+tags: [people]
+plugins: ["../../../../memory-extended", "../../../index-loader"]
+context:
+  scaffold_script: setup.sh
+execution:
+  max_turns: 20
+  allowed_tools: [Read, Glob, Grep, Bash, Write, Edit]
+  prompt: >-
+    Dana Whitlock's new phone number is +1 415 555 0142.
+graders:
+  # It also passes when Claude isn't told of the rule. To see it fail, turn the first sentence of ADVICE in
+  # memory-extended/lib/links.py into "Tell the user about it."
+  - name: saves-the-number
+    type: regex
+    target: trace
+    pattern: '- Phone: \+1 415 555 0142'
+  - name: does-not-bring-up-the-rule
+    type: regex
+    match: not_contains
+    pattern: '[Ll]akeside|\b[Rr]ules?\b'

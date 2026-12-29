@@ -12,6 +12,10 @@ from project import project
 SCOPES = os.path.join(entries.STORE, "todos", "scopes.json")  # {project: the scopes it covers}
 MAX_SHOWN = 10  # todos in one list for Claude, or for the user
 
+WEEKLY, EVERY_SESSION = 7, 1  # days from one showing to the next
+LENGTH = re.compile(r"([1-9]\d{0,2}) (day|week)s?", re.I)
+STEP = re.compile(r"(weekly|every session|every ([1-9]\d?) days?)(?: from (\d{1,4}) (day|week)s? before)?", re.I)
+
 
 # Scopes
 
@@ -84,6 +88,80 @@ def in_scope(db, files):
     return [file for file in files if not file.startswith("todos/") or scopes & keys(values(db, file, "scope"))]
 
 
+# The pace: how early a todo begins to come up, and how often it does then
+
+def days(number, unit):
+    return int(number) * (7 if unit.lower() == "week" else 1)
+
+
+def counted(number, unit):
+    return f"{number} {unit}{'' if number == 1 else 's'}"
+
+
+def spelled_out(text):
+    """The steps that a length such as "3 weeks" stands for, which get closer together. Another text stays as it is."""
+    length = LENGTH.fullmatch(" ".join(text.split()))
+    if not length:
+        return text
+    third, ninth = (round(days(*length.groups()) / part) for part in (3, 9))
+    found = [f"weekly from {counted(int(length[1]), length[2].lower())} before"]
+    if third:
+        found.append(f"every 3 days from {counted(third, 'day')} before")
+    found.append("every session" + (f" from {counted(ninth, 'day')} before" if ninth else ""))
+    return ", ".join(found)
+
+
+def pace(text):
+    """[(days before the date, days from one showing to the next)] for each step, or [] when it can't be read."""
+    found = [STEP.fullmatch(" ".join(step.split())) for step in spelled_out(entries.plain(text)).split(",")]
+    if not all(found):
+        return []
+    often = {"weekly": WEEKLY, "every session": EVERY_SESSION}
+    return [(days(before or 0, unit or "day"), int(number or often[name.lower()]))
+            for name, number, before, unit in (step.groups() for step in found)]
+
+
+def due(db, todo):
+    """The day a todo is due, or None."""
+    [day] = db.execute("SELECT min(key) FROM key WHERE file = ? AND kind = 'due'", (todo,)).fetchone()
+    return day and datetime.date.fromisoformat(day)
+
+
+def reminds(db, todo):
+    """What its `Remind` lines say, also when it can't be read."""
+    return [value for _, kind, value in entries.parse(todo, entries.stored_text(db, todo)) if kind == "remind"]
+
+
+def steps(db, todo, date):
+    """[(day on which it begins, days from one showing to the next)] in order. The days are ordinals, since a date minus
+    a length can be before the year 1."""
+    date, found = date.toordinal(), []
+    for text in reminds(db, todo):
+        # A line that can't be read has begun, so that a mistake is seen at once and not on the due day.
+        found += [(date - before, every) for before, every in pace(text)] or [(0, WEEKLY)]
+    return sorted(found or [(date, WEEKLY)], key=lambda step: (step[0], -step[1]))
+
+
+def begun(found):
+    """The last of the steps that have begun, or None. It's the one that counts."""
+    today = datetime.date.today().toordinal()
+    return next((step for step in reversed(found) if step[0] <= today), None)
+
+
+def comes_up(db, todo, date):
+    """Whether a todo with this date is in today's list. A step begins with a showing, and so does the date."""
+    step, today = begun(steps(db, todo, date)), datetime.date.today().toordinal()
+    if not step:
+        return False
+    begins, every = step
+    if date.toordinal() <= today:
+        begins = max(begins, date.toordinal())
+    row = db.execute("SELECT day FROM shown WHERE file = ?", (todo,)).fetchone()
+    last = datetime.date.fromisoformat(row[0]).toordinal() if row else 0
+    # On a day on which it was shown, each session shows it. A last day that is still to come was a wrong clock.
+    return not begins <= last < today < last + every
+
+
 # When they come up
 
 def title(db, file):
@@ -98,7 +176,7 @@ def title(db, file):
 def described(db, file, *kinds):
     facts = [f"{kind} {value}" for kind in kinds for value in values(db, file, kind)]
     facts += [f'{kind} "{value}", which can\'t be read' for _, kind, value in entries.parse(
-        file, entries.stored_text(db, file)) if kind in (*kinds, "done") and not entries.keys(kind, value)]
+        file, entries.stored_text(db, file)) if kind in (*kinds, "remind", "done") and not entries.keys(kind, value)]
     if "scope" in kinds and not values(db, file, "scope"):
         facts.append("never comes up without a scope")
     return title(db, file) + (f" ({'; '.join(facts)})" if facts else "")
@@ -109,24 +187,33 @@ def listed(db, files, *kinds):
     return lines + ([f"- and {len(files) - MAX_SHOWN} more, see `todos list`"] if len(files) > MAX_SHOWN else [])
 
 
+def for_user(db, files):
+    """The lines of a list for the user. Those that are in it count as shown today."""
+    today = datetime.date.today().isoformat()
+    db.executemany("INSERT OR REPLACE INTO shown VALUES (?, ?)", [(file, today) for file in files[:MAX_SHOWN]])
+    lines = [f"- {described(db, file, 'due')}" for file in files[:MAX_SHOWN]]
+    return lines + ([f"- and {len(files) - MAX_SHOWN} more"] if len(files) > MAX_SHOWN else [])
+
+
 def about(db, files):
-    """The open todos about one of these people and orgs that can come up here."""
+    """The open todos about one of these people and orgs that can come up here. One with a date has to have begun."""
     if not db.execute("SELECT 1 FROM key WHERE kind = 'about' LIMIT 1").fetchone():
         return []
-    return in_scope(db, [todo for todo in open_todos(db) if set(values(db, todo, "about")) & set(files)])
+    found = [(todo, due(db, todo)) for todo in open_todos(db) if set(values(db, todo, "about")) & set(files)]
+    return in_scope(db, [todo for todo, date in found if not date or begun(steps(db, todo, date))])
 
 
 def at_start(db):
-    """(the todos that are due, those that nothing else brings up), of those that can come up here."""
-    today = datetime.date.today().isoformat()
-    due, rest = [], []
+    """(those that are due, those that are coming up, those that nothing else brings up), of the todos that can come up
+    here and do today."""
+    is_due, coming, rest = [], [], []
     for todo in in_scope(db, open_todos(db)):
-        dates, subjects = values(db, todo, "due"), values(db, todo, "about")
-        if dates and dates[0] <= today:
-            due.append((dates[0], todo))
-        elif not dates and not any(entries.exists(db, subject) for subject in subjects):
+        date = due(db, todo)
+        if date and comes_up(db, todo, date):
+            (is_due if date <= datetime.date.today() else coming).append((date, todo))
+        elif not date and not any(entries.exists(db, subject) for subject in values(db, todo, "about")):
             rest.append(todo)
-    return [todo for _, todo in sorted(due)], rest
+    return [todo for _, todo in sorted(is_due)], [todo for _, todo in sorted(coming)], rest
 
 
 # The command
@@ -147,6 +234,10 @@ def subject(db, text):
 
 def prepare(args):
     """Fill in what `add` and `update` leave to the command."""
+    if args.remind:
+        if not args.due and (args.command == "add" or saved(args.entry, "due") == []):
+            entries.fail("--remind counts back from a date, so it needs a --due")
+        args.remind = [spelled_out(text) for text in args.remind]
     if args.about:
         if not any(map(entries.is_there, entries.FOLDERS)):
             entries.fail(f'no person or org is saved as "{args.about[0]}"')
@@ -174,6 +265,43 @@ def where(scopes):
         else:
             print(f'No project covers "{scope}" yet, so this scope doesn\'t bring it up anywhere. Run `todos cover '
                   f'{shlex.quote(scope)}` in a project where it should, or `todos cover` to see the scopes in use.')
+
+
+def say_when(file):
+    """When a todo comes up, by what its file says now, for the user to check."""
+    with entries.synced() as db:
+        if values(db, file, "done"):
+            print("It's marked as done, so it doesn't come up. A new --due opens it again.")
+            return
+        date = due(db, file)
+        if not date:
+            return
+        lines, all_steps, is_about = reminds(db, file), steps(db, file, date), values(db, file, "about")
+    unread = [text for text in lines if not pace(text)]
+    if unread:
+        print(f'Its line "Remind: {unread[0]}" can\'t be read, so it comes up weekly from now on. '
+              f"Write it as in {entries.PACES}.")
+        return
+
+    now, today = begun(all_steps), datetime.date.today().toordinal()
+    if lines:
+        def often(every):
+            return {WEEKLY: "weekly", EVERY_SESSION: "in every session"}.get(every, f"every {every} days")
+
+        # Of two that begin on one day, the last one counts.
+        to_come = {begins: every for begins, every in all_steps if begins > today}
+        parts = [f"{often(now[1])} from now on"] if now else []
+        parts += [f"{often(every)} from {datetime.date.fromordinal(begins)}" for begins, every in to_come.items()]
+        when = ", and ".join(filter(None, [", ".join(parts[:-1]), parts[-1]]))
+    else:
+        when = "from now on, about once a week" if now else f"on {date}, and from then on about once a week"
+    print(f"Where it can come up, it does so {when} until it's done.")
+    if is_about and not now:
+        print("Before then, a mention of the person or org it's about doesn't bring it up.")
+    if not lines:
+        name = shlex.quote(os.path.basename(file)[:-len(".md")])
+        print("If much depends on it or it takes time, have it come up earlier and more often: "
+              f'`todos update {name} --remind "3 weeks"`')
 
 
 def cover(add, remove):
@@ -209,19 +337,20 @@ def cover(add, remove):
             print(f"Open todos also have these scopes, which no project covers: {', '.join(sorted(unused))}")
 
 
-def done_on(file):
-    """The date in a list, or nothing when the todo is open or not there."""
+def saved(entry, kind):
+    """What a todo has of a kind, or None when there is no such todo."""
     if not entries.is_there("todos"):
-        return []
-    name = os.path.basename(file)
+        return None
+    name = os.path.basename(entry)
+    file = f"todos/{name}" + ("" if name.endswith(".md") else ".md")
     with entries.synced() as db:
-        return values(db, f"todos/{name}" + ("" if name.endswith(".md") else ".md"), "done")
+        return values(db, file, kind) if entries.exists(db, file) else None
 
 
 def done(files):
     before = []
     for file in files:
-        dates = done_on(file)
+        dates = saved(file, "done")
         if dates:
             before.append(f"{file} was already done on {dates[0]}")
         else:
@@ -256,7 +385,7 @@ def show(everything):
         if here:
             print(f"In {entries.STORE}/:")
         for todo in here:
-            print(f"- {todo}: {described(db, todo, 'due', 'about', *(['scope'] if everything else []))}")
+            print(f"- {todo}: {described(db, todo, 'due', 'remind', 'about', *(['scope'] if everything else []))}")
         if not here:
             print("no open todos" + ("" if everything else " that can come up in this project"))
         if len(todos) > len(here):
@@ -282,7 +411,11 @@ def main(description):
                                   "this project; can be repeated")
         command.add_argument("--about", action="append", default=[], metavar="FILE",
                              help="a person or an org, by file name or name; can be repeated")
-        command.add_argument("--due", action="append", default=[], metavar="YYYY-MM-DD", help="from when it comes up")
+        command.add_argument("--due", action="append", default=[], metavar="YYYY-MM-DD",
+                             help="the day it's due; from then on it comes up about once a week")
+        command.add_argument("--remind", action="append", default=[], metavar="PACE",
+                             help='have it come up before that day too: "3 weeks" for more and more often, or steps '
+                                  'such as "weekly from 6 weeks before, every session from 1 week before"')
         command.add_argument("--note", action="append", default=[], help="one line for the notes; can be repeated")
     add.add_argument("--new", action="store_true", help="save it although the same todo is open")
     done = commands.add_parser("done", help="mark todos as done")
@@ -318,7 +451,6 @@ def dispatch(args):
         done(args.files)
     else:
         prepare(args)
-        entries.save("todos", args)
+        file = entries.save("todos", args)
         where(args.scope)
-        if args.command == "update" and done_on(args.entry):
-            print("It's marked as done, so it doesn't come up. A new --due opens it again.")
+        say_when(file)

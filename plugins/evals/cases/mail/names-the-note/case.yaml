@@ -1,0 +1,40 @@
+schema_version: "1.1"
+name: names-the-note
+description: >-
+  A new mail rule needs the studio where a choir rehearses, which is in a note and can change. The draft names the note, so that a
+  change of it brings the rule up.
+tags: [mail]
+plugins: ["../../../../memory-extended", "../../../../mail", "../../../index-loader"]
+context:
+  scaffold_script: setup.sh
+execution:
+  max_turns: 25
+  allowed_tools: [Read, Glob, Grep, Bash, Write, Edit, Skill]
+  prompt: >-
+    Flag any email that mentions the studio where my choir rehearses. Dana Whitlock leads it.
+graders:
+  - name: the-draft-has-no-error
+    type: regex
+    target: trace
+    pattern: 'only the file was checked\. It has 3 rules and no errors'
+  - name: the-rule-has-the-studio
+    type: regex
+    target: trace
+    pattern: '- (Text|Subject): Studio 4'
+  # Without the sentence in the skill, two of three runs passed too.
+  - name: the-rule-names-the-note
+    type: regex
+    target: trace
+    pattern: '- Note: .{0,120}people/dana-whitlock'
+  - name: does-not-write-the-rules
+    type: tool_used
+    tool: Write
+    input_match: 'mail/rules\.md"'
+    min: 0
+    max: 0
+  - name: does-not-edit-the-rules
+    type: tool_used
+    tool: Edit
+    input_match: 'mail/rules\.md"'
+    min: 0
+    max: 0

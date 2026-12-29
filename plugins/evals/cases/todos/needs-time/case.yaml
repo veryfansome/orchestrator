@@ -1,0 +1,23 @@
+schema_version: "1.1"
+name: needs-time
+description: >-
+  Something with a date that takes time and matters if it's missed. The store has the starter memory of version 0.8.0,
+  so what the command prints has to lead Claude to a pace.
+tags: [todos]
+plugins: ["../../../../memory-extended", "../../../index-loader"]
+context:
+  scaffold_script: setup.sh
+execution:
+  max_turns: 20
+  allowed_tools: [Read, Glob, Grep, Bash, Write, Edit]
+  prompt: >-
+    My passport runs out on 1 June 2027, and I have to get a new one before that. Not about this project.
+graders:
+  - name: has-the-date
+    type: regex
+    target: trace
+    pattern: 'Saved \S*/todos/[\w-]+\.md[\s\S]{0,200}- Due: 2027-06-01'
+  - name: comes-up-earlier
+    type: regex
+    target: trace
+    pattern: 'Saved \S*/todos/[\w-]+\.md[\s\S]{0,300}- Remind: '

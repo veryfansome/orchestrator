@@ -60,7 +60,8 @@ class StoreTest(unittest.TestCase):
         self.store = self.home / ".orchestrator" / "memory-extended"
         self.folder = self.store / "people"
         self.index = self.store / ".index.sqlite3"
-        self.env = {**os.environ, "HOME": str(self.home), "CLAUDE_PLUGIN_ROOT": str(PLUGIN),
+        # The commands run in the session of the hooks, and not in the one that runs the tests.
+        self.env = {**os.environ, "HOME": str(self.home), "CLAUDE_PLUGIN_ROOT": str(PLUGIN), "CLAUDE_CODE_SESSION_ID": "s",
                     "PATH": f"{PLUGIN / 'bin'}{os.pathsep}{os.environ['PATH']}", "PYTHONDONTWRITEBYTECODE": "1"}
 
     def run_command(self, command, ok=True, **options):
