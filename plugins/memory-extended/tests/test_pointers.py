@@ -207,6 +207,23 @@ class PointersTest(unittest.TestCase):
             with self.subTest(time, expected=expected):
                 self.assertTrue(self.run_command("add", "note", "--at", time).stdout.endswith(f"  User: {expected}\n"))
 
+    def test_at_when_the_clocks_go_back(self):
+        # A time zone made up so that summer time, an hour ahead, ended at noon UTC two days ago.
+        change = (datetime.now(timezone.utc) - timedelta(days=2)).replace(hour=12, minute=0, second=0, microsecond=0)
+        day = change.timetuple().tm_yday - 1
+        self.env["TZ"] = f"AAA0BBB-1,{(day - 30) % 365}/0,{day}/13"
+        turns = ((-90, "before"), (-30, "summer time"), (30, "winter time"), (90, "after"))
+        self.write_transcript([{**said("user", text), "timestamp": (change + timedelta(minutes=m)).isoformat()}
+                               for m, text in turns])
+        printed = [line.split("  User: ") for line in self.run_command("turns").stdout.splitlines()]
+        self.assertEqual([time[11:] for time, _ in printed], ["11:30:00", "12:30:00", "12:30:00", "13:30:00"])
+        self.write_transcript([{**said("user", text), "timestamp": (change + timedelta(minutes=m)).isoformat()}
+                               for m, text in turns if text != "summer time"])
+        for time, text in printed:
+            if text != "summer time":
+                with self.subTest(text):
+                    self.assertTrue(self.run_command("add", "note", "--at", time).stdout.endswith(f"  User: {text}\n"))
+
     def test_the_current_minute_is_not_in_the_future(self):
         self.write_turns((0, "only"))
         pointer = self.add("note", "--at", f"{datetime.now():%Y-%m-%d %H:%M}")

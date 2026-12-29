@@ -92,14 +92,19 @@ def this_session():
     return session, path
 
 
-def span(text):
-    """The first and last moment of the minute or second that --at names."""
+def span(text, found):
+    """The first and last moment of the minute or second that --at names.
+
+    When the clocks go back, an hour comes twice. Then it's the one in which a turn began.
+    """
     for form, length in TIMES.items():
         try:
             start = datetime.strptime(text, form)
         except ValueError:
             continue
-        return start.astimezone(), (start + length - timedelta(microseconds=1)).astimezone()
+        end = start + length - timedelta(microseconds=1)
+        spans = [(start.replace(fold=fold).astimezone(), end.replace(fold=fold).astimezone()) for fold in (0, 1)]
+        return next(((a, b) for a, b in spans if any(began and a <= began <= b for began, _ in found)), spans[0])
     fail(f"--at takes a time such as \"2026-03-14 15:09\", with or without seconds, and not {text!r}")
 
 
@@ -110,13 +115,13 @@ def add(words, at=None):
         fail(f"the note has to be 1 to {MAX_NOTE} characters, this one has {len(note)}")
     time = now = datetime.now().astimezone()
     if at:
-        start, end = span(at)
+        found = conversation(path)
+        start, end = span(at, found)
         time = min(end, now)  # the end, so that a turn that began within that minute counts
         if start > now:
             fail(f"{at} is still to come")
         if time < now - MAX_AGE:
             fail(f"{at} is too long ago, since a pointer is listed for {MAX_AGE.days} days")
-        found = conversation(path)
         turn = turn_at(found, time)
         if found[turn][0] is None:
             fail(f"this session began after {at}; `session-pointers turns` lists its turns")
