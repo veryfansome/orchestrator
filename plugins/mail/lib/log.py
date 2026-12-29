@@ -1,13 +1,16 @@
-"""log.jsonl: what the job did with each message and why, and what was undone.
+"""log.jsonl: what was done with each message and why, by the rules or by a command, and what was undone.
 
-A message's first line says who sent it and what was decided. Later lines with the same id add to it. A line that
-can't be read is skipped, and one can have keys that this version doesn't know.
+A message's first line says who sent it and what was decided. Later lines with the same id add to it, and one with a
+`rule` in it is a new decision. A line that can't be read is skipped, and one can have keys that this version doesn't
+know.
 """
 import json
 import os
 
 import store
-from sweep import FILTER, KEEP, NOT_JUDGED, WAITING
+from imap import INBOX
+from message import ref
+from sweep import BY_COMMAND, FILTER, FLAG, KEEP, NOT_JUDGED, PUT_BACK, UNDONE, WAITING
 
 FILE = "log.jsonl"
 TRIES = 3  # how often a message can fail before it's left as it is
@@ -17,17 +20,21 @@ DECISION = ("rule", "outcome", "folder", "why", "tries", "until", "down")  # wri
 class Entry:
     """A message in the log. `lines` is what happened to it, oldest first, and the attributes have the newest
     values: `at` is the time of the last line, and `folder` where the message was to go. `decided` is the outcome
-    of the last decision, whatever became of the message afterwards."""
+    of the last decision, whatever became of the message afterwards. `source` is the folder it was in, `flag` whether a
+    command set its flag (True) or took it off (False), and `list` the list of `inbox apply` that it was decided for."""
 
     def __init__(self):
         self.lines, self.values = [], {}
 
     def add(self, line):
-        values = {**self.values, **line}
+        # A decision starts anew. Otherwise a message that is moved once more would count as moved before it is.
+        anew = dict.fromkeys(("moved", "source", "flag", "list")) if "rule" in line else {}
+        values = {**self.values, **anew, **line}
         found = {name: values[name] for name in ("id", "account", "key", "name", "subject", *DECISION)}
         found.update(sender=values["from"], received=store.when(values["received"]), at=store.when(line["at"]),
                      until=store.when(values["until"]) if values["until"] else None, tries=int(values["tries"]),
-                     moved=bool(values.get("moved")))
+                     moved=bool(values.get("moved")), source=values.get("source") or INBOX, flag=values.get("flag"),
+                     list=values.get("list"))
         if "rule" in line:
             found["decided"] = line["outcome"]
         vars(self).update(found)
@@ -37,7 +44,7 @@ class Entry:
     @property
     def moving(self):
         """Whether it was to go to a folder, and it isn't confirmed that it did."""
-        return self.outcome in (FILTER, KEEP) and bool(self.folder) and not self.moved
+        return self.outcome in (FILTER, KEEP, BY_COMMAND) and bool(self.folder) and not self.moved
 
     @property
     def open(self):
@@ -48,9 +55,29 @@ class Entry:
     def given_up(self):
         return self.tries >= TRIES and (self.outcome == NOT_JUDGED or self.moving)
 
+    @property
+    def acted(self):
+        """What was done with it, if there is something to take back."""
+        return ("flagged" if self.outcome == FLAG else "waiting" if self.outcome == WAITING
+                else "flag changed" if self.outcome == BY_COMMAND and self.flag is not None
+                else "not moved" if self.moving
+                else "moved" if self.moved and self.outcome not in (PUT_BACK, UNDONE) else None)
+
+    @property
+    def by_command(self):
+        """Whether the last thing done with it was the user's word on this one message, also when that was undone."""
+        return self.decided == BY_COMMAND
+
+    @property
+    def places(self):
+        """Where the log has the message: in two folders as long as a move isn't confirmed."""
+        if self.moving:
+            return self.source, self.folder
+        return (self.folder if self.moved and self.outcome not in (PUT_BACK, UNDONE) else self.source,)
+
 
 class Log:
-    """`entries` by id, in the order in which the job met them, and how many lines are `unreadable`."""
+    """`entries` by id, in the order in which they came into the log, and how many lines are `unreadable`."""
 
     def __init__(self):
         self.entries, self.by_key, self.unreadable = {}, {}, 0
@@ -74,15 +101,26 @@ class Log:
         """The entry of a message, or None. The same message in two accounts has two."""
         return self.by_key.get((message.account, message.key))
 
+    def name(self, message):
+        """What a message is called in a command: its number here, or else what `ref` makes of it."""
+        entry = self.of(message)
+        return str(entry.id) if entry else ref(message)
+
+    def named(self, name):
+        """The entry with this number, or with this `ref`, or None."""
+        return self.entries.get(name) if isinstance(name, int) else next(
+            (entry for entry in self.entries.values() if ref(entry) == name), None)
+
     def folders(self):
-        """The folders that mail went to, whatever the rules say by now."""
-        return sorted({entry.folder for entry in self.entries.values() if entry.folder})
+        """The folders that rules moved mail to, whatever they say by now."""
+        return sorted({entry.folder for entry in self.entries.values() if entry.folder and not entry.by_command})
 
     def decide(self, message, **decision):
         """Write down what was decided on a message, unless that is what the log says already. Claude's words on why
-        it can't be asked can be others each time, so they don't make a difference."""
+        it can't be asked can be others each time, so they don't make a difference. A command is written each time,
+        since the message can have been elsewhere in between."""
         entry = self.of(message)
-        if entry and all(getattr(entry, name) == value for name, value in decision.items()
+        if entry and not entry.by_command and all(getattr(entry, name) == value for name, value in decision.items()
                          if name != "why" or not entry.down):
             return entry
         first = {} if entry else {

@@ -17,7 +17,7 @@ import sweep
 from imap import INBOX
 from log import Log
 from store import Trouble
-from sweep import FLAG, GONE, KEEP, NOT_JUDGED, WAITING
+from sweep import FLAG, GONE, KEEP, NOT_JUDGED, UNDONE, WAITING
 from words import clean_reason, counted
 
 DAY = datetime.timedelta(days=1)
@@ -31,7 +31,7 @@ def run():
         store.private_file("job.err", os.O_TRUNC).close()  # so it has what the last run printed
         end_after(store.seconds("RUN", 15 * 60))
         return check_accounts()
-    print("Another run or an undo is at work, so this one ends.")
+    print("Another run, an undo or a command is at work, so this one ends.")
     return 0
 
 
@@ -51,7 +51,7 @@ def check_accounts():
     names = [account["name"] for account in accounts]
     if not accounts:
         print("No account is started. mail-init --start <address> does that.")
-    found, problems = rules.current()
+    _, found, problems = rules.current()
     asked = judge.Judge(config["model"], judge.notes(), store.answers(), store.save_answer,
                         store.seconds("JUDGING", 60))
     state["accounts"] = {name: state["accounts"].get(name, {}) for name in names}
@@ -68,7 +68,7 @@ def check_accounts():
         try:
             if problems:
                 raise Trouble(problems[0])
-            check.run(store.when(before["checked"]) if "checked" in before else store.started(account))
+            check.run(new_since(account, before))
             about["checked"] = about["tried"]
         except Trouble as e:
             about.update(error=clean_reason(e), refused=isinstance(e, imap.Refused))
@@ -84,6 +84,12 @@ def check_accounts():
     return 0 if fine else 1
 
 
+def new_since(account, about):
+    """The time from which on mail is new to the job, by what state.json says `about` an account that was started."""
+    start = store.started(account)
+    return max(store.when(about["checked"]) - SLACK, start) if "checked" in about else start
+
+
 def judging(log, names, asked, before):
     """What the warnings need to know of the messages that couldn't be judged or moved. `error` is what Claude said
     about the made-up email, since its words on a real one can repeat what is in it."""
@@ -96,40 +102,60 @@ def judging(log, names, asked, before):
     return found
 
 
-def settle(mailbox, log, entry):
+@contextlib.contextmanager
+def moving(log, entry):
+    """A move that fails uses up a try, and is written down."""
+    try:
+        yield
+    except Trouble as e:
+        log.more(entry, tries=entry.tries + 1, why=clean_reason(e))
+        raise
+
+
+def settle(mailbox, log, entry, back=False):
     """Finish a move that was cut off: when the copy is in its folder, the original goes. One that the user flagged
-    or answered since then stays, and the copy goes. Whichever goes is found first, and the other one is seen after
-    that. Otherwise one that the user drags from the folder to the inbox meanwhile would count as both."""
-    copy = mailbox.find(entry.folder, entry)
+    or answered since then stays, and the copy goes, unless they had named that message to a command. With `back` the
+    copy goes in any case, unless the original is marked as deleted already. One that was on its way out goes too.
+    Whichever goes is found first, and the other one is seen after that. Otherwise one that the user drags from the
+    folder to where it was meanwhile would count as both."""
+    copy = min(mailbox.copies(entry.folder, entry), key=lambda found: found.deleted, default=None)
     if not copy:
         return
     # The original can carry our mark by now. A second copy of the same message stays.
-    original = min(mailbox.copies(INBOX, entry), key=lambda found: not found.deleted, default=None)
-    if original and not original.deleted and (original.flagged or original.answered):
-        mailbox.remove(copy, entry, entry.folder)
+    original = min(mailbox.copies(entry.source, entry), key=lambda found: not found.deleted, default=None)
+    spare = not entry.by_command
+    if original and not original.deleted and (
+            copy.deleted or back or spare and (original.flagged or original.answered)):
+        mailbox.remove(copy.uid, entry, entry.folder)
+        return
+    if copy.deleted:
         return
     if original and mailbox.find(entry.folder, entry):  # or the user has just taken the copy out of there
-        mailbox.remove(original.uid, entry, INBOX, spare=True)
+        mailbox.remove(original.uid, entry, entry.source, spare)
     log.more(entry, moved=True)
 
 
 class Check:
     """The check of one account. Trouble with the server ends it, and trouble with one message stays with that
-    message. `decided` counts the messages that it decided on."""
+    message. `decided` counts the messages that it decided on. `extra` is what the log gets with each decision, besides
+    what the job writes."""
+    extra = {}
 
     def __init__(self, account, found, asked, log):
         self.account, self.rules, self.asked, self.log = account, found, asked, log
         self.decided = 0
 
-    def run(self, checked):
-        name, start = self.account["name"], store.started(self.account)
-        since = max(checked - SLACK, start)
+    def run(self, since):
+        """Handle the messages that came `since` then, and those that are open."""
+        start = store.started(self.account)
         with imap.connect(self.account) as self.mailbox:
             self.mailbox.allow({folder for rule in self.rules for folder in rule.targets()})
             for entry in self.open_entries():
                 if entry.moving:
-                    with self.moving(entry):
+                    with moving(self.log, entry):
                         settle(self.mailbox, self.log, entry)
+                    if entry.moving and entry.by_command:  # that can be given again, and no rule has a say in it
+                        self.log.more(entry, outcome=UNDONE, why="the command ended before the message was moved")
             for entry in self.open_entries():
                 if entry.received < start:  # from before an uninstall, and what is in the inbox at a start stays
                     self.log.more(entry, rule=entry.rule, outcome=KEEP, folder=None, why="it came before the start")
@@ -154,30 +180,22 @@ class Check:
     def open_entries(self):
         return [entry for entry in self.log.entries.values() if entry.account == self.account["name"] and entry.open]
 
-    @contextlib.contextmanager
-    def moving(self, entry):
-        """A move that fails uses up a try, and ends the check of this account."""
-        try:
-            yield
-        except Trouble as e:
-            self.log.more(entry, tries=entry.tries + 1, why=clean_reason(e))
-            raise
-
     def handle(self, message, entry):
+        """Decide on a message and do it. Gives what the log has on it then, or None when it has left the inbox."""
         tries, decision = entry.tries if entry else 0, None
 
         def write(outcome, rule=None, folder=None, why="", tries=tries, until=None, down=False):
             return self.log.decide(message, rule=rule and rule.name, outcome=outcome, folder=folder, why=why,
-                                   tries=tries, until=until, down=down)
+                                   tries=tries, until=until, down=down, **self.extra)
         try:
             decision = self.decide(message)
             now = decision and self.look_again(message, decision)
             if not now:  # it left the inbox meanwhile
                 if entry:
                     self.log.more(entry, outcome=GONE)
-                return
+                return None
             if now.deleted:
-                return
+                return None
             if decision.outcome == FLAG and not now.flagged:
                 self.mailbox.flag(message.uid, True)
         except Trouble as e:
@@ -186,19 +204,19 @@ class Check:
         self.decided += 1
         rule = decision.rule
         if decision.outcome == NOT_JUDGED:
-            write(NOT_JUDGED, rule, why=decision.why, tries=tries + (not decision.down), down=decision.down)
-        elif now.flagged and (decision.folder or decision.outcome == FLAG):
-            write(KEEP, rule, why="it had a flag already")
-        elif now.answered and decision.folder:
-            write(KEEP, rule, why="you answered it")
-        elif decision.folder and store.now() < message.received + rule.wait():
-            write(WAITING, rule, why=decision.why, until=message.received + rule.wait())
-        else:
-            entry = write(decision.outcome, rule, decision.folder, decision.why)
-            if entry.moving:
-                with self.moving(entry):
-                    self.mailbox.move(message.uid, entry, INBOX, entry.folder)
-                self.log.more(entry, moved=True)
+            return write(NOT_JUDGED, rule, why=decision.why, tries=tries + (not decision.down), down=decision.down)
+        if now.flagged and (decision.folder or decision.outcome == FLAG):
+            return write(KEEP, rule, why="it had a flag already")
+        if now.answered and decision.folder:
+            return write(KEEP, rule, why="you answered it")
+        if decision.folder and store.now() < message.received + rule.wait():
+            return write(WAITING, rule, why=decision.why, until=message.received + rule.wait())
+        entry = write(decision.outcome, rule, decision.folder, decision.why)
+        if entry.moving:
+            with moving(self.log, entry):
+                self.mailbox.move(message.uid, entry, INBOX, entry.folder, spare=True)
+            self.log.more(entry, moved=True)
+        return entry
 
     def decide(self, message):
         """What the rules say to a message, or None when it has gone."""

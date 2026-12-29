@@ -1,4 +1,5 @@
-"""What the job did, from the log, and what the user changed in their mail app, from the mailboxes."""
+"""What was done, by the rules and by command, from the log, and what the user changed in their mail app, from the
+mailboxes. It goes by when something was done, and not by when a message came."""
 import collections
 import datetime
 
@@ -10,8 +11,8 @@ from imap import INBOX
 from log import TRIES, Log
 from rules import FILTERED
 from store import Trouble
-from sweep import FLAG, GONE, NOT_JUDGED, PUT_BACK, UNDONE, UNSURE, WAITING
-from words import STRANGERS, clean, clean_reason, clock, counted, sender, shown
+from sweep import BY_COMMAND, FLAG, GONE, NOT_JUDGED, PUT_BACK, UNDONE, UNSURE, WAITING
+from words import STRANGERS, called, clean, clean_reason, clock, counted, line, show, shown
 
 DAYS = 30
 
@@ -20,7 +21,7 @@ def status():
     """Exit code 1 when an account can't be reached."""
     accounts, state, log = store.config()["accounts"], store.state(), Log()
     since = store.now() - datetime.timedelta(days=DAYS)
-    entries = [entry for entry in log.entries.values() if entry.received >= since]
+    entries = [entry for entry in log.entries.values() if entry.at >= since]
     print("".join(f"{warning}\n" for _, warning in notice.troubles()), end="")
     for account in accounts:
         print(standing(account, state["accounts"].get(account["name"], {}), log))
@@ -31,9 +32,10 @@ def status():
     oldest = min((entry.received for entry in log.entries.values()), default=store.now())
     back, dragged, reached = set(), [], True
     for account in accounts:
-        if store.started(account):
+        ours, start = {entry for entry in entries if entry.account == account["name"]}, store.started(account)
+        if ours or start:
             try:
-                found = by_hand(account, log, max(since, oldest, store.started(account)))
+                found = by_hand(account, log, ours, start and max(since, oldest, start))
                 back |= found[0]
                 dragged += found[1]
             except Trouble as e:
@@ -54,9 +56,7 @@ def status():
     if any(groups.values()):
         print(f"\n{STRANGERS}")
     for title, found in groups.items():
-        if found:
-            print(f"\n{title} ({len(found):,})")
-            print("\n".join(line(item) for item in reversed(found)))
+        show(title, [listed(item, log) for item in reversed(found)])
     calls, cost = store.judging_cost(since)
     if calls:
         print(f"\n{counted(calls, 'answer')} from Claude in {DAYS} days, ${cost:.2f} at list price, trials included.")
@@ -75,39 +75,43 @@ def standing(account, about, log):
             + (f" Newest message in the log: {clock(newest)}." if newest else ""))
 
 
-def by_hand(account, log, since):
-    """What the user did in their mail app: (the entries of what they put back, the messages that they moved to
-    Filtered). It isn't asked what they filed in the folder of a rule, where mail that isn't the job's belongs too."""
+def by_hand(account, log, ours, since):
+    """What the user did in their mail app: (which entries of `ours` they put back, the messages that they moved to
+    Filtered since then, if there is a time). It isn't asked what they filed in the folder of a rule, where mail that
+    isn't the job's belongs too."""
     with imap.connect(account) as mailbox:
-        inbox, filtered = ([found for found in mailbox.messages(folder, since) if not found.deleted]
-                           if mailbox.named(folder) else [] for folder in (INBOX, FILTERED))
+        inbox = mailbox.messages(INBOX, min(entry.received for entry in ours)) if ours else []
+        filtered = mailbox.messages(FILTERED, since) if since and mailbox.named(FILTERED) else []
 
-    def standing_entry(message):
-        """What the log has on it, unless that was undone."""
+    def belongs(message, folder):
+        """Whether the log has a message in this folder."""
         entry = log.of(message)
-        return None if entry and entry.outcome in (PUT_BACK, UNDONE) else entry
-    return ({entry for entry in map(standing_entry, inbox) if entry and entry.moved},
-            [found for found in filtered if not (standing_entry(found) and standing_entry(found).folder == FILTERED)])
+        return bool(entry) and folder.lower() in [place.lower() for place in entry.places]
+    return ({log.of(found) for found in inbox
+             if not found.deleted and log.of(found) in ours and not belongs(found, INBOX)},
+            [found for found in filtered if not found.deleted and not belongs(found, FILTERED)])
 
 
 def by_rule(entries, back):
-    """A line per rule with what it did, those that did the most first."""
+    """A line per rule with what it did, those that did the most first. Then what was done by command, and what no rule
+    was about."""
     rules = collections.defaultdict(list)
     for entry in entries:
-        rules[entry.rule].append(entry)
-    names = {rule: f"[{rule}]" if rule else "no rule" for rule in rules}
-    width = max(map(len, names.values()))
-    for rule, found in sorted(rules.items(), key=lambda both: (both[0] is None, -len(both[1]))):
+        rules[f"[{entry.rule}]" if entry.rule else BY_COMMAND if entry.by_command else "no rule"].append(entry)
+    width, last = max(map(len, rules)), {BY_COMMAND: 1, "no rule": 2}
+    for name, found in sorted(rules.items(), key=lambda both: (last.get(both[0], 0), -len(both[1]))):
         did = [f"{number:,} {what}" for what, number in collections.Counter(map(what_happened, found)).most_common()]
         for number, what in ((len(back.intersection(found)), "put back"),
                              (sum(entry.outcome == UNDONE for entry in found), "undone")):
             did += [f"{number:,} of them {what}"] * bool(number)
-        yield f"  {names[rule]:{width}}  {', '.join(did)}"
+        yield f"  {name:{width}}  {', '.join(did)}"
 
 
 def what_happened(entry):
+    if entry.flag is not None:
+        return "flagged" if entry.flag else "flag taken off"
     if entry.moved:
-        return "filtered" if entry.folder == FILTERED else f'to "{entry.folder}"'
+        return "filtered" if entry.folder == FILTERED and not entry.by_command else f"to {called(entry.folder)}"
     if entry.outcome == GONE:
         return "gone before their turn"
     if entry.folder:
@@ -122,26 +126,24 @@ def show_log(id, rule, outcome, days):
     if id is not None:
         if id not in log.entries:
             raise Trouble(f"the log has no message {id}")
-        print(f"{STRANGERS}\n\n{line(log.entries[id], whole=False)}")
+        print(f"{STRANGERS}\n\n{line(log.entries[id], name=str(id))}")
         print("\n".join(f"    {clock(store.when(values['at']))}  {step(values)}" for values in log.entries[id].lines))
         return 0
     since = store.now() - datetime.timedelta(days=days)
-    found = [entry for entry in log.entries.values() if entry.received >= since
+    found = [entry for entry in log.entries.values() if entry.at >= since
              and (rule is None or (entry.rule or "").casefold() == rule.casefold())
              and (outcome is None or entry.outcome == outcome)]
     if found:
         print(STRANGERS)
     for entry in sorted(found, key=lambda entry: entry.received, reverse=True):
-        print(line(entry))
+        print(listed(entry, log))
     print(f"{counted(len(found), 'message')} in {counted(days, 'day')}.")
     return 0
 
 
-def line(item, whole=True):
-    """A message, or one of the log with its id and what became of it."""
-    entry = item if hasattr(item, "id") else None
-    return "  " + "  ".join([str(entry.id) if entry else "-", clock(item.received), item.account, sender(item),
-                             shown(item.subject), *([in_short(entry)] if entry and whole else [])])
+def listed(item, log):
+    """A message with its name, or one of the log with its number and what became of it."""
+    return line(item, in_short(item) if hasattr(item, "id") else "", name=log.name(item))
 
 
 def in_short(entry):
@@ -155,8 +157,12 @@ def step(values):
     """What a line of the log says."""
     outcome, folder, tries = (values.get(name) for name in ("outcome", "folder", "tries"))
     return "  ".join(filter(None, [
-        clean(str(outcome)) if outcome else "", f'→ "{clean(folder)}"' if folder else "",
+        clean(str(outcome)) if outcome else "",
+        "" if values.get("flag") is None else "flag set" if values["flag"] else "flag taken off",
+        f"from {called(values['source'])}" if folder and values.get("source") else "",
+        f"→ {called(folder)}" if folder else "",
         "moved" if values.get("moved") else "", f"[{clean(values['rule'])}]" if values.get("rule") else "",
         shown(values["why"]) if values.get("why") else "",
         f"until {clock(store.when(values['until']))}" if values.get("until") else "",
+        f"(list {clean(str(values['list']))})" if values.get("list") else "",
         f"({tries} of {TRIES} tries used)" if tries else ""]))

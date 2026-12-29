@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Move one made-up message to a folder and back in a real mailbox, with the code that the job uses.
+"""Move one made-up message to a folder and back in a real mailbox, and to the Trash and back, with the code that the
+job and the commands use.
 
   plugins/mail/tests/live <account>      an account that is set up, by its name or address
 
 It puts the message into the inbox with a date of three days ago, which a job that is running leaves alone, and removes
-it at the end, also when something isn't as it should be. It uses a folder of its own and touches nothing else. Run it
-once for each provider, before the job is started there.
+it at the end, also when something isn't as it should be. It uses a folder of its own and the Trash, and touches no
+other message. Run it once for each provider, before the job is started there.
 """
 import argparse
 import datetime
@@ -56,7 +57,7 @@ class Checks:
 
     def move(self, source, target):
         before, others, began = self.as_it_is(source), self.marked(), time.monotonic()
-        self.mailbox.move(self.mailbox.find(source, MESSAGE), MESSAGE, source, target)
+        self.mailbox.move(self.mailbox.find(source, MESSAGE), MESSAGE, source, target, spare=False)
         print(f"     moved from {source} to {target} in {time.monotonic() - began:.1f} s")
         after = self.as_it_is(target)
         self.check("it has the same date, flag and content", before == after, f"{before} and then {after}")
@@ -70,20 +71,28 @@ class Checks:
             self.lost = True
             raise Trouble("it was put into the inbox and can't be found there")
         self.check("it's in the inbox with the date it was given", self.as_it_is(INBOX)[0] == RECEIVED, self.as_it_is(INBOX))
+        for minutes, what in ((0, "a search up to its time leaves it out"),
+                              (1, "a search up to a minute later finds it")):
+            end = RECEIVED + datetime.timedelta(minutes=minutes)
+            keys = [found.key for found in self.mailbox.messages(INBOX, RECEIVED, end)]
+            self.check(what, (MESSAGE.key in keys) == bool(minutes), f"{len(keys)} messages")
         self.move(INBOX, FOLDER)
         uid = self.mailbox.find(FOLDER, MESSAGE)
         self.mailbox.open(FOLDER, write=True)
         self.mailbox.flag(uid, True)
         self.check("it can be flagged", self.as_it_is(FOLDER)[1] is True, self.as_it_is(FOLDER))
         self.move(FOLDER, INBOX)
-        if self.mailbox.trash:
-            self.check("it left nothing in the Trash", not self.mailbox.copies(self.mailbox.trash, MESSAGE), "it's there")
+        trash = self.mailbox.trash
+        if trash:
+            self.check("it left nothing in the Trash", not self.mailbox.copies(trash, MESSAGE), "it's there")
+            self.move(INBOX, trash)
+            self.move(trash, INBOX)
 
     def clean_up(self):
         if self.lost:
             print('     So it has to be deleted by hand: "A made-up message, removed again in a moment", '
                   f"received {RECEIVED:%Y-%m-%d %H:%M} UTC")
-        for folder in (INBOX, FOLDER):
+        for folder in (INBOX, FOLDER, *[self.mailbox.trash] * bool(self.mailbox.trash)):
             for copy in self.mailbox.copies(folder, MESSAGE):
                 self.mailbox.remove(copy.uid, MESSAGE, folder)
             if not self.lost:

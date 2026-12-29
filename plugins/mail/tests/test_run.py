@@ -119,6 +119,21 @@ class MoveTest(RunTest):
                     self.apply()
                     self.assertEqual((self.there(), self.there("Filtered")), (["Lunch"], ["One"]))
 
+    def test_new_numbers_dont_hide_that_the_original_is_still_there(self):
+        """The server says that it removed it, and then has it under another number."""
+        self.add("Winter sale")
+
+        def number_anew(_):
+            self.server.folders["INBOX"][0]["uid"], self.server.numbering = 901, 2
+            return "OK done"
+        self.server.happens["EXPUNGE"] = number_anew
+        self.assertIn("the server has given its messages new numbers", self.apply(exit=1))
+        self.assertEqual((self.there(), self.there("Filtered")), (["-Winter sale"], ["Winter sale"]))
+        self.server.happens.clear()
+        self.apply()
+        self.assertEqual((self.there(), self.there("Filtered")), ([], ["Winter sale"]))
+        self.assertTrue(self.recorded(LOG)[-1]["moved"])
+
     def test_a_move_is_finished_when_the_original_has_a_new_number(self):
         self.add("Winter sale")
         self.add("Lunch")
@@ -285,11 +300,13 @@ class MoveTest(RunTest):
         self.assertEqual((self.there(), self.there("Filtered")), (["Winter sale"], []))
 
     def test_a_copy_that_is_being_deleted_is_not_what_was_moved(self):
+        """It goes, and the message is copied once more."""
         self.add("Winter sale")
         self.killed_at("STORE", "run")
         self.server.folders["Filtered"][0]["flags"].add("\\Deleted")
         self.apply()
-        self.assertEqual((self.there(), self.there("Filtered")), ([], ["-Winter sale", "Winter sale"]))
+        self.assertEqual((self.there(), self.there("Filtered")), ([], ["Winter sale"]))
+        self.assertEqual(len(self.commands("COPY")), 2)
 
     def test_a_second_copy_stays_when_a_move_is_finished(self):
         self.add("Winter sale")
@@ -532,7 +549,7 @@ class FailureTest(RunTest):
         for folder, mark in (("Tickets", "\\Junk"), ("tickets", "\\Trash"), ("Filtered", "\\Sent"), ("TICKETS", "\\Drafts")):
             self.server.folders = {"INBOX": self.server.folders["INBOX"], folder: []}
             self.server.marks = {folder: mark}
-            self.assertIn(f'a rule moves mail to "{folder}", which is the server\'s own folder for {mark[1:]}',
+            self.assertIn(f'mail can\'t be moved to "{folder}", which is the server\'s own folder for {mark[1:]}',
                           self.apply(exit=1))
         self.assertEqual((self.commands("SEARCH"), self.there()), ([], ["Winter sale"]))
 
@@ -551,7 +568,7 @@ class FailureTest(RunTest):
     def test_while_the_lock_is_held_it_does_nothing(self):
         with open(self.store / "lock", "w") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
-            self.assertIn("Another run or an undo is at work", self.apply())
+            self.assertIn("Another run, an undo or a command is at work", self.apply())
         self.assertEqual(self.server.commands, [])
 
     def test_a_run_that_hangs_is_ended_and_the_next_one_goes_on(self):

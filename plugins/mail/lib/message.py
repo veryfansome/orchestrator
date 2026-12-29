@@ -210,6 +210,12 @@ def parts(part):
         yield part
 
 
+def ref(item):
+    """A name for a message that the log has no number for: the day it was received here, and the start of its key. It's
+    the same in each folder, and after the server has given its messages new numbers."""
+    return f"{item.received.astimezone():%Y-%m-%d}-{item.key[:8]}"
+
+
 class Message:
     """One email. `trouble` says why it can't be decided on, when the sender or the message can't be read."""
 

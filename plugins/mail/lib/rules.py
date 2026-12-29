@@ -78,10 +78,10 @@ def read(path, name):
 
 
 def current():
-    """(rules, problems) of rules.md, for when they are applied. Without a rule something is wrong with it, or the
-    mail that comes meanwhile would count as handled."""
-    _, found, problems = read(store.path("rules.md"), "rules.md")
-    return found, problems or ([] if found else ["rules.md has no rule"])
+    """The same as `read`, of rules.md and for when its rules are applied. Without a rule something is wrong with it,
+    or the mail that comes meanwhile would count as handled."""
+    text, found, problems = read(store.path("rules.md"), "rules.md")
+    return text, found, problems or ([] if found else ["rules.md has no rule"])
 
 
 def parse(text):

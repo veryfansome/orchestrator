@@ -1,20 +1,28 @@
 #!/usr/bin/env python3
-"""Apply your mail rules to new mail, see and undo what they did, and try changes on recent mail.
+"""Apply your mail rules, to new mail and to mail that is there, deal with single messages, see and undo what was done,
+and try changes on recent mail.
 
   inbox check [<address>...]                     sign in to the accounts, ask the judge, read the rules
   inbox try [<draft>] [--days <n>]               what the rules would do to recent mail
-  inbox status                                   what the rules did in 30 days, what waits and what is wrong
+  inbox apply [--days <n>] [--rule <name>]       list what the rules would do with mail in the inbox
+  inbox apply --yes <list>                       do what that list says
+  inbox find [<word>...] [--days <n>]            find messages by sender and subject
+  inbox move <message>... --to <folder>          move messages to a folder that is there, to `inbox` or to `trash`
+  inbox flag <message>... [--off]                set the flag of messages, or take it off
+  inbox status                                   what was done in 30 days, what waits and what is wrong
   inbox log [<id>] [--rule <name>] [--outcome <outcome>] [--days <n>]
                                                  what was done with each message and why
-  inbox undo <id>...                             put messages back, or take the job's flag away
-  inbox undo --since <date> [--rule <name>]      the same for what was done since then
-  inbox run                                      apply the rules now, as the job does every ten minutes
+  inbox undo <id>...                             take back what was done last with messages
+  inbox undo --since <date> [--rule <name>]      take back what the rules did since then
+  inbox undo --list <list> [--rule <name>]       take back what `inbox apply` did for a list
+  inbox run                                      apply the rules to new mail now, as the job does every ten minutes
   inbox notice                                   what is wrong; with --hook, as Claude Code's hooks want it
 
 `mail-init --start` starts the job. The first trial downloads the mail, and later ones run on that copy. With
---download it's downloaded again, and with --fresh Claude is asked again. The rules are in
-~/.orchestrator/mail/rules.md, and the plugin's README describes them. `run` and `undo` change mailboxes. The
-others don't, and what they read stays unread.
+--download it's downloaded again, and with --fresh Claude is asked again. A <message> is the number that the log has
+for it, or the name that `inbox find` and `inbox apply` print, such as 2027-01-09-3f9c21e0. The rules are in
+~/.orchestrator/mail/rules.md, and the plugin's README describes them. `run`, `apply --yes`, `move`, `flag` and
+`undo` change mailboxes. The others don't, and what they read stays unread.
 """
 import os
 import sys
@@ -23,8 +31,8 @@ HERE = os.path.realpath(__file__)
 APP = os.path.expanduser("~/.orchestrator/mail/app/bin/inbox")
 if (os.path.exists(APP) and os.path.realpath(APP) != HERE and sys.argv[1:2] != ["notice"]
         and not os.environ.get("INBOX_FROM_CLONE")):
-    # Once there is a job, the code that it runs is what acts on mail, and what trials and undo use. `notice` stays
-    # here, since it says when the job's copy is old or gone.
+    # Once there is a job, the code that it runs is what acts on mail, and what trials, commands and undo use. `notice`
+    # stays here, since it says when the job's copy is old or gone.
     os.execv("/usr/bin/python3", ["/usr/bin/python3", APP, *sys.argv[1:]])
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "../lib"))
 if sys.argv[1:] == ["notice", "--hook"]:  # it runs on each message to Claude, so without loading the rest
@@ -33,11 +41,13 @@ if sys.argv[1:] == ["notice", "--hook"]:  # it runs on each message to Claude, s
 
 import argparse
 import collections
-import concurrent.futures
+import contextlib
 import datetime
 import difflib
 import math
+import re
 
+import apply
 import download
 import imap
 import job
@@ -45,6 +55,7 @@ import judge
 import notice
 import rules
 import run
+import single
 import status
 import store
 import sweep
@@ -52,7 +63,7 @@ import undo
 from imap import INBOX, TRASH
 from store import Trouble
 from sweep import FILTER, FLAG, KEEP, NOT_JUDGED, UNSURE
-from words import STRANGERS, clean, clean_reason, counted, sender, shown
+from words import STRANGERS, clean_reason, counted, line, marks, sender, show, shown
 
 KEPT = "Answers so far are kept, and a trial without --fresh uses them."
 
@@ -71,7 +82,7 @@ def check(addresses):
         missing = set(wanted) - {account["address"].lower() for account in accounts}
         if missing:
             raise Trouble(f"{', '.join(sorted(missing))} isn't set up; mail-init <address> does that")
-    found, problems = rules.current()
+    _, found, problems = rules.current()
     for account in accounts:
         try:
             with imap.connect(account) as mailbox:
@@ -147,7 +158,7 @@ def try_rules(draft, days, fresh, again):
     mail = recent(config["accounts"], days, again)
     messages = mail.messages
     asked = judge.Judge(config["model"], judge.notes(), None if fresh else store.answers(), store.save_answer)
-    decisions = decide(messages, rule_sets, asked)
+    decisions = sweep.decide_each(messages, rule_sets, asked)
 
     if asked.down:
         waiting = sum(any(decision.down for decision in found) for found in decisions)
@@ -180,46 +191,20 @@ def recent(accounts, days, again):
     return mail
 
 
-def decide(messages, rule_sets, asked):
-    """For each message a list with the decision of each set of rules."""
-    to_judge = answered = 0
-    for message in messages:
-        policies = [rule for rule in (sweep.first_fit(message, found) for found in rule_sets) if rule and rule.policy]
-        if policies and not message.trouble:
-            to_judge += 1
-            answered += all(asked.answered(rule, message) for rule in policies)
-    print(f"{counted(to_judge, 'message')} to judge with {asked.model}, {answered:,} of them answered before")
-    pool = concurrent.futures.ThreadPoolExecutor(8)
-    try:
-        return list(pool.map(lambda message: [sweep.decide(message, found, asked) for found in rule_sets], messages))
-    except KeyboardInterrupt:
-        asked.down = "stopped"  # or the open calls, which end too, would each be followed by another
-        raise
-    finally:
-        pool.shutdown(wait=False, cancel_futures=True)
-
-
-def line(message, decision, before=None):
-    return "  " + "  ".join(filter(None, [
-        f"{message.received.astimezone():%Y-%m-%d %H:%M}", message.account, sender(message), shown(message.subject),
-        f"{end(before)} → {end(decision)}" if before else "",
+def decided(message, decision, before=None):
+    """A message with what the rules say to it, and what they said `before` a change."""
+    return line(
+        message, f"{end(before)} → {end(decision)}" if before else "",
         f"[{decision.rule.name}]" if decision.rule else "[no rule]" if decision.outcome == KEEP else "",
-        shown(decision.why) if decision.why else "",
-        "(flagged)" if message.flagged else "", "(answered)" if message.answered else "",
+        shown(decision.why) if decision.why else "", *marks(message),
         "(in the Trash)" if message.folder == TRASH else f'(in "{message.folder}")' if message.folder != INBOX else "",
         f"({end(decision)})" if decision.outcome == KEEP and decision.folder and not before else "",
-        f"(after {decision.rule.after})" if decision.folder and decision.rule.after else ""]))
+        f"(after {decision.rule.after})" if decision.folder and decision.rule.after else "")
 
 
 def end(decision):
     """What becomes of a message: the outcome, or the folder of the rule that keeps it."""
     return f'to "{decision.folder}"' if decision.outcome == KEEP and decision.folder else decision.outcome
-
-
-def show(title, lines, number=None):
-    if lines:
-        print(f"\n{title} ({len(lines) if number is None else number:,})")
-        print("\n".join(lines))
 
 
 def show_outcomes(messages, decisions):
@@ -232,7 +217,7 @@ def show_outcomes(messages, decisions):
     for title in ("Would be filtered, and still in the inbox", "Would go to a folder, and still in the inbox", "Unsure",
                   "Not judged", "Would get a flag", "Would be filtered, and in the Trash",
                   "In a folder, and the rules say something else"):
-        show(title, [line(*both) for both in sorted(groups[title], key=lambda both: both[0].folder == INBOX)])
+        show(title, [decided(*both) for both in sorted(groups[title], key=lambda both: both[0].folder == INBOX)])
     for title in ("In the Trash, and no rule would filter them", "In a folder, as the rules say",
                   "Would stay in the inbox"):
         show(title, by_sender([message for message, _ in groups[title]]), len(groups[title]))
@@ -273,13 +258,14 @@ def show_changes(messages, decisions, reached):
             unknown += 1
             failed = before if before.outcome == NOT_JUDGED and not before.down else after
             if failed.outcome == NOT_JUDGED and not failed.down:
-                not_compared.append(line(message, failed))
+                not_compared.append(decided(message, failed))
         elif end(before) != end(after):
             changed += 1
             (no_longer if before.outcome == FILTER
              else now_inbox if after.outcome == FILTER and message.folder == INBOX
              else now_trash if after.outcome == FILTER and message.folder == TRASH
-             else to_folder if after.outcome == KEEP and after.folder else other).append(line(message, after, before))
+             else to_folder if after.outcome == KEEP and after.folder else other).append(
+                 decided(message, after, before))
     if unknown:
         print(f"{counted(unknown, 'message')} couldn't be compared, so what the draft does to them isn't known.")
     print(f"\n{STRANGERS}")
@@ -303,10 +289,15 @@ def show_numbers(decisions, days, asked):
           f"${asked.cost:.2f} at list price." if asked.calls else "No calls to Claude.")
 
 
-def number_of_days(text):
-    if not text.isdigit() or not 1 <= int(text) <= 365:
-        raise argparse.ArgumentTypeError("a number from 1 to 365")
+def number_of_days(text, most=365):
+    if not text.isdigit() or not 1 <= int(text) <= most:
+        raise argparse.ArgumentTypeError(f"a number from 1 to {most}")
     return int(text)
+
+
+def days_of_a_mailbox(text):
+    """For what looks at the mail there is. The others keep texts, or read a log that isn't that old."""
+    return number_of_days(text, most=10000)
 
 
 def a_time(text):
@@ -314,6 +305,17 @@ def a_time(text):
         return store.when(text)
     except ValueError:
         raise argparse.ArgumentTypeError(f"{text} isn't a date such as 2027-01-09, or a time such as 2027-01-09T14:00")
+
+
+def a_message(text):
+    """A number, or a name as `message.ref` makes it."""
+    with contextlib.suppress(ValueError):
+        if text.isdigit():
+            return int(text)
+        if re.fullmatch(r"[\d-]{10}-[0-9a-f]{8}", text, re.A) and datetime.date.fromisoformat(text[:10]):
+            return text
+    raise argparse.ArgumentTypeError(
+        f"{text} is neither a message's number in the log nor a name such as 2027-01-09-3f9c21e0")
 
 
 def main():
@@ -327,34 +329,55 @@ def main():
     trial.add_argument("--days", type=number_of_days, default=7, help="how far back to look (7)")
     trial.add_argument("--fresh", action="store_true", help="ask Claude again instead of using its earlier answers")
     trial.add_argument("--download", action="store_true", help="get the mail again instead of using the copy")
-    commands.add_parser("status", help="what the rules did in 30 days, what waits and what is wrong")
+    applying = commands.add_parser("apply", help="list what the rules would do with mail in the inbox, or do it")
+    applying.add_argument("--days", type=days_of_a_mailbox, help="how far back to look (7)")
+    applying.add_argument("--rule", help="the messages that this rule decides")
+    applying.add_argument("--yes", metavar="list", help="do what this list says, or go on with it")
+    finding = commands.add_parser("find", help="find messages by sender and subject")
+    finding.add_argument("words", nargs="*", metavar="word", help="part of the sender or the subject; each has to fit")
+    finding.add_argument("--days", type=days_of_a_mailbox, default=30, help="how far back to look (30)")
+    moving = commands.add_parser("move", help="move messages to a folder")
+    moving.add_argument("messages", nargs="+", type=a_message, metavar="message", help="its number or name")
+    moving.add_argument("--to", required=True, metavar="folder", help="a folder that is there, `inbox` or `trash`")
+    flagging = commands.add_parser("flag", help="set the flag of messages, or take it off")
+    flagging.add_argument("messages", nargs="+", type=a_message, metavar="message", help="its number or name")
+    flagging.add_argument("--off", action="store_true", help="take it off")
+    commands.add_parser("status", help="what was done in 30 days, what waits and what is wrong")
     reading = commands.add_parser("log", help="what was done with each message and why")
     reading.add_argument("id", nargs="?", type=int, help="a message, by its number: each thing that happened to it")
     reading.add_argument("--rule", help="the messages that this rule decided")
     reading.add_argument("--outcome", choices=sweep.OUTCOMES, help="the messages with this outcome")
     reading.add_argument("--days", type=number_of_days, default=30, help="how far back to look (30)")
-    undoing = commands.add_parser("undo", help="put messages back, or take the job's flag away")
+    undoing = commands.add_parser("undo", help="take back what was done with messages")
     undoing.add_argument("ids", nargs="*", type=int, metavar="id", help="a message, by its number in the log")
     undoing.add_argument("--since", type=a_time, metavar="date",
-                         help="what the job did since then: when it moved a message, set a flag or decided to wait, "
-                         "and not when the message came. Says how much that is, and does it with --yes")
-    undoing.add_argument("--rule", help="with --since, what this rule decided")
-    undoing.add_argument("--yes", action="store_true", help="with --since, do it")
-    commands.add_parser("run", help="apply the rules now, as the job does every ten minutes")
+                         help="what the rules did since then: when a message was moved, flagged or held back, and not "
+                         "when it came. Says how much that is, and does it with --yes")
+    undoing.add_argument("--list", help="what `inbox apply --yes` did for this list, in the same way")
+    undoing.add_argument("--rule", help="with --since or --list, what this rule decided")
+    undoing.add_argument("--yes", action="store_true", help="with --since or --list, do it")
+    commands.add_parser("run", help="apply the rules to new mail now, as the job does every ten minutes")
     noticing = commands.add_parser("notice", help="what is wrong, as sessions in Claude Code are told")
     noticing.add_argument("--hook", action="store_true", help="for the hooks, which give the session on stdin")
     args = parser.parse_args()
-    if args.command == "undo" and bool(args.ids) == bool(args.since):
-        parser.error("undo takes the numbers of messages, or --since")
+    if args.command == "undo" and bool(args.ids) + bool(args.since) + bool(args.list) != 1:
+        parser.error("undo takes the numbers of messages, or --since, or --list")
     if args.command == "undo" and args.ids and (args.rule or args.yes):
-        parser.error("--rule and --yes go with --since")
+        parser.error("--rule and --yes go with --since or --list")
+    if args.command == "apply" and args.yes and (args.days or args.rule):
+        parser.error("--yes takes a list as it is, so without --days and --rule")
     sys.stdout.reconfigure(line_buffering=True)  # so that a trial that is cut off leaves what it had
     try:
         return {"check": lambda: check(args.addresses),
                 "try": lambda: try_rules(args.draft, args.days, args.fresh, args.download),
+                "apply": lambda: apply.do(args.yes) if args.yes else apply.list_mail(args.days or 7, args.rule),
+                "find": lambda: single.find(args.words, args.days),
+                "move": lambda: single.move(args.messages, args.to),
+                "flag": lambda: single.flag(args.messages, not args.off),
                 "status": status.status,
                 "log": lambda: status.show_log(args.id, args.rule, args.outcome, args.days),
-                "undo": lambda: undo.by_id(args.ids) if args.ids else undo.since(args.since, args.rule, args.yes),
+                "undo": lambda: undo.by_id(args.ids) if args.ids else undo.many(
+                    args.since, args.list, args.rule, args.yes),
                 "run": run.run,
                 "notice": lambda: notice.notice(args.hook)}[args.command]()
     except Trouble as e:

@@ -2,9 +2,9 @@
 
 One set of rules for the email of all your accounts. A rule can be a plain match, such as a sender or a word in the subject, or a policy in your own words that Claude judges, or both. You write them by hand or tell Claude what you want, and try them on recent mail to see which messages they would filter, flag or keep.
 
-Then a job in the background applies them to new mail. Unwanted mail goes to a folder called `Filtered`, what matters gets the flag of your mail app, and a rule can put what it keeps into a folder of its own. You can see what was done with each message and why, and undo it.
+Then a job in the background applies them to new mail. Unwanted mail goes to a folder called `Filtered`, what matters gets the flag of your mail app, and a rule can put what it keeps into a folder of its own. You can see what was done with each message and why, and undo it. You can also have the rules applied to [mail that is already there](#mail-that-is-already-there), and have [single messages](#one-message) found, moved or flagged.
 
-**Nothing in a mailbox changes until you start the job for an account.** Before that, the rules are only tried, and what is read for it stays unread.
+**Nothing in a mailbox changes until you start the job for an account, or have something done with mail that is there.** Before that, the rules are only tried, and what is read for it stays unread.
 
 It works over IMAP with iCloud, Gmail and other providers that accept a password there. It needs a Mac, for the keychain and the job, with the `python3` and `git` of Apple's command line tools. The job runs a copy of the plugin as it is on `main` in the clone that you installed it from, so it needs that clone. Once there is a job, `inbox` uses that copy too.
 
@@ -20,7 +20,7 @@ claude plugin install mail@orchestrator --scope local    # in this project
 | | Everywhere (`--scope user`, the default) | In one project (`--scope local`) |
 |---|---|---|
 | Filtering in the background | The same | The same |
-| Changing and trying rules, asking why, undo | In any project | In that project, its subfolders and its worktrees. Elsewhere Claude doesn't know of the rules |
+| Changing and trying rules, applying them to older mail, single messages, asking why, undo | In any project | In that project, its subfolders and its worktrees. Elsewhere Claude doesn't know of the rules |
 | Warnings that it stopped | In any session | In sessions of that project, so it suits a project that is open most days |
 | Context | The skill's description is loaded in each session, and a small hook runs on each message | In that project alone |
 | Transcripts with senders and subjects | Spread over the projects where mail came up | Together in one project |
@@ -53,7 +53,7 @@ When [trials](#try-them) show what you want, start the job, one account at a tim
 mail-init --start you@icloud.com
 ```
 
-This checks the account and the rules, and has macOS run the job every ten minutes while you're logged in. It handles mail that comes from then on. What is in the inbox already stays there. macOS may tell you that something can run in the background now.
+This checks the account and the rules, and has macOS run the job every ten minutes while you're logged in. It handles mail that comes from then on. What is in the inbox already stays there until you [have the rules applied to it](#mail-that-is-already-there). macOS may tell you that something can run in the background now.
 
 After an update of the clone, run `mail-init --start` again, which gives the job the new version. A Claude Code session says when that is due. `mail-init --stop` stops the job, and `mail-init --start` goes on with what came meanwhile. To take out one account of several, remove its `started` from `config.json`.
 
@@ -136,7 +136,7 @@ A trial lists the messages by what would happen to them. The costly mistakes com
 
 With a changed copy it shows the lines that differ and the messages that would end up differently.
 
-A trial changes nothing, neither in a mailbox nor for the job. When you change a rule, mail that was handled before stays where it is.
+A trial changes nothing, neither in a mailbox nor for the job. When you change a rule, mail that was handled before stays where it is until you [have the rules applied to it](#mail-that-is-already-there).
 
 Claude's answers are saved, so trying again asks only what it hasn't answered yet: about new messages, and where a rule's name, `Do`, `Folder` or policy changed or a message reaches it for the first time. A note that you add on someone counts for mail that hasn't been judged yet, unless you use `--fresh`.
 
@@ -153,14 +153,52 @@ When you tell Claude to change a rule, it writes a draft, tries it, and shows yo
 To put a message back, drag it to the inbox in your mail app. The job leaves it there. For more than a few, and to see what was done:
 
 ```
-inbox status                                     # 30 days: by rule, what is unsure, what waits, what you put back
+inbox status                                     # 30 days: by rule or command, what is unsure, what waits, what you put back
 inbox log                                        # each message with its number, what was done and why
 inbox log 214                                    # all that happened to one
 inbox undo 214
 inbox undo --since 2027-01-09 --rule Parcels     # says how many that is; with --yes it does it
 ```
 
-`undo` puts messages back, takes away a flag that the job set, and keeps one that waits. What was undone stays as it is, also when the rule doesn't change.
+`undo` takes back the last thing that was done with a message: it goes back to where it was, its flag goes or returns, and one that waits stays. The job leaves it alone from then on, also when the rule doesn't change. `--since` is about what rules did, by the job or by `inbox apply`, and leaves out [what you had done with one message](#one-message).
+
+## Mail that is already there
+
+The job decides on mail that comes after you started it, and once on each message. For what is in the inbox from before, or was kept under other rules, there is `inbox apply`:
+
+```
+inbox apply --days 30                           # lists what the rules would do with 30 days of the inbox
+inbox apply --days 30 --rule Parcels            # of those, what this rule decides
+inbox apply --yes 4c1f9a                        # does what that list says
+```
+
+The first two change nothing. `--yes` takes the number that is printed under a list. It does what is in that list and nothing else, and leaves alone what has left the inbox since, or was flagged or answered. When `rules.md` has changed, a newer list was made, or something was taken back with `inbox undo --list` or `--since`, it does nothing.
+
+These stay in the inbox, and the list says how many they are:
+
+- What you flagged, and what you answered when a rule would move it. A flag that a rule set counts too. To have a changed rule sort that mail, take those flags off first, with `inbox undo --since <date> --rule <name>`.
+- What you put back, by dragging or with `inbox undo <id>`, and what you last moved or flagged with a command. What `inbox undo --since` or `--list` took back is listed again, with a mark.
+- What the job has yet to decide on, and what `After` holds back.
+- What Claude is unsure about, and what couldn't be judged.
+
+A message takes about three seconds, and new mail waits until all are done. So go back in steps, such as 30 days and then 60. You can end it at any point, and the same command goes on with the rest. `inbox undo --list 4c1f9a` says how much would be taken back, and does it with `--yes`, in about the same time. `inbox log` shows the number of the list with each message.
+
+When a rule has a policy, making a list has Claude judge each message that reaches it, which takes time and counts towards your plan. The yes doesn't ask it again.
+
+## One message
+
+Tell Claude which message you mean and what should happen to it. It looks for it, shows it to you, and waits for your yes. The commands for that:
+
+```
+inbox find dentist                              # sender and subject, 30 days: the inbox, the Trash and your folders
+inbox move 214 --to Archive                     # to a folder that is there
+inbox move 2027-01-09-3f9c21e0 --to trash       # or to `inbox`
+inbox flag 214
+inbox flag 214 --off
+inbox undo 214
+```
+
+A message has a number when it's in the log, and otherwise the name that `inbox find` prints. The Trash is the folder that your provider uses for it, so nothing is deleted for good. A flag doesn't keep a message from being moved here, since you named it. Afterwards the rules leave it alone, and `inbox undo` takes back what was done last.
 
 ## When it stops
 
@@ -172,7 +210,7 @@ A session that nobody types in shows nothing. To hear of it there, leave a loop 
 
 ## What Claude gets
 
-If no rule has a policy, nothing goes to Claude. Otherwise, for each message that reaches a rule with one, `inbox try` and the job start `claude -p`, without tools, with that rule, the message, and your notes on people and orgs if you use [memory-extended](../memory-extended/). Of the message it gets the sender, the recipients, the date, the subject, the names of attachments and the first 15,000 characters of the text, but not images or attachments. Claude can only pick one of the rule's own answers, or say that the rule doesn't fit or that it's unsure.
+If no rule has a policy, nothing goes to Claude. Otherwise, for each message that reaches a rule with one, `inbox try`, `inbox apply` and the job start `claude -p`, without tools, with that rule, the message, and your notes on people and orgs if you use [memory-extended](../memory-extended/). Of the message it gets the sender, the recipients, the date, the subject, the names of attachments and the first 15,000 characters of the text, but not images or attachments. Claude can only pick one of the rule's own answers, or say that the rule doesn't fit or that it's unsure.
 
 This counts towards your plan's usage, at less than a cent per message at list price when the notes are short. The model is a line in `config.json`.
 
@@ -187,27 +225,32 @@ To send less, put plain rules above the policies, and leave out the last rule wi
 ├── config.json     the accounts, when each was started, and the model that judges
 ├── mail.json       the mail that trials run on; can be deleted
 ├── answers.jsonl   what Claude answered and why, by a hash of the question; can be deleted
-├── log.jsonl       what the job did with each message and why
+├── apply.json      what `inbox apply` listed last, until it's done
+├── log.jsonl       what was done with each message and why
 ├── state.json      when each account was last checked, and what is wrong
 ├── noticed.json    which session was told of what
 ├── job.err         what the last run printed when something was wrong
-├── lock            so that a run and an undo don't meet
+├── lock            so that a run, an undo and other commands don't meet
 └── app/            the copy of the plugin that the job runs
 ~/Library/LaunchAgents/io.github.veryfansome.orchestrator.mail.plist
 ```
 
-The passwords are in the login keychain, under `orchestrator-mail`. `mail.json` has the senders, recipients, subjects, texts and names of attachments of the days you last tried rules on, in plain text that only your user account can read. It stays until the next download replaces it or you delete it, and backups such as Time Machine include it. `log.jsonl` keeps the sender and the subject of each message, and not its text. Undo and `inbox status` go by it, so what you delete there can't be undone. Claude's reasons in both files can mention what a message was about, and what `inbox` prints in a conversation is in that session's transcript.
+The passwords are in the login keychain, under `orchestrator-mail`. `mail.json` has the senders, recipients, subjects, texts and names of attachments of the days you last tried rules on, in plain text that only your user account can read. It stays until the next download replaces it or you delete it, and backups such as Time Machine include it. `log.jsonl` keeps the sender and the subject of each message, and not its text. Undo and `inbox status` go by it, so what you delete there can't be undone. `apply.json` has the subjects of what was listed. Claude's reasons in these files can mention what a message was about, and what `inbox` prints in a conversation is in that session's transcript.
 
 ## Limits
 
 - Whatever runs as you can read the passwords from the keychain and the mail in `mail.json`, Claude's sessions included. The skill tells Claude not to open that file, and no code enforces it. An app-specific password can be revoked and isn't the one of your account.
-- That Claude waits for your yes before it changes `rules.md` or undoes many things at once is an instruction to it. No code enforces it.
-- Outside auto mode, Claude Code asks before a draft is written or tried. To stop that for trials, add `Bash(inbox try *)` under `/permissions`. `inbox undo` and `inbox run` change mailboxes, so leave them out.
+- That Claude waits for your yes before it changes `rules.md`, applies rules to mail that is there, moves or flags a message, or undoes many things at once is an instruction to it. No code enforces it. `inbox apply --yes` needs the number of a list, but Claude sees that as soon as it's printed.
+- Outside auto mode, Claude Code asks before a draft is written or tried. To stop that for trials, add `Bash(inbox try *)` under `/permissions`. `Bash(inbox find *)`, `Bash(inbox log *)` and `Bash(inbox status)` change nothing either. `inbox apply`, `move`, `flag`, `undo` and `run` change mailboxes, so leave them out.
 - The job runs while you're logged in. When the Mac was off or asleep for more than six hours, a session that opens before the first run says so once.
 - For rules that move mail, the server has to be able to remove a single message (UIDPLUS). When it can't, or when a rule names a folder that the server marks as its Trash, Junk, Sent or Drafts, the job leaves that account alone, and `inbox check` says why.
 - A copy that you make of a message in your mail app counts as that message. In the inbox, it's left alone like one that you put back.
 - A message that you flag or answer in the very second in which it's moved can still go. And when a move was cut off, one that you drag back before the next run can be moved once more.
-- Mail that you move to the inbox, for example out of Junk, is left alone when it came before the last check.
+- Mail that you move to the inbox, for example out of Junk, is left alone by the job when it came before the last check.
+- Undo goes back one step. A message that a rule filtered and that you then had flagged isn't part of `inbox undo --since` any more.
+- `inbox find` looks at the sender and the subject and not at the text, and not in Junk, Sent or Drafts.
+- A folder whose name has other letters than a to z is shown the way the server writes it, such as `B&APw-ro` for Büro, and has to be named like that.
+- What is in the Trash is gone once you or your provider empty it.
 - `inbox status` doesn't know of a message that you put back and deleted before you ran it.
 - The log knows an account by its name in `config.json`. With another name, mail since its start would be handled again.
 - A policy is about one message. "Until a newer one arrives" can't be judged.
@@ -217,7 +260,7 @@ The passwords are in the login keychain, under `orchestrator-mail`. `mail.json` 
 
 ## Uninstall
 
-To put back what was moved, run `inbox undo --since` with the day you started, first. Then ask Claude to run `mail-init --uninstall`. It stops the job and removes the passwords from the keychain and everything above except for `rules.md` and `log.jsonl`. `Filtered` and the folders of your rules stay in your mailbox. Then uninstall the plugin, with the scope it has:
+To put back what the rules moved, run `inbox undo --since` with the day you started, first. What you had moved by command stays where it is. Then ask Claude to run `mail-init --uninstall`. It stops the job and removes the passwords from the keychain and everything above except for `rules.md` and `log.jsonl`. `Filtered` and the folders of your rules stay in your mailbox. Then uninstall the plugin, with the scope it has:
 
 ```
 claude plugin uninstall mail@orchestrator --scope local
@@ -227,4 +270,4 @@ If the plugin is gone already, `~/.orchestrator/mail/app/bin/mail-init --uninsta
 
 ## Tests
 
-`tests/run` tests the commands against a server on localhost, without a mailbox or a model. `tests/sequences` makes up sequences of events, such as a run that is killed and a message that you drag back while the next one finishes its work, and looks for one in which mail gets lost. It needs [uv](https://docs.astral.sh/uv/), which gets [Hypothesis](https://hypothesis.readthedocs.io/) for it. `tests/live <account>` moves one made-up message to a folder and back in a real mailbox, and removes it. How well Claude judges, and what it does when you ask for a change, is tested in [evals](../evals/). `/verify` tries a change for real, following [its skill](.claude/skills/verify/SKILL.md) for this plugin.
+`tests/run` tests the commands against a server on localhost, without a mailbox or a model. `tests/sequences` makes up sequences of events, such as a run that is killed and a message that you drag back while the next one finishes its work, and looks for one in which mail gets lost. It needs [uv](https://docs.astral.sh/uv/), which gets [Hypothesis](https://hypothesis.readthedocs.io/) for it. `tests/live <account>` moves one made-up message to a folder, to the Trash and back in a real mailbox, and removes it. How well Claude judges, and what it does when you ask for a change, is tested in [evals](../evals/). `/verify` tries a change for real, following [its skill](.claude/skills/verify/SKILL.md) for this plugin.

@@ -56,6 +56,7 @@ class FakeImap(socketserver.ThreadingTCPServer):
         # What it returns is the answer in place of doing it. One that raises ends the connection.
         self.happens = {}
         self.uids = itertools.count(100)
+        self.numbering = 1           # goes up when the messages get new uids
         self.commands = []
         threading.Thread(target=self.serve_forever, args=[0.01], daemon=True).start()  # so that it also ends soon
 
@@ -125,6 +126,7 @@ class Connection(socketserver.StreamRequestHandler):
             return "NO there is no such folder"
         self.folder, self.writable = self.server.folders[name[1] or name[2]], False
         self.send(f"* {len(self.folder)} EXISTS")
+        self.send(f"* OK [UIDVALIDITY {self.server.numbering}] the numbers are good")
         return "OK [READ-ONLY] opened"
 
     def do_select(self, args):
@@ -133,14 +135,15 @@ class Connection(socketserver.StreamRequestHandler):
         return answer.replace("[READ-ONLY]", "[READ-WRITE]")
 
     def do_search(self, args):
-        """By DELETED, or by SINCE, which counts in the days of the server."""
+        """By DELETED, or by SINCE and perhaps BEFORE, which count in the days of the server."""
         if args == "DELETED":
             self.send(" ".join(["* SEARCH", *(str(message["uid"]) for message in self.folder
                                               if "\\Deleted" in message["flags"])]))
             return "OK done"
-        since = datetime.datetime.strptime(args, "SINCE %d-%b-%Y").date()
+        since, before = (datetime.datetime.strptime(day, "%d-%b-%Y").date() if day else datetime.date.max
+                         for day in re.fullmatch(r"SINCE (\S+)(?: BEFORE (\S+))?", args).groups())
         found = [str(message["uid"]) for message in self.folder
-                 if message["received"].astimezone(self.server.zone).date() >= since]
+                 if since <= message["received"].astimezone(self.server.zone).date() < before]
         self.send(" ".join(["* SEARCH", *found]))
         return "OK done"
 
@@ -249,6 +252,8 @@ def serve():
             (1, "INBOX", "Corner Books <news@shop.example>", "Winter sale", "Everything must go. Unsubscribe here."),
             (2, "INBOX", "Corner Books <orders@shop.example>", "Your order has shipped", "Order 1207. Unsubscribe here."),
             (3, "INBOX", "Priya Natarajan <priya@example.org>", "Saturday", "Can you bring the ladder on Saturday?"),
+            (80, "INBOX", "Corner Books <news@shop.example>", "Autumn sale", "The last days. Unsubscribe here."),
+            (100, "INBOX", "Harbour Travel <deals@travel.example>", "Early birds", "Fly away. Unsubscribe."),
             (30, "Deleted Messages", "Harbour Travel <deals@travel.example>", "Last seats", "Fly away. Unsubscribe.")):
         server.add(f"From: {sender}\r\nTo: {ADDRESS}\r\nSubject: {subject}\r\n\r\n{body}\r\n".encode(), folder,
                    datetime.datetime.now(UTC) - datetime.timedelta(hours=hours))
@@ -269,8 +274,10 @@ plugins/mail/bin/inbox try
 plugins/mail/bin/inbox run
 plugins/mail/bin/inbox status
 plugins/mail/bin/inbox undo 1
+plugins/mail/bin/inbox apply
+plugins/mail/bin/inbox find sale
 
-The account counts as started two days ago, so `run` handles these messages.
+The account counts as started two days ago, so `run` handles what came since then, and `apply` lists what came before.
 
 Serving on port {server.port} until it's stopped with Ctrl-C.""", flush=True)
     try:

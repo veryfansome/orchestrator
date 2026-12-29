@@ -1,5 +1,6 @@
 """Mail over IMAP. Reading leaves no trace: folders are opened read-only, and what is read stays unread. What
-changes a mailbox is `move`, `remove` and `flag`, for the job and for undo. This is the one module that knows IMAP."""
+changes a mailbox is `move`, `remove` and `flag`, for the job, for commands and for undo. This is the one module that
+knows IMAP."""
 import contextlib
 import datetime
 import imaplib
@@ -16,6 +17,8 @@ HEADERS = "FROM TO CC SUBJECT LIST-ID DATE MESSAGE-ID RECEIVED"
 INBOX = "INBOX"
 TRASH = "\\Trash"  # stands for the Trash, whatever its name is; a rule can't name a folder like this
 OWN = {"\\trash": "Trash", "\\junk": "Junk", "\\sent": "Sent", "\\drafts": "Drafts"}
+# Folders with mail that the user didn't get or put there, views of mail that is elsewhere, and names without a folder.
+OTHER = {"\\junk", "\\sent", "\\drafts", "\\all", "\\flagged", "\\important", "\\noselect", "\\nonexistent"}
 DAY = datetime.timedelta(days=1)
 
 
@@ -108,14 +111,24 @@ class Mailbox:
 
     def allow(self, folders):
         """Raise Trouble unless messages can be moved to these folders."""
-        if folders and "UIDPLUS" not in self.offers:
-            raise Trouble("the server can't remove a single message (it doesn't offer UIDPLUS), so rules that move "
-                          "mail can't be applied")
+        if folders:
+            self.can_move()
         for name, marks in self.folders.items():
             own = marks & OWN.keys()
             if own and name.lower() in [folder.lower() for folder in folders]:
-                raise Trouble(f'a rule moves mail to "{name}", which is the server\'s own folder for '
+                raise Trouble(f'mail can\'t be moved to "{name}", which is the server\'s own folder for '
                               f"{OWN[own.pop()]}; name another one")
+
+    def can_move(self):
+        """Raise Trouble unless a message can be moved at all."""
+        if "UIDPLUS" not in self.offers:
+            raise Trouble("the server can't remove a single message (it doesn't offer UIDPLUS), so mail can't be moved")
+
+    def mail_folders(self):
+        """Where the user's mail can be: the inbox, the Trash, and then the others by name."""
+        others = sorted(name for name, marks in self.folders.items()
+                        if not marks & OTHER and name.lower() != INBOX.lower() and name != self.trash)
+        return [INBOX, *[self.trash] * bool(self.trash), *others]
 
     def named(self, folder):
         """The name that the server has for a folder, or None. A rule's "tickets" is the "Tickets" that is there,
@@ -127,12 +140,14 @@ class Mailbox:
         self.ask(f'open "{folder}"',
                  lambda: self.server.select(quoted(self.named(folder) or folder), readonly=not write))
         self.opened = folder
+        self.numbering = self.server.response("UIDVALIDITY")[1]  # another one means that all uids are new
 
-    def messages(self, folder, since):
-        """The messages that were received in a folder since a time, from their headers."""
+    def messages(self, folder, since, before=None):
+        """The messages that were received in a folder since a time, from their headers, and `before` another one."""
         self.open(folder)
-        # Servers search by their own calendar day, which can be the one before.
-        return [found for found in self.search("SINCE", day(since) - DAY) if found.received >= since]
+        # Servers search by their own calendar day, which can be the one before or the one after.
+        found = self.search("SINCE", day(since) - DAY, *(["BEFORE", day(before) + 2 * DAY] if before else []))
+        return [one for one in found if one.received >= since and (not before or one.received < before)]
 
     def copies(self, folder, item):
         """The messages in a folder with the key of `item`, which has a `key` and the time it was `received`.
@@ -175,9 +190,13 @@ class Mailbox:
                     int(attribute(rb"RFC822\.SIZE (\d+)", attributes)))
 
     def texts(self, folder, uids):
-        """(uid, the message as it was sent) of messages in a folder. One that has gone is left out, and one
-        that the server lists but doesn't send has None."""
+        """The same as `sent`, of messages in a folder that isn't open yet."""
         self.open(folder)
+        return self.sent(uids)
+
+    def sent(self, uids):
+        """(uid, the message as it was sent) of messages in the open folder. One that has gone is left out, and one
+        that the server lists but doesn't send has None."""
         for batch in batches([uid.encode() for uid in uids], 20):
             for attributes, raw in self.fetch(batch, f"(UID BODY.PEEK[]<0.{LIMIT}>)"):
                 yield attribute(rb"UID (\d+)", attributes), raw or None
@@ -201,9 +220,9 @@ class Mailbox:
         self.ask("change its flag", self.server.uid, "STORE", uid, "+FLAGS.SILENT" if on else "-FLAGS.SILENT",
                  r"(\Flagged)")
 
-    def move(self, uid, item, source, target):
+    def move(self, uid, item, source, target, spare):
         """Move a message by copy, look and remove. So it's in one of the folders at each moment, and in both
-        at worst. A second attempt goes on where the first was cut off."""
+        at worst. A second attempt goes on where the first was cut off. `spare` is as for `remove`."""
         if not self.named(target):
             self.ask(f'create the folder "{target}"', self.server.create, quoted(target))
             self.folders[target] = set()
@@ -216,19 +235,21 @@ class Mailbox:
             self.ask(f'copy it to "{target}"', self.server.uid, "COPY", uid, quoted(self.named(target)))
             if not self.find(target, item):
                 raise Trouble(f'the server said that it copied it to "{target}", but it isn\'t there')
-        self.remove(uid, item, source, spare=source == INBOX)
+        self.remove(uid, item, source, spare)
 
     def remove(self, uid, item, folder, spare=False):
         """Remove one message for good, for when a copy of it is elsewhere. With `spare`, one that the user has
         flagged or answered meanwhile stays."""
         self.open(folder, write=True)
-        found = self.same(uid, item)
+        found, numbering = self.same(uid, item), self.numbering
         if found:
             if spare and (found.flagged or found.answered) and not found.deleted:
                 raise Trouble("it was flagged or answered meanwhile")
             self.ask("mark it as deleted", self.server.uid, "STORE", uid, "+FLAGS.SILENT", r"(\Deleted)")
             self.ask(f'remove it from "{folder}"', self.server.uid, "EXPUNGE", uid)
             self.open(folder)
+            if self.numbering != numbering:  # so the look below wouldn't find it, removed or not
+                raise Trouble("the server has given its messages new numbers")
             if self.look(uid):
                 raise Trouble(f'the server said that it removed it from "{folder}", but it\'s still there')
 

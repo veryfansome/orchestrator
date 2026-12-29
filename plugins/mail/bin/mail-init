@@ -37,7 +37,7 @@ PROVIDERS = {"icloud.com": ICLOUD, "me.com": ICLOUD, "mac.com": ICLOUD, "gmail.c
 ADDRESS = re.compile(r"[\w.+'-]+@([\w-]+(?:\.[\w-]+)+)", re.A)
 HOST = re.compile(r"[\w.-]+(:\d+)?", re.A)
 
-FILES = ("config.json", "answers.jsonl", "draft.md", "mail.json", "state.json", "noticed.json", "job.err")
+FILES = ("config.json", "answers.jsonl", "draft.md", "mail.json", "apply.json", "state.json", "noticed.json", "job.err")
 
 
 def domain(address):
