@@ -148,6 +148,22 @@ class UndoTest(RunTest):
         self.assertIn("So 1 message there can't be taken back now.", self.inbox("undo", 1, exit=1))
         self.assertEqual((self.last("Winter sale")["outcome"], self.where()), ("filter", ([], ["Winter sale"])))
 
+    def test_a_flag_when_the_server_numbers_its_messages_anew(self):
+        self.write("rules.md", "## Ann\n- From: ann@example.org\n- Do: flag\n")
+        self.add("Hello", sender="Ann <ann@example.org>")
+        self.add("Lunch", flags=["\\Flagged"])
+        self.apply()
+        hello, lunch = self.server.folders["INBOX"]
+
+        def swap(_):
+            hello["uid"], lunch["uid"] = lunch["uid"], hello["uid"]
+        self.server.happens["SELECT"] = swap
+        self.assertIn("not taken back: the server has given its messages new numbers", self.inbox("undo", 1, exit=1))
+        self.assertEqual((hello["flags"], lunch["flags"]), ({"\\Flagged"}, {"\\Flagged"}))
+        self.server.happens.clear()
+        self.inbox("undo", 1)
+        self.assertEqual((hello["flags"], lunch["flags"]), (set(), {"\\Flagged"}))
+
     def test_a_flag_that_a_policy_set(self):
         self.write("rules.md", SALE + NEWS)
         self.claude(["", "flag"])

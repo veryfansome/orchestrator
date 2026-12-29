@@ -29,6 +29,18 @@ Run it in the background. It serves a few invented messages and prints the lines
 - The stand-in for `claude` answers as `claude.json` in that home says. Claude isn't logged in under another `HOME`, so the real one can't be tried there.
 - Stop the server when you're done. Its folder is a temporary one of the system and can stay. Don't delete it by way of `$HOME`: where that isn't set as printed, it's the user's own home.
 
+## Whether mail can get lost
+
+```
+plugins/mail/tests/sequences                  # about a minute, with uv
+```
+
+Run it when something changes in how mail is moved, undone or logged, or in what tells one message from another. It makes up sequences of runs, undos, kills, refusals and what the user does meanwhile, and prints the shortest one it finds in which something is wrong.
+
+- That can be the code, or what the script expects. Decide which by what the README promises. When it's the code, add the sequence to `tests/test_run.py` or `tests/test_undo.py` as well, where it's tried each time.
+- It finds only what is among its steps. For a new way to move or undo mail, add a step or a check.
+- After a change to the script, put a bug back in a copy of the plugin and see that it's found, such as `if original:` in `settle`. A script that finds nothing looks the same as code that has nothing wrong.
+
 ## A real server
 
 `plugins/mail/tests/live <account>` puts one made-up message into the inbox of an account that is set up, moves it with the plugin's own code, and removes it again. It uses the user's real mailbox and keychain, so run it only when they allow it, for a change to how mail is moved or for a provider that is new.
