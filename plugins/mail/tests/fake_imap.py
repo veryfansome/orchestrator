@@ -234,10 +234,11 @@ class Connection(socketserver.StreamRequestHandler):
 
 
 def headers(raw, wanted):
-    """The header lines with these names, as they are in the message."""
+    """The header lines with these names, which are written as they were asked for. iCloud does that."""
     head = re.split(rb"\r?\n\r?\n", raw, maxsplit=1)[0] + b"\r\n"
     lines = re.findall(rb"[^\n]*\n(?:[ \t][^\n]*\n)*", head)
-    return b"".join(line for line in lines if line.partition(b":")[0].lower() in wanted) + b"\r\n"
+    parts = [line.partition(b":") for line in lines]
+    return b"".join(name.upper() + b":" + value for name, _, value in parts if name.lower() in wanted) + b"\r\n"
 
 
 def serve():

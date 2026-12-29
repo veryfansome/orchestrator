@@ -102,6 +102,8 @@ class KeyTest(unittest.TestCase):
     def test_it_is_the_same_each_time_and_differs_with_each_of_its_lines(self):
         self.assertRegex(self.key(), "^[0-9a-f]{32}$")
         self.assertEqual(self.key(), self.key(To="ann@example.org", X_Seen="yes"))
+        as_asked = "".join(f"{name.upper()}: {value}\n" for name, value in self.HEADERS.items())
+        self.assertEqual(self.key(), message(as_asked + "\nHi").key)
         others = [self.key(**changed) for changed in (
             {}, {"Message_ID": "<2@example.com>"}, {"From": "b@example.com"}, {"Date": "Sat, 9 Jan 2027 07:48:31 +0000"},
             {"Subject": "Winter\n tale"}, {"Subject": None}, {"Received": "from a.example\n by mx.example.com id 2"})]

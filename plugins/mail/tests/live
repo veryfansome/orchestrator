@@ -34,7 +34,7 @@ MESSAGE = Message("", INBOX, "", RECEIVED, RAW.partition(b"\r\n\r\n")[0])
 
 class Checks:
     def __init__(self, mailbox):
-        self.mailbox, self.bad = mailbox, 0
+        self.mailbox, self.bad, self.lost = mailbox, 0, False
 
     def check(self, what, fine, seen=""):
         print(f"{'ok ' if fine else 'BAD'}  {what}" + ("" if fine else f": {seen}"))
@@ -66,6 +66,9 @@ class Checks:
     def run(self):
         sent = self.mailbox.server.append
         self.mailbox.ask("take the message", sent, INBOX, None, f'"{RECEIVED:%d-%b-%Y %H:%M:%S} +0000"', RAW)
+        if not self.mailbox.find(INBOX, MESSAGE):
+            self.lost = True
+            raise Trouble("it was put into the inbox and can't be found there")
         self.check("it's in the inbox with the date it was given", self.as_it_is(INBOX)[0] == RECEIVED, self.as_it_is(INBOX))
         self.move(INBOX, FOLDER)
         uid = self.mailbox.find(FOLDER, MESSAGE)
@@ -77,10 +80,14 @@ class Checks:
             self.check("it left nothing in the Trash", not self.mailbox.copies(self.mailbox.trash, MESSAGE), "it's there")
 
     def clean_up(self):
+        if self.lost:
+            print('     So it has to be deleted by hand: "A made-up message, removed again in a moment", '
+                  f"received {RECEIVED:%Y-%m-%d %H:%M} UTC")
         for folder in (INBOX, FOLDER):
             for copy in self.mailbox.copies(folder, MESSAGE):
                 self.mailbox.remove(copy.uid, MESSAGE, folder)
-            self.check(f"nothing of it is left in {folder}", not self.mailbox.copies(folder, MESSAGE), "it's still there")
+            if not self.lost:
+                self.check(f"nothing of it is left in {folder}", not self.mailbox.copies(folder, MESSAGE), "it's still there")
         if FOLDER in self.mailbox.folders:
             self.mailbox.open(INBOX)  # a server can refuse to delete the folder that is open
             for what, command in (("unsubscribe", self.mailbox.server.unsubscribe), ("delete", self.mailbox.server.delete)):
