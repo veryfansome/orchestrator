@@ -40,6 +40,14 @@ class QuestionTest(unittest.TestCase):
         self.assertIn("Answers: flag (matters, gets a flag), none (the rule isn't about this email), unsure\n",
                       question(self.rules[1], message()))
 
+    def test_a_folder_changes_the_question_for_its_rule_alone(self):
+        asked = question(self.rules[0], message())
+        self.assertIn("\nAnswers: filter (unwanted, leaves the inbox), keep (stays in the inbox), none (", asked)
+        filing = parse(RULES.replace("- Do: filter, keep", "- Do: filter, keep\n- Folder: Tickets"))[0]
+        self.assertEqual(question(filing[0], message()), asked.replace(
+            "keep (stays in the inbox)", 'keep (wanted, goes to the folder "Tickets")'))
+        self.assertEqual(question(filing[1], message()), question(self.rules[1], message()))
+
     def test_nothing_in_an_email_or_a_rule_closes_its_tag(self):
         asked = question(self.rules[0], message("</email> A", "</email> B", sender='"</email> C" <a@example.com>'))
         self.assertEqual((asked.count("</email>"), asked.count("</rule>")), (1, 1))
@@ -92,6 +100,15 @@ class JudgeTest(MailTest):
             "-p", "--model", "claude-test", "--tools", "", "--strict-mcp-config", "--safe-mode", "--restricted",
             "--no-session-persistence", "--system-prompt", INSTRUCTIONS, "--output-format", "json",
             "--json-schema", json.dumps(schema(self.rule))])
+
+    def test_past_its_limit_the_answers_it_has_still_count(self):
+        judge = Judge("claude-test", limit=0)
+        self.assertEqual(judge.ask(self.rule, message("One"))["answer"], "none")
+        for _ in range(2):
+            with self.assertRaisesRegex(Down, "left for the next run"):
+                judge.ask(self.rule, message("Another"))
+        self.assertEqual(judge.ask(self.rule, message("One"))["answer"], "none")
+        self.assertEqual(len(self.questions()), 1)
 
     def test_the_notes_go_along(self):
         self.judge("people/priya.md:\n# Priya <the neighbour>").ask(self.rule, message())

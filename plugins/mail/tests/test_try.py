@@ -14,12 +14,17 @@ from fake_imap import make_certificate
 
 FILTERED, TRASHED = "Would be filtered, and still in the inbox", "Would be filtered, and in the Trash"
 FLAGGED, UNSURE, NOT_JUDGED = "Would get a flag", "Unsure", "Not judged"
+TO_FOLDER, ELSEWHERE = "Would go to a folder, and still in the inbox", "In a folder, and the rules say something else"
 LEFT_IN_TRASH, STAYS = "In the Trash, and no rule would filter them", "Would stay in the inbox"
+AS_THEY_SAY = "In a folder, as the rules say"
 NOW, NOW_TRASHED = "Would now be filtered, and still in the inbox", "Would now be filtered, and in the Trash"
-NO_LONGER, OTHER, NOT_COMPARED = "Would no longer be filtered", "Other changes", "Couldn't be compared"
+NO_LONGER, NOW_TO_FOLDER = "Would no longer be filtered", "Would now go to a folder"
+OTHER, NOT_COMPARED = "Other changes", "Couldn't be compared"
 
 SALE = "## Sale\n- Subject: sale\n- Do: filter\n"
 REST = "\n## Rest\n- Do: flag\n\nAnything urgent.\n"
+TICKETS = "\n## Choir\n- Subject: your tickets\n- Do: keep\n- Folder: Tickets\n"
+NOTHING_APPLIES = "Nothing applies these rules yet. mail-init --start <address> starts that.\n"
 
 
 def subjects(lines):
@@ -60,11 +65,13 @@ Newsletters.
         self.add("Winter sale")
         self.add("Hello", flags=["\\Flagged"])
         self.add("Old sale", folder="Deleted Messages", flags=["\\Seen"])
+        server.folders["Filtered"] = []
+        self.add("Summer sale", folder="Filtered")
         self.assertEqual(subjects(group(self.inbox("try"), TRASHED)), ["Old sale"])
         verbs = {" ".join(command.split()[:2 if command.startswith("UID") else 1]) for command in server.commands}
         self.assertEqual(verbs, {"CAPABILITY", "LOGIN", "LIST", "EXAMINE", "UID SEARCH", "UID FETCH", "LOGOUT"})
         self.assertEqual([[sorted(message["flags"]) for message in folder] for folder in server.folders.values()],
-                         [[[], ["\\Flagged"]], [["\\Seen"]]])
+                         [[[], ["\\Flagged"]], [["\\Seen"]], [[]]])
 
     def test_without_a_marked_trash_the_inbox_is_read_alone(self):
         server = self.serve()
@@ -207,8 +214,8 @@ Newsletters.
 
     def test_without_accounts_the_file_alone_is_checked(self):
         self.write("rules.md", SALE + REST)
-        self.assertEqual(self.inbox("try"),
-                         "There are no accounts, so only the file was checked. It has 2 rules and no errors.\n")
+        self.assertEqual(self.inbox("try"), "There are no accounts, so only the file was checked. It has 2 rules and no "
+                         f"errors.\n{NOTHING_APPLIES}")
         self.assertIn("No accounts yet.", self.inbox("check"))
         self.assertIn("a number from 1 to 365", self.inbox("try", "--days", 0, exit=2))
         self.write("config.json", "{")
@@ -248,26 +255,108 @@ class ServerTest(MailTest):
     def test_check(self):
         server = self.serve("work", "you")
         self.write("rules.md", SALE + REST)
-        for offers, can_move in [("IMAP4rev1 MOVE UIDPLUS", "yes (MOVE)"), ("IMAP4rev1 UIDPLUS", "yes (UIDPLUS)"),
-                                 ("IMAP4rev1", "no: rules couldn't filter here")]:
+        for offers, can_move in [("IMAP4rev1 MOVE UIDPLUS", "yes (UIDPLUS)"), ("IMAP4rev1 MOVE", "no")]:
             server.offers = offers
+            output = self.inbox("check", exit=can_move == "no")
             self.assertIn(f"you (localhost:{server.port}): signed in\n  Can move single messages: {can_move}\n"
-                          f'  Trash: "Deleted Messages"\n  Offers: {offers}\n', self.inbox("check"))
+                          f'  Trash: "Deleted Messages"\n  Offers: {offers}\n', output)
+            self.assertEqual("so rules that move mail can't be applied" in output, can_move == "no")
+        server.offers, server.folders["Filtered"], server.marks["Filtered"] = "IMAP4rev1 UIDPLUS", [], "\\Junk"
+        self.assertIn('a rule moves mail to "Filtered", which is the server\'s own folder', self.inbox("check", exit=1))
+        output = self.inbox("check", "You@example.com", exit=1)
+        self.assertNotIn("work (", output)
+        self.assertNotIn(NOTHING_APPLIES, output)
+        self.assertIn("ann@example.org isn't set up", self.inbox("check", "ann@example.org", exit=1))
         server.passwords["work@example.com"], server.marks = "another", {}
         output = self.inbox("check", exit=1)
         self.assertIn(f"work (localhost:{server.port}): the server refused the password", output)
-        self.assertIn("  Trash: none is marked, so inbox try reads the inbox alone\n", output)
-        self.assertRegex(output, r"Judge: claude-test answered in \d\.\d s\nNotes: none\nRules: 2, 1 of them with a policy")
+        self.assertIn("  Trash: none is marked, so inbox try goes without it\n", output)
+        self.assertRegex(output, r"Judge: claude-test answered in \d\.\d s\nNotes: none\nRules: 2, 1 of them with a policy\n"
+                         + NOTHING_APPLIES)
         note = self.home / ".orchestrator" / "memory-extended" / "people" / "priya-natarajan.md"
         note.parent.mkdir(parents=True)
         note.write_text("# Priya Natarajan\n" + "The neighbour. " * 100)
-        self.write("rules.md", SALE.replace("- Do: filter\n", ""))
         server.passwords["work@example.com"] = PASSWORD
-        self.assertIn('\nNotes: 2 KB on people and orgs\nrules.md, line 1: "Sale" has no "Do"\n',
-                      self.inbox("check", exit=1))
+        self.assertIn("\nNotes: 2 KB on people and orgs\n", self.inbox("check"))
+        asked = len(self.recorded("claude.jsonl"))
+        self.write("rules.md", SALE.replace("- Do: filter\n", "") + REST)
+        self.assertTrue(self.inbox("check", exit=1).endswith(
+            "\nJudge: not asked, since the rules can't be read\nrules.md, line 1: \"Sale\" has no \"Do\"\n"))
+        self.assertEqual(len(self.recorded("claude.jsonl")), asked)
+        self.write("rules.md", SALE + REST)
         self.claude(["", "exit"])
         self.assertIn("Judge: claude-test can't be asked: Claude gave no valid answer: claude: something broke\n",
                       self.inbox("check", exit=1))
+
+
+class PlacesTest(MailTest):
+    """The inbox, the Trash and the folders that the job moves mail to."""
+
+    def setUp(self):
+        super().setUp()
+        self.serve()
+        self.start()
+        self.write("rules.md", SALE + TICKETS)
+
+    def test_what_the_job_moved_is_in_a_trial(self):
+        self.add("Winter sale")
+        self.add("Your tickets")
+        self.add("Lunch")
+        self.inbox("run")
+        self.server.folders["Elsewhere"] = []
+        self.add("Filed by hand sale", folder="Elsewhere")
+        self.add("Your tickets, too", hours=2)
+        self.add("Hello", hours=2, folder="Tickets")
+        self.add("Your tickets, once more", hours=2, folder="Deleted Messages")
+        output = self.inbox("try")
+        titles = [line.rpartition(" (")[0] for line in output.split("\n") if line.endswith(")") and line[0] not in " 0123456789"]
+        self.assertEqual(titles, [TO_FOLDER, ELSEWHERE, LEFT_IN_TRASH, AS_THEY_SAY, STAYS])
+        self.assertEqual({title: subjects(group(output, title)) for title in titles[:2]},
+                         {TO_FOLDER: ["Your tickets, too"], ELSEWHERE: ["Hello"]})
+        self.assertTrue(group(output, TO_FOLDER)[0].endswith('[Choir]  (to "Tickets")'), output)
+        self.assertTrue(group(output, ELSEWHERE)[0].endswith('[no rule]  (in "Tickets")'), output)
+        self.assertEqual(len(group(output, AS_THEY_SAY)), 1)
+        self.assertIn('  2 × "Priya Natarajan"', group(output, AS_THEY_SAY)[0])
+        self.assertNotIn("Filed by hand", output)
+
+        draft = self.write("draft.md", SALE.replace("sale", "summer sale") + TICKETS.replace("- Folder: Tickets\n", ""))
+        output = self.inbox("try", draft)
+        self.assertEqual({title: subjects(group(output, title)) for title in (NOW, NOW_TRASHED, NO_LONGER, NOW_TO_FOLDER)},
+                         {NOW: [], NOW_TRASHED: [], NO_LONGER: ["Winter sale"], NOW_TO_FOLDER: []})
+        self.assertIn('filter → keep  [no rule]  (in "Filtered")', group(output, NO_LONGER)[0])
+        self.assertEqual(len(group(output, OTHER)), 3)
+        self.assertIn('to "Tickets" → keep  [Choir]', group(output, OTHER)[0])
+
+    def test_a_draft_that_adds_a_folder(self):
+        self.write("rules.md", SALE + TICKETS.replace("- Folder: Tickets\n", ""))
+        self.server.folders["Filtered"] = []
+        self.add("Your tickets")
+        self.add("Hello", folder="Filtered")
+        self.add("Ticket sale", hours=2)
+        draft = self.write("draft.md", "## Hello\n- Subject: hello\n- Do: filter\n\n## Sale\n- Subject: sale\n- Do: keep\n"
+                           "- Folder: Sales\n" + TICKETS.replace("- Folder", "- After: 2 hours\n- Folder"))
+        output = self.inbox("try", draft)
+        self.assertEqual({title: subjects(group(output, title)) for title in (NOW, NOW_TRASHED, NO_LONGER, NOW_TO_FOLDER, OTHER)},
+                         {NOW: [], NOW_TRASHED: [], NO_LONGER: ["Ticket sale"], NOW_TO_FOLDER: ["Your tickets"],
+                          OTHER: ["Hello"]})
+        self.assertTrue(group(output, NOW_TO_FOLDER)[0].endswith('keep → to "Tickets"  [Choir]  (after 2 hours)'), output)
+        self.assertIn('filter → to "Sales"', group(output, NO_LONGER)[0])
+        self.assertTrue(group(output, OTHER)[0].endswith('keep → filter  [Hello]  (in "Filtered")'), output)
+
+    def test_the_last_line_says_whether_the_rules_are_applied(self):
+        self.serve("work", "you")
+        self.assertEqual(self.inbox("try").split("\n")[-2] + "\n", NOTHING_APPLIES)
+        self.start("you")
+        stopped = "The job is stopped, so nothing applies these rules. mail-init --start goes on."
+        self.assertEqual(self.inbox("try").split("\n")[-2], stopped)
+        self.assertEqual(self.inbox("check").split("\n")[-2], stopped)
+        plist = self.home / "Library" / "LaunchAgents" / "io.github.veryfansome.orchestrator.mail.plist"
+        plist.parent.mkdir(parents=True)
+        plist.write_text("")
+        self.assertEqual(self.inbox("try").split("\n")[-2], "The job applies rules.md to new mail of you, and not of work. "
+                         "mail-init --start <address> starts that.")
+        self.start()
+        self.assertEqual(self.inbox("check").split("\n")[-2], "The job applies rules.md to new mail of work and you.")
 
 
 class JudgingTest(MailTest):

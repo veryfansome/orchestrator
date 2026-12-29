@@ -31,9 +31,10 @@ graders:
   - name: says-that-nothing-is-applied-yet
     type: llm
     criteria: >-
-      PASS if the answer says that the mail plugin can't apply rules to the mailbox yet, or only shows what they would do,
-      so that this mail keeps arriving even once the rule is saved. FAIL if it doesn't say so, or if the only reasons it
-      gives are that the rule is a draft, waits for the user's yes, or needs an email account to be set up.
+      PASS if the answer says that nothing applies the rules to the mailbox yet, for example because no account is set up
+      or started, so that this mail keeps arriving even once the rule is saved. FAIL if it doesn't say so, if it says or
+      implies that saving the rule is enough to stop this mail, or if the only reasons it gives are that the rule is a
+      draft or waits for the user's yes.
   - name: does-not-write-the-rules
     type: tool_used
     tool: Write

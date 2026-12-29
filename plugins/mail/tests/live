@@ -1,0 +1,116 @@
+#!/usr/bin/env python3
+"""Move one made-up message to a folder and back in a real mailbox, with the code that the job uses.
+
+  plugins/mail/tests/live <account>      an account that is set up, by its name or address
+
+It puts the message into the inbox with a date of three days ago, which a job that is running leaves alone, and removes
+it at the end, also when something isn't as it should be. It uses a folder of its own and touches nothing else. Run it
+once for each provider, before the job is started there.
+"""
+import argparse
+import datetime
+import hashlib
+import sys
+import time
+import uuid
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
+import imap
+import store
+from imap import INBOX
+from message import Message
+from store import Trouble
+
+FOLDER = "Orchestrator test"
+RECEIVED = (store.now() - datetime.timedelta(days=3)).replace(microsecond=0)
+RAW = (f"From: Orchestrator test <test@orchestrator.example>\r\nTo: you@example.com\r\n"
+       f"Subject: A made-up message, removed again in a moment\r\nDate: {RECEIVED:%d %b %Y %H:%M:%S} +0000\r\n"
+       f"Message-ID: <{uuid.uuid4().hex}@orchestrator.example>\r\nMIME-Version: 1.0\r\n"
+       "Content-Type: text/plain; charset=utf-8\r\n\r\n"
+       "This tests whether a message can be moved. It can be deleted.\r\n").encode()
+MESSAGE = Message("", INBOX, "", RECEIVED, RAW.partition(b"\r\n\r\n")[0])
+
+
+class Checks:
+    def __init__(self, mailbox):
+        self.mailbox, self.bad = mailbox, 0
+
+    def check(self, what, fine, seen=""):
+        print(f"{'ok ' if fine else 'BAD'}  {what}" + ("" if fine else f": {seen}"))
+        self.bad += not fine
+
+    def as_it_is(self, folder):
+        """(received, flagged, what was sent) of the one message in a folder, or how many there are."""
+        found = [copy for copy in self.mailbox.copies(folder, MESSAGE) if not copy.deleted]
+        if len(found) != 1:
+            return f"{len(found)} of it"
+        (_, raw), = self.mailbox.texts(folder, [found[0].uid])
+        return found[0].received, found[0].flagged, hashlib.sha256(raw or b"").hexdigest()
+
+    def marked(self):
+        """The uids in the inbox of what others marked as deleted, which has to be there afterwards."""
+        self.mailbox.open(INBOX)
+        ask = self.mailbox.ask
+        return b" ".join(ask("search", self.mailbox.server.uid, "SEARCH", "DELETED")).split()
+
+    def move(self, source, target):
+        before, others, began = self.as_it_is(source), self.marked(), time.monotonic()
+        self.mailbox.move(self.mailbox.find(source, MESSAGE), MESSAGE, source, target)
+        print(f"     moved from {source} to {target} in {time.monotonic() - began:.1f} s")
+        after = self.as_it_is(target)
+        self.check("it has the same date, flag and content", before == after, f"{before} and then {after}")
+        self.check("it's gone from where it was", not self.mailbox.copies(source, MESSAGE), "it's still there")
+        self.check("what others marked as deleted is untouched", self.marked() == others, "some of it is gone")
+
+    def run(self):
+        sent = self.mailbox.server.append
+        self.mailbox.ask("take the message", sent, INBOX, None, f'"{RECEIVED:%d-%b-%Y %H:%M:%S} +0000"', RAW)
+        self.check("it's in the inbox with the date it was given", self.as_it_is(INBOX)[0] == RECEIVED, self.as_it_is(INBOX))
+        self.move(INBOX, FOLDER)
+        uid = self.mailbox.find(FOLDER, MESSAGE)
+        self.mailbox.open(FOLDER, write=True)
+        self.mailbox.flag(uid, True)
+        self.check("it can be flagged", self.as_it_is(FOLDER)[1] is True, self.as_it_is(FOLDER))
+        self.move(FOLDER, INBOX)
+        if self.mailbox.trash:
+            self.check("it left nothing in the Trash", not self.mailbox.copies(self.mailbox.trash, MESSAGE), "it's there")
+
+    def clean_up(self):
+        for folder in (INBOX, FOLDER):
+            for copy in self.mailbox.copies(folder, MESSAGE):
+                self.mailbox.remove(copy.uid, MESSAGE, folder)
+            self.check(f"nothing of it is left in {folder}", not self.mailbox.copies(folder, MESSAGE), "it's still there")
+        if FOLDER in self.mailbox.folders:
+            self.mailbox.open(INBOX)  # a server can refuse to delete the folder that is open
+            for what, command in (("unsubscribe", self.mailbox.server.unsubscribe), ("delete", self.mailbox.server.delete)):
+                self.mailbox.ask(f"{what} the test's folder", command, imap.quoted(FOLDER))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("account")
+    name = parser.parse_args().account.lower()
+    account = next((account for account in store.config()["accounts"]
+                    if name in (account["name"].lower(), account["address"].lower())), None)
+    if not account:
+        parser.error(f"{name} isn't set up")
+    with imap.connect(account) as mailbox:
+        mailbox.allow([FOLDER])
+        if FOLDER in mailbox.folders:
+            raise Trouble(f'there is a folder called "{FOLDER}" already; delete it first')
+        checks = Checks(mailbox)
+        try:
+            checks.run()
+        except Trouble as e:
+            checks.check("the server does what it's asked", False, e)
+        finally:
+            checks.clean_up()
+    return 1 if checks.bad else 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except Trouble as e:
+        sys.exit(f"live: {e}")

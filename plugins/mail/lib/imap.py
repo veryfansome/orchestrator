@@ -1,5 +1,5 @@
-"""Reading mail over IMAP, in a way that leaves no trace: folders are opened read-only, and what is
-read stays unread. This is the one module that knows IMAP."""
+"""Mail over IMAP. Reading leaves no trace: folders are opened read-only, and what is read stays unread. What
+changes a mailbox is `move`, `remove` and `flag`, for the job and for undo. This is the one module that knows IMAP."""
 import contextlib
 import datetime
 import imaplib
@@ -12,29 +12,38 @@ from message import LIMIT, Message
 from store import Trouble
 
 TIMEOUT = 60
-HEADERS = "FROM TO CC SUBJECT LIST-ID"
+HEADERS = "FROM TO CC SUBJECT LIST-ID DATE MESSAGE-ID RECEIVED"
+INBOX = "INBOX"
+TRASH = "\\Trash"  # stands for the Trash, whatever its name is; a rule can't name a folder like this
+OWN = {"\\trash": "Trash", "\\junk": "Junk", "\\sent": "Sent", "\\drafts": "Drafts"}
+DAY = datetime.timedelta(days=1)
+
+
+class Refused(Trouble):
+    """The server didn't take the password."""
 
 
 @contextlib.contextmanager
 def connect(account):
-    """Sign in to an account, and out again at the end. Whatever goes wrong is raised as Trouble."""
+    """Sign in to an account, and out again at the end. What goes wrong with the server is raised as Trouble."""
     host, _, port = account["host"].partition(":")
     password = store.password(account["address"])
     with in_words(host):
         context = ssl.create_default_context(cafile=os.environ.get("SSL_CERT_FILE") or "/etc/ssl/cert.pem")
         server = imaplib.IMAP4_SSL(host, int(port or 993), ssl_context=context, timeout=TIMEOUT)
-        try:
+    try:
+        with in_words(host):
             try:
                 server.login(quoted(account["address"]), password)
             except imaplib.IMAP4.abort:
                 raise
             except imaplib.IMAP4.error as e:
                 # Without the password, in case the server repeats the line it didn't like.
-                raise Trouble(f"the server refused the password ({words(e).replace(password, '...')})") from None
-            yield Mailbox(server, account["name"])
-        finally:
-            with contextlib.suppress(imaplib.IMAP4.error, OSError):
-                server.logout()
+                raise Refused(f"the server refused the password ({words(e).replace(password, '...')})") from None
+        yield Mailbox(server, account["name"], host)
+    finally:
+        with contextlib.suppress(imaplib.IMAP4.error, OSError):
+            server.logout()
 
 
 @contextlib.contextmanager
@@ -47,7 +56,7 @@ def in_words(host):
         raise Trouble(f"no connection to {host} ({words(e)})") from None
     except imaplib.IMAP4.error as e:
         raise Trouble(f"{host} answered with an error ({words(e)})") from None
-    except ValueError as e:  # a port that isn't a number, or a date or a name that can't be read
+    except ValueError as e:  # a port that isn't a number, or a name that can't be read
         raise Trouble(f"{host} can't be used ({e})") from None
 
 
@@ -62,55 +71,104 @@ def quoted(name):
 
 
 class Mailbox:
-    """A signed-in account: `offers` is what the server says it can do, `trash` its Trash or None."""
+    """A signed-in account: `offers` is what the server says it can do, `folders` has each folder's marks by its
+    name, and `trash` is the name of its Trash or None.
 
-    def __init__(self, server, name):
-        self.server, self.name = server, name
+    A folder is opened again for each step, because what a server says about it is as old as its opening."""
+
+    def __init__(self, server, name, host):
+        self.server, self.name, self.host = server, name, host
+        self.opened = None
         # imaplib keeps the answer from before the login, when servers offer less. The last one counts, since
         # a server can also have said it while signing in.
-        self.offers = b" ".join(self.ask("say what it can do", server.capability)[-1:]).decode("ascii", "replace").split()
-        self.trash = self.find_trash()
+        offers = self.ask("say what it can do", server.capability)[-1:]
+        self.offers = b" ".join(offers).decode("ascii", "replace").split()
+        self.folders = {INBOX: set(), **self.list_folders()}
+        self.trash = next((name for name, marks in self.folders.items() if "\\trash" in marks), None)
 
     def ask(self, what, command, *args):
         """The data that a command gives. imaplib returns a refusal like any other answer."""
-        status, data = command(*args)
+        with in_words(self.host):
+            status, data = command(*args)
         if status != "OK":
             raise Trouble(f"the server didn't {what} ({b' '.join(d for d in data if d).decode('utf-8', 'replace')})")
         return [item for item in data if item]
 
-    def find_trash(self):
+    def list_folders(self):
+        folders = {}
         for item in self.ask("list the folders", self.server.list, '""', '"*"'):
             line, literal = item if isinstance(item, tuple) else (item, None)
             found = re.match(rb'\(([^)]*)\) (?:"(?:[^"\\]|\\.)*"|NIL) (.*)', line, re.S)
-            if found and b"\\trash" in found[1].lower().split():
+            if found:
                 name = (literal or found[2]).decode("utf-8", "replace")
                 if literal is None and name.startswith('"'):
                     name = re.sub(r"\\(.)", r"\1", name[1:-1])
-                return name
-        return None
+                folders[name] = set(found[1].decode("ascii", "replace").lower().split())
+        return folders
+
+    def allow(self, folders):
+        """Raise Trouble unless messages can be moved to these folders."""
+        if folders and "UIDPLUS" not in self.offers:
+            raise Trouble("the server can't remove a single message (it doesn't offer UIDPLUS), so rules that move "
+                          "mail can't be applied")
+        for name, marks in self.folders.items():
+            own = marks & OWN.keys()
+            if own and name.lower() in [folder.lower() for folder in folders]:
+                raise Trouble(f'a rule moves mail to "{name}", which is the server\'s own folder for '
+                              f"{OWN[own.pop()]}; name another one")
+
+    def named(self, folder):
+        """The name that the server has for a folder, or None. A rule's "tickets" is the "Tickets" that is there,
+        since some servers take them for one."""
+        return folder if folder in self.folders else next(
+            (name for name in self.folders if name.lower() == folder.lower()), None)
+
+    def open(self, folder, write=False):
+        self.ask(f'open "{folder}"',
+                 lambda: self.server.select(quoted(self.named(folder) or folder), readonly=not write))
+        self.opened = folder
 
     def messages(self, folder, since):
         """The messages that were received in a folder since a time, from their headers."""
-        self.ask(f'open "{folder}"', lambda: self.server.select(quoted(folder), readonly=True))
+        self.open(folder)
         # Servers search by their own calendar day, which can be the one before.
-        day = (since.astimezone(datetime.timezone.utc) - datetime.timedelta(days=1)).strftime("%d-%b-%Y")
-        uids = b" ".join(self.ask("search", self.server.uid, "SEARCH", "SINCE", day)).split()
-        found = []
+        return [found for found in self.search("SINCE", day(since) - DAY) if found.received >= since]
+
+    def copies(self, folder, item):
+        """The messages in a folder with the key of `item`, which has a `key` and the time it was `received`.
+        A copy keeps that time."""
+        if not self.named(folder):
+            return []
+        self.open(folder)
+        around = self.search("SINCE", day(item.received) - DAY, "BEFORE", day(item.received) + 2 * DAY)
+        return [found for found in around if found.key == item.key]
+
+    def find(self, folder, item):
+        """The uid of a message in a folder, or None. One that is marked as deleted is on its way out, whether
+        it's a copy or the original, so it doesn't count."""
+        return next((found.uid for found in self.copies(folder, item) if not found.deleted), None)
+
+    def look(self, uid):
+        """A message in the open folder as it is now, or None."""
+        return next((found for found in self.listed([uid.encode()]) if found.uid == uid), None)
+
+    def search(self, *terms):
+        terms = [term if isinstance(term, str) else term.strftime("%d-%b-%Y") for term in terms]
+        return list(self.listed(b" ".join(self.ask("search", self.server.uid, "SEARCH", *terms)).split()))
+
+    def listed(self, uids):
         for batch in batches(uids, 200):
             for attributes, headers in self.fetch(
                     batch, f"(UID FLAGS INTERNALDATE RFC822.SIZE BODY.PEEK[HEADER.FIELDS ({HEADERS})])"):
-                received = datetime.datetime.strptime(
-                    attribute(rb'INTERNALDATE "([^"]*)"', attributes).strip(), "%d-%b-%Y %H:%M:%S %z")
-                if received >= since:
-                    found.append(Message(
-                        self.name, folder, attribute(rb"UID (\d+)", attributes), received, headers or b"",
-                        attribute(rb"FLAGS \(([^)]*)\)", attributes).lower().split(),
-                        int(attribute(rb"RFC822\.SIZE (\d+)", attributes))))
-        return found
+                yield Message(
+                    self.name, self.opened, attribute(rb"UID (\d+)", attributes), received(attributes), headers or b"",
+                    attribute(rb"FLAGS \(([^)]*)\)", attributes).lower().split(),
+                    int(attribute(rb"RFC822\.SIZE (\d+)", attributes)))
 
-    def texts(self, uids):
-        """(uid, the message as it was sent) from the folder that messages() opened. A message that has
-        gone is left out, and one that the server lists but doesn't send has None."""
+    def texts(self, folder, uids):
+        """(uid, the message as it was sent) of messages in a folder. One that has gone is left out, and one
+        that the server lists but doesn't send has None."""
+        self.open(folder)
         for batch in batches([uid.encode() for uid in uids], 20):
             for attributes, raw in self.fetch(batch, f"(UID BODY.PEEK[]<0.{LIMIT}>)"):
                 yield attribute(rb"UID (\d+)", attributes), raw or None
@@ -128,6 +186,49 @@ class Mailbox:
                 found.append((item, None))
             behind = isinstance(item, tuple)
         return found
+
+    def flag(self, uid, on):
+        """Set or clear the flag of a message in the folder that is open for writing."""
+        self.ask("change its flag", self.server.uid, "STORE", uid, "+FLAGS.SILENT" if on else "-FLAGS.SILENT",
+                 r"(\Flagged)")
+
+    def move(self, uid, item, source, target):
+        """Move a message by copy, look and remove. So it's in one of the folders at each moment, and in both
+        at worst. A second attempt goes on where the first was cut off."""
+        if not self.named(target):
+            self.ask(f'create the folder "{target}"', self.server.create, quoted(target))
+            self.folders[target] = set()
+            with contextlib.suppress(Trouble):  # some mail apps list only the folders that are subscribed to
+                self.ask("subscribe to it", self.server.subscribe, quoted(target))
+        if not self.find(target, item):
+            self.open(source, write=True)
+            self.ask(f'copy it to "{target}"', self.server.uid, "COPY", uid, quoted(self.named(target)))
+            if not self.find(target, item):
+                raise Trouble(f'the server said that it copied it to "{target}", but it isn\'t there')
+        self.remove(uid, item, source)
+
+    def remove(self, uid, item, folder):
+        """Remove one message for good, for when a copy of it is elsewhere."""
+        self.open(folder, write=True)
+        found = self.look(uid)
+        if found and found.key == item.key:
+            self.ask("mark it as deleted", self.server.uid, "STORE", uid, "+FLAGS.SILENT", r"(\Deleted)")
+            self.ask(f'remove it from "{folder}"', self.server.uid, "EXPUNGE", uid)
+            self.open(folder)
+            if self.look(uid):
+                raise Trouble(f'the server said that it removed it from "{folder}", but it\'s still there')
+
+
+def day(time):
+    return time.astimezone(datetime.timezone.utc).date()
+
+
+def received(attributes):
+    text = attribute(rb'INTERNALDATE "([^"]*)"', attributes).strip()
+    try:
+        return datetime.datetime.strptime(text, "%d-%b-%Y %H:%M:%S %z")
+    except ValueError:
+        raise Trouble("the server's list of messages can't be read") from None
 
 
 def attribute(pattern, attributes):

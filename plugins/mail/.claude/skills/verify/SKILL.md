@@ -1,25 +1,37 @@
 ---
 name: verify
-description: How to see a change to the mail plugin work without the user's mailbox, keychain or rules. Use to verify a change in plugins/mail.
+description: How to see a change to the mail plugin work without the user's mailbox, keychain, rules or job. Use to verify a change in plugins/mail.
 ---
 
 # Verify a change to mail
 
-A change shows in what `inbox` and `mail-init` print, in how Claude judges an email, or in what Claude does when the user wants a rule changed. Check the parts that the diff touches. Paths are from the repo root.
+A change shows in what `inbox` and `mail-init` print, in where messages end up, in how Claude judges an email, or in what Claude does when the user wants a rule changed. Check the parts that the diff touches. Paths are from the repo root.
 
 ## Commands
 
-They sign in to real mailboxes, read the login keychain and write to `~/.orchestrator/mail/`. Give them another home, a server on localhost, and stand-ins for `security` and `claude`:
+They sign in to real mailboxes and move mail there, read the login keychain, write to `~/.orchestrator/mail/`, and load a job into launchd. Give them another home, a server on localhost, and stand-ins for `security`, `launchctl` and `claude`:
 
 ```
 python3 plugins/mail/tests/fake_imap.py
 ```
 
-Run it in the background. It serves a few invented messages and prints the lines to set and to run. Set `HOME`, `SSL_CERT_FILE` and `PATH` in each call. Call the commands by their path, as printed, because a bare `inbox` runs the installed plugin.
+Run it in the background. It serves a few invented messages and prints the lines to set and to run. Set all of them in each call, and check that `command -v launchctl` prints the stand-in before you run `mail-init --start`, `--stop` or `--uninstall`. Call the commands by their path, as printed, because a bare `inbox` runs the installed plugin.
 
+- `INBOX_FROM_CLONE=1` is among the lines because `inbox` otherwise hands over to the copy that a job runs, once there is one.
 - To see other mail, change the messages in `serve()` for the moment, or write rules in the `rules.md` of that home.
+- `inbox run` is what the job does. Afterwards look at `inbox status`, `inbox log` and `inbox try --download`, and undo something.
+- `mail-init --start` there takes the plugin from `main` and not your change, so try a changed job with `inbox run`.
+- The hooks run `inbox notice --hook`, with the event on stdin. In that home it says that the job's copy is gone, once per session. `inbox notice` prints the same each time:
+
+  ```
+  echo '{"session_id": "a", "hook_event_name": "UserPromptSubmit"}' | plugins/mail/bin/inbox notice --hook
+  ```
 - The stand-in for `claude` answers as `claude.json` in that home says. Claude isn't logged in under another `HOME`, so the real one can't be tried there.
 - Stop the server when you're done. Its folder is a temporary one of the system and can stay. Don't delete it by way of `$HOME`: where that isn't set as printed, it's the user's own home.
+
+## A real server
+
+`plugins/mail/tests/live <account>` puts one made-up message into the inbox of an account that is set up, moves it with the plugin's own code, and removes it again. It uses the user's real mailbox and keychain, so run it only when they allow it, for a change to how mail is moved or for a provider that is new.
 
 ## How Claude judges
 
@@ -29,13 +41,13 @@ plugins/evals/judge/run                       # about 20 invented emails, a few 
 
 Run it when `lib/judge.md`, `lib/judge.py`, the way a message is read or the model changes. Read the reasons as well as the score.
 
-## What Claude does when a rule should change
+## What Claude does when a rule should change, or did something
 
 ```
-plugins/evals/run --tag mail --keep-temp      # three runs, about $0.23 each
+plugins/evals/run --tag mail --keep-temp      # two cases, three runs each, about $0.23 per run
 ```
 
-Run it when the skill or what `inbox try` prints changes. Read what Claude did, as `plugins/evals/README.md` describes, and then delete the folders that `--keep-temp` left. When the runner says that the folder isn't trusted, stop and tell the user. Trusting it is their decision.
+Run it when the skill or what `inbox try` or `inbox log` prints changes. Read what Claude did, as `plugins/evals/README.md` describes, and then delete the folders that `--keep-temp` left. When the runner says that the folder isn't trusted, stop and tell the user. Trusting it is their decision.
 
 ## Before committing
 

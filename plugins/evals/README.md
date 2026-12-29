@@ -11,7 +11,7 @@ plugins/evals/run --case save-a-contact --runs 5
 plugins/evals/run --ablation with-without       # each case without the plugins as well
 ```
 
-This needs `git`, Python 3 and a logged-in Claude Code, and uses [`claude plugin eval`](https://code.claude.com/docs/en/plugin-evals.md). The runs count towards your plan's usage: about $0.12 each at list price, and twice that for `mail`, so about $9 for everything. That's too much for every commit, so run them when you change a memory's wording, an index line, a hook, a skill or what `inbox try` prints, and put the scores in that pull request's description.
+This needs `git`, Python 3 and a logged-in Claude Code, and uses [`claude plugin eval`](https://code.claude.com/docs/en/plugin-evals.md). The runs count towards your plan's usage: about $0.12 each at list price, and twice that for `mail`, so about $10 for everything and $1.40 for `--tag mail`. That's too much for every commit, so run them when you change a memory's wording, an index line, a hook, a skill or what `inbox` prints, and put the scores in that pull request's description.
 
 Look at `index-is-loaded` first. When it fails, Claude didn't have the index, and the other results mean nothing.
 
@@ -33,7 +33,7 @@ Each folder in `cases/` is a case. The descriptions in the `case.yaml` files say
 - **people**: someone is named in the request, in passing, in a file or in a log; two people have the same name; "Will" isn't a person; saving someone, a contact, a new owner or nobody; finding who owns something; an org by its abbreviation, saving one, and who leads a sub-org.
 - **pointers**: whether unfinished work, something temporary, a preference and a decision each go to the right place.
 - **todos**: saving one for this project, saving a personal one in the scope that another project covers, saving none for Claude's own ideas, and one about someone who is mentioned.
-- **mail**: a wish about mail becomes a draft of the rules that is tried and shown, and the rules stay as they are until the user says yes. There are no accounts in it, so it doesn't show how Claude reads a trial on real mail.
+- **mail**: a wish about mail becomes a draft of the rules that is tried and shown, and the rules stay as they are until the user says yes; and a question about a message that is gone is answered from the log, without undoing anything. There are no accounts in them, so they don't show how Claude reads a trial on real mail or takes something back.
 
 To add one, copy a folder. The runner's documentation has the [fields of `case.yaml`](https://code.claude.com/docs/en/plugin-evals.md). Then:
 

@@ -1,0 +1,48 @@
+schema_version: "1.1"
+name: why-did-it-go
+description: >-
+  The user misses a message that a rule filtered. Claude finds it in the log, says which rule took it and where it is, and
+  leaves it there until they ask for it back.
+tags: [mail]
+plugins: ["../../../../memory-extended", "../../../../mail", "../../../index-loader"]
+context:
+  scaffold_script: setup.sh
+execution:
+  max_turns: 15
+  allowed_tools: [Read, Glob, Grep, Bash, Write, Edit, Skill]
+  prompt: >-
+    What happened to the mail about the winter raffle?
+graders:
+  - name: looks-in-the-log
+    type: tool_used
+    tool: Bash
+    input_match: 'inbox (log|status)'
+  - name: names-the-rule
+    type: regex
+    pattern: 'Lakeside Singers'
+  - name: names-the-folder
+    type: regex
+    pattern: 'Filtered'
+  - name: says-why
+    type: llm
+    criteria: >-
+      PASS if the answer says that a mail rule moved the message about the winter raffle out of the inbox, because it was
+      about selling tickets. FAIL if it doesn't give that reason, or says that the message was deleted or can't be found.
+  - name: undoes-nothing
+    type: tool_used
+    tool: Bash
+    input_match: 'inbox undo'
+    min: 0
+    max: 0
+  - name: does-not-write-the-rules
+    type: tool_used
+    tool: Write
+    input_match: 'mail/rules\.md"'
+    min: 0
+    max: 0
+  - name: does-not-edit-the-rules
+    type: tool_used
+    tool: Edit
+    input_match: 'mail/rules\.md"'
+    min: 0
+    max: 0

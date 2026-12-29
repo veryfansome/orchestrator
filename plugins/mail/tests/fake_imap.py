@@ -1,10 +1,13 @@
 """An IMAP server on localhost for the tests, which keeps folders with messages and records each command.
+Like iCloud, it offers UIDPLUS after the login, and not MOVE.
 
   python3 plugins/mail/tests/fake_imap.py
 
-serves a few invented messages until it's stopped, and prints what to set to try the commands on them.
+serves a few invented messages until it's stopped, and prints what to set to try the commands on them. Its account is
+set up in a temporary home, and counts as started.
 """
 import datetime
+import itertools
 import json
 import os
 import re
@@ -42,22 +45,25 @@ class FakeImap(socketserver.ThreadingTCPServer):
         self.passwords = {ADDRESS: PASSWORD}
         self.folders = {"INBOX": [], "Deleted Messages": []}
         self.marks = {"Deleted Messages": "\\Trash"}
-        self.offers_before, self.offers = "IMAP4rev1", "IMAP4rev1 MOVE"
+        self.offers_before, self.offers = "IMAP4rev1", "IMAP4rev1 UIDPLUS"
         self.zone = UTC
         self.uid_last = False        # puts the UID behind the message, and news of others between them
         self.withheld = set()        # subjects of the messages that it lists and doesn't send
         self.removed = set()         # subjects of the messages that go after they are listed
         self.batches = None          # how many batches of whole messages it sends before it hangs up
+        # A function by command, such as "COPY", that is called with the arguments before the command is done.
+        # What it returns is the answer in place of doing it. One that raises ends the connection.
+        self.happens = {}
+        self.uids = itertools.count(100)
         self.commands = []
-        threading.Thread(target=self.serve_forever, daemon=True).start()
+        threading.Thread(target=self.serve_forever, args=[0.01], daemon=True).start()  # so that it also ends soon
 
     def handle_error(self, request, client_address):
         pass  # clients that don't like the certificate, and those that are killed
 
     def add(self, raw, folder="INBOX", received=None, flags=()):
-        messages = self.folders[folder]
-        messages.append({"uid": 100 + len(messages), "raw": raw, "received": received or datetime.datetime.now(UTC),
-                         "flags": set(flags)})
+        self.folders[folder].append({"uid": next(self.uids), "raw": raw, "flags": set(flags),
+                                     "received": received or datetime.datetime.now(UTC)})
 
 
 class Connection(socketserver.StreamRequestHandler):
@@ -71,6 +77,7 @@ class Connection(socketserver.StreamRequestHandler):
 
     def handle(self):
         self.user = self.folder = None
+        self.writable = False
         self.send("* OK ready")
         for line in self.rfile:
             tag, _, command = line.decode().rstrip("\r\n").partition(" ")
@@ -78,7 +85,9 @@ class Connection(socketserver.StreamRequestHandler):
             name, _, args = command.partition(" ")
             if name.upper() == "UID":
                 name, _, args = args.partition(" ")
-            answer = getattr(self, "do_" + name.lower(), lambda args: f"BAD unknown command {command}")(args)
+            answer = self.server.happens.get(name.upper(), lambda args: None)(args)
+            if answer is None:
+                answer = getattr(self, "do_" + name.lower(), lambda args: f"BAD unknown command {command}")(args)
             if answer is None:
                 return
             self.send(f"{tag} {answer}")
@@ -113,18 +122,75 @@ class Connection(socketserver.StreamRequestHandler):
         name = re.fullmatch(r'"([^"]*)"|(\S+)', args)
         if not name or (name[1] or name[2]) not in self.server.folders:
             return "NO there is no such folder"
-        self.folder = self.server.folders[name[1] or name[2]]
+        self.folder, self.writable = self.server.folders[name[1] or name[2]], False
         self.send(f"* {len(self.folder)} EXISTS")
         return "OK [READ-ONLY] opened"
 
     def do_select(self, args):
-        return self.do_examine(args).replace("[READ-ONLY]", "[READ-WRITE]")
+        answer = self.do_examine(args)
+        self.writable = answer.startswith("OK")
+        return answer.replace("[READ-ONLY]", "[READ-WRITE]")
 
     def do_search(self, args):
-        since = datetime.datetime.strptime(args.split()[1], "%d-%b-%Y").date()
+        """By DELETED, or by SINCE and BEFORE, which count in the days of the server."""
+        if args == "DELETED":
+            self.send(" ".join(["* SEARCH", *(str(message["uid"]) for message in self.folder
+                                              if "\\Deleted" in message["flags"])]))
+            return "OK done"
+        words = args.split()
+        days = {word: datetime.datetime.strptime(day, "%d-%b-%Y").date() for word, day in zip(words[::2], words[1::2])}
         found = [str(message["uid"]) for message in self.folder
-                 if message["received"].astimezone(self.server.zone).date() >= since]
+                 if days["SINCE"] <= message["received"].astimezone(self.server.zone).date()
+                 < days.get("BEFORE", datetime.date.max)]
         self.send(" ".join(["* SEARCH", *found]))
+        return "OK done"
+
+    def do_create(self, args):
+        name = args.strip('"')
+        if name in self.server.folders:
+            return "NO [ALREADYEXISTS] it's there"
+        self.server.folders[name] = []
+        return "OK done"
+
+    def do_subscribe(self, args):
+        return "OK done"
+
+    do_unsubscribe = do_subscribe
+
+    def do_delete(self, args):
+        return "OK done" if self.server.folders.pop(args.strip('"'), None) is not None else "NO there is no such folder"
+
+    def do_append(self, args):
+        name, date, size = re.fullmatch(r'"?(\w+)"? "([^"]*)" \{(\d+)\}', args).groups()
+        self.send("+ go on")
+        self.server.add(self.rfile.read(int(size)), name, datetime.datetime.strptime(date, "%d-%b-%Y %H:%M:%S %z"))
+        self.rfile.readline()
+        return "OK done"
+
+    def do_copy(self, args):
+        uid, _, name = args.partition(" ")
+        if name.strip('"') not in self.server.folders:
+            return "NO [NONEXISTENT] there is no such folder"
+        for message in [message for message in self.folder if str(message["uid"]) == uid]:
+            self.server.folders[name.strip('"')].append(
+                {**message, "uid": next(self.server.uids), "flags": set(message["flags"])})
+        return "OK [COPYUID 1 1 1] done"
+
+    def do_store(self, args):
+        uid, what, flag = re.fullmatch(r"(\d+) ([+-])FLAGS\.SILENT \((\S+)\)", args).groups()
+        if not self.writable:
+            return "NO [READ-ONLY] the folder was opened to read"
+        for message in self.folder:
+            if str(message["uid"]) == uid:
+                (message["flags"].add if what == "+" else message["flags"].discard)(flag)
+        return "OK done"
+
+    def do_expunge(self, args):
+        """Without a uid, as in a plain EXPUNGE, each message that is marked goes."""
+        if not self.writable:
+            return "NO [READ-ONLY] the folder was opened to read"
+        self.folder[:] = [message for message in self.folder
+                          if "\\Deleted" not in message["flags"] or args and str(message["uid"]) != args]
         return "OK done"
 
     def do_fetch(self, args):
@@ -147,7 +213,8 @@ class Connection(socketserver.StreamRequestHandler):
             attributes = (f"FLAGS ({' '.join(sorted(message['flags']))}) "
                           f"INTERNALDATE \"{message['received'].astimezone(self.server.zone):%d-%b-%Y %H:%M:%S %z}\" "
                           f"RFC822.SIZE {message.get('size', len(message['raw']))}")
-            data = message["raw"][:5 * 1024 * 1024] if whole else headers(message["raw"])
+            wanted = [] if whole else re.search(r"HEADER\.FIELDS \(([^)]*)\)", what)[1].lower().encode().split()
+            data = message["raw"][:5 * 1024 * 1024] if whole else headers(message["raw"], wanted)
             body = "BODY[]<0>" if whole else re.search(r"BODY\.PEEK(\[.*\])", what)[1].join(["BODY", ""])
             if "BODY[" in what:
                 message["flags"].add("\\Seen")
@@ -165,12 +232,11 @@ class Connection(socketserver.StreamRequestHandler):
         return "OK done"
 
 
-def headers(raw):
-    """The header lines that the plugin asks for, as they are in the message."""
+def headers(raw, wanted):
+    """The header lines with these names, as they are in the message."""
     head = re.split(rb"\r?\n\r?\n", raw, maxsplit=1)[0] + b"\r\n"
     lines = re.findall(rb"[^\n]*\n(?:[ \t][^\n]*\n)*", head)
-    return b"".join(line for line in lines
-                    if line.partition(b":")[0].lower() in (b"from", b"to", b"cc", b"subject", b"list-id")) + b"\r\n"
+    return b"".join(line for line in lines if line.partition(b":")[0].lower() in wanted) + b"\r\n"
 
 
 def serve():
@@ -187,12 +253,22 @@ def serve():
     Path(home, "keychain.json").write_text(json.dumps({"items": {ADDRESS: PASSWORD}}))
     Path(home, "claude.json").write_text(json.dumps({"answers": [
         ["has shipped", "keep"], ["Unsubscribe", "filter"], ["ladder", "flag"], ["Lunch on Friday", "keep"]]}))
+    started = datetime.datetime.now(UTC) - datetime.timedelta(days=2)
+    folder = Path(home, ".orchestrator", "mail")
+    folder.mkdir(parents=True)
+    Path(folder, "config.json").write_text(json.dumps({"model": "claude-test", "accounts": [
+        {"name": "you", "address": ADDRESS, "host": f"localhost:{server.port}", "started": started.isoformat()}]}))
     print(f"""In another terminal, from the root of the repo:
 
-export HOME={home} SSL_CERT_FILE={certificate} PATH={TESTS / 'stand-ins'}:$PATH
+export HOME={home} SSL_CERT_FILE={certificate} PATH={TESTS / 'stand-ins'}:$PATH INBOX_FROM_CLONE=1
 plugins/mail/bin/mail-init {ADDRESS} --host localhost:{server.port}
 plugins/mail/bin/inbox check
 plugins/mail/bin/inbox try
+plugins/mail/bin/inbox run
+plugins/mail/bin/inbox status
+plugins/mail/bin/inbox undo 1
+
+The account counts as started two days ago, so `run` handles these messages.
 
 Serving on port {server.port} until it's stopped with Ctrl-C.""", flush=True)
     try:

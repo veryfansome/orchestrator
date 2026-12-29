@@ -6,14 +6,20 @@ import store
 from judge import Down, Failed
 
 FILTER, FLAG, KEEP, UNSURE, NOT_JUDGED = "filter", "flag", "keep", "unsure", "not judged"
+# What else can become of a message once the job acts on it: `After` holds it back, it left the inbox before it was
+# its turn, or `inbox undo` took back what was done with it alone, or with those of a rule or a time.
+WAITING, GONE, PUT_BACK, UNDONE = "waiting", "gone", "put back", "undone"
+OUTCOMES = (FILTER, FLAG, KEEP, UNSURE, NOT_JUDGED, WAITING, GONE, PUT_BACK, UNDONE)
 
 
 class Decision:
-    """`rule` is the one that decided, or None. `asked` says whether a policy was asked about the message,
-    and `down` whether it isn't judged because Claude can't be asked at all."""
+    """`rule` is the one that decided, or None, and `folder` where it puts the message, or None for the inbox.
+    `asked` says whether a policy was asked about the message, and `down` whether it isn't judged because
+    Claude can't be asked at all."""
 
     def __init__(self, outcome, rule=None, why="", asked=False, down=False):
         self.outcome, self.rule, self.why, self.asked, self.down = outcome, rule, why, asked, down
+        self.folder = rule.target(outcome) if rule else None
 
 
 def first_fit(message, rules):

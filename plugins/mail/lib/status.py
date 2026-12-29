@@ -1,0 +1,162 @@
+"""What the job did, from the log, and what the user changed in their mail app, from the mailboxes."""
+import collections
+import datetime
+
+import imap
+import job
+import notice
+import store
+from imap import INBOX
+from log import TRIES, Log
+from rules import FILTERED
+from store import Trouble
+from sweep import FLAG, GONE, NOT_JUDGED, PUT_BACK, UNDONE, UNSURE, WAITING
+from words import STRANGERS, clean, clean_reason, clock, counted, sender, shown
+
+DAYS = 30
+
+
+def status():
+    """Exit code 1 when an account can't be reached."""
+    accounts, state, log = store.config()["accounts"], store.state(), Log()
+    since = store.now() - datetime.timedelta(days=DAYS)
+    entries = [entry for entry in log.entries.values() if entry.received >= since]
+    print("".join(f"{warning}\n" for _, warning in notice.troubles()), end="")
+    for account in accounts:
+        print(standing(account, state["accounts"].get(account["name"], {}), log))
+    if not accounts:
+        print("No accounts yet. mail-init <address> adds one.")
+    print(job.applied(accounts))
+
+    oldest = min((entry.received for entry in log.entries.values()), default=store.now())
+    back, dragged, reached = set(), [], True
+    for account in accounts:
+        if store.started(account):
+            try:
+                found = by_hand(account, log, max(since, oldest, store.started(account)))
+                back |= found[0]
+                dragged += found[1]
+            except Trouble as e:
+                print(f"{account['name']} can't be looked at now ({clean_reason(e)}), so this is from the log alone.")
+                reached = False
+    back |= {entry for entry in entries if entry.outcome == PUT_BACK}
+
+    if entries:
+        print(f"\nIn {DAYS} days, by rule:")
+        print("\n".join(by_rule(entries, back)))
+    groups = {
+        "Unsure": [entry for entry in entries if entry.outcome == UNSURE],
+        "Not judged": [entry for entry in entries if entry.outcome == NOT_JUDGED],
+        "Not moved": [entry for entry in entries if entry.moving],
+        "Waiting": [entry for entry in entries if entry.outcome == WAITING],
+        "Put back": sorted(back, key=lambda entry: entry.id),
+        f'In "{FILTERED}" and not put there by the job': dragged}
+    if any(groups.values()):
+        print(f"\n{STRANGERS}")
+    for title, found in groups.items():
+        if found:
+            print(f"\n{title} ({len(found):,})")
+            print("\n".join(line(item) for item in reversed(found)))
+    calls, cost = store.judging_cost(since)
+    if calls:
+        print(f"\n{counted(calls, 'answer')} from Claude in {DAYS} days, ${cost:.2f} at list price, trials included.")
+    if log.unreadable:
+        print(f"\n{counted(log.unreadable, 'line')} of the log can't be read ({store.path('log.jsonl')}).")
+    return 0 if reached else 1
+
+
+def standing(account, about, log):
+    if not store.started(account):
+        return f"{account['name']}: not started."
+    newest = max((entry.received for entry in log.entries.values() if entry.account == account["name"]), default=None)
+    checked = f"checked {clock(store.when(about['checked']))}" if "checked" in about else "not checked yet"
+    return (f"{account['name']}: {checked}" + (f" ({about['error']})" if about.get("error") else "")
+            + f", started {store.started(account).astimezone():%Y-%m-%d}."
+            + (f" Newest message in the log: {clock(newest)}." if newest else ""))
+
+
+def by_hand(account, log, since):
+    """What the user did in their mail app: (the entries of what they put back, the messages that they moved to
+    Filtered). It isn't asked what they filed in the folder of a rule, where mail that isn't the job's belongs too."""
+    with imap.connect(account) as mailbox:
+        inbox, filtered = ([found for found in mailbox.messages(folder, since) if not found.deleted]
+                           if mailbox.named(folder) else [] for folder in (INBOX, FILTERED))
+
+    def standing_entry(message):
+        """What the log has on it, unless that was undone."""
+        entry = log.of(message)
+        return None if entry and entry.outcome in (PUT_BACK, UNDONE) else entry
+    return ({entry for entry in map(standing_entry, inbox) if entry and entry.moved},
+            [found for found in filtered if not (standing_entry(found) and standing_entry(found).folder == FILTERED)])
+
+
+def by_rule(entries, back):
+    """A line per rule with what it did, those that did the most first."""
+    rules = collections.defaultdict(list)
+    for entry in entries:
+        rules[entry.rule].append(entry)
+    names = {rule: f"[{rule}]" if rule else "no rule" for rule in rules}
+    width = max(map(len, names.values()))
+    for rule, found in sorted(rules.items(), key=lambda both: (both[0] is None, -len(both[1]))):
+        did = [f"{number:,} {what}" for what, number in collections.Counter(map(what_happened, found)).most_common()]
+        for number, what in ((len(back.intersection(found)), "put back"),
+                             (sum(entry.outcome == UNDONE for entry in found), "undone")):
+            did += [f"{number:,} of them {what}"] * bool(number)
+        yield f"  {names[rule]:{width}}  {', '.join(did)}"
+
+
+def what_happened(entry):
+    if entry.moved:
+        return "filtered" if entry.folder == FILTERED else f'to "{entry.folder}"'
+    if entry.outcome == GONE:
+        return "gone before their turn"
+    if entry.folder:
+        return "not moved"
+    return {FLAG: "flagged", "keep": "left alone"}.get(entry.decided, entry.decided)
+
+
+# inbox log
+
+def show_log(id, rule, outcome, days):
+    log = Log()
+    if id is not None:
+        if id not in log.entries:
+            raise Trouble(f"the log has no message {id}")
+        print(f"{STRANGERS}\n\n{line(log.entries[id], whole=False)}")
+        print("\n".join(f"    {clock(store.when(values['at']))}  {step(values)}" for values in log.entries[id].lines))
+        return 0
+    since = store.now() - datetime.timedelta(days=days)
+    found = [entry for entry in log.entries.values() if entry.received >= since
+             and (rule is None or (entry.rule or "").casefold() == rule.casefold())
+             and (outcome is None or entry.outcome == outcome)]
+    if found:
+        print(STRANGERS)
+    for entry in sorted(found, key=lambda entry: entry.received, reverse=True):
+        print(line(entry))
+    print(f"{counted(len(found), 'message')} in {counted(days, 'day')}.")
+    return 0
+
+
+def line(item, whole=True):
+    """A message, or one of the log with its id and what became of it."""
+    entry = item if hasattr(item, "id") else None
+    return "  " + "  ".join([str(entry.id) if entry else "-", clock(item.received), item.account, sender(item),
+                             shown(item.subject), *([in_short(entry)] if entry and whole else [])])
+
+
+def in_short(entry):
+    """What was decided on a message, and then what became of it."""
+    decided = step({**entry.values, "outcome": entry.decided,
+                    "until": entry.values["until"] if entry.outcome == WAITING else None})
+    return decided if entry.outcome == entry.decided else f"{decided}  then {clean(str(entry.outcome))}"
+
+
+def step(values):
+    """What a line of the log says."""
+    outcome, folder, tries = (values.get(name) for name in ("outcome", "folder", "tries"))
+    return "  ".join(filter(None, [
+        clean(str(outcome)) if outcome else "", f'→ "{clean(folder)}"' if folder else "",
+        "moved" if values.get("moved") else "", f"[{clean(values['rule'])}]" if values.get("rule") else "",
+        shown(values["why"]) if values.get("why") else "",
+        f"until {clock(store.when(values['until']))}" if values.get("until") else "",
+        f"({tries} of {TRIES} tries used)" if tries else ""]))

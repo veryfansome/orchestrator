@@ -15,6 +15,7 @@ A personal message that only mentions the gym doesn't count.
 ## Marketing
 - Text: unsubscribe
 - Do: filter, keep
+- Folder: Kept
 
 - **filter**: advertising from shops and services, whoever they are
 - **keep**: a bill, an order, a booking, a newsletter I read, news from a school or a club

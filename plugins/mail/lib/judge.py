@@ -8,6 +8,7 @@ import glob
 import hashlib
 import json
 import os
+import signal
 import subprocess
 import threading
 import time
@@ -66,6 +67,12 @@ def schema(rule):
     }
 
 
+def meaning(rule, action):
+    if action == "keep" and rule.folder:
+        return f'keep (wanted, goes to the folder "{rule.folder}")'
+    return MEANING[action]
+
+
 def question(rule, message):
     """The rule and the email as Claude gets them, below the notes."""
     to = ", ".join(f"{name} <{address}>" if name else address for name, address in message.to)
@@ -73,7 +80,7 @@ def question(rule, message):
         "<rule>",
         f"Name: {escaped(rule.name)}",
         escaped(rule.policy),
-        "Answers: " + ", ".join([*(MEANING[action] for action in rule.do), *ALWAYS.values()]),
+        "Answers: " + ", ".join([*(meaning(rule, action) for action in rule.do), *ALWAYS.values()]),
         "</rule>",
         "<email>",
         "From: " + escaped(f"{message.name} <{message.sender}>"),
@@ -101,11 +108,12 @@ def made_up():
 
 
 class Judge:
-    """`answers` has the earlier answers by question, and `save` is called with each new one.
-    Can be used from several threads."""
+    """`answers` has the earlier answers by question, and `save` is called with each new one. With a `limit`,
+    no call begins that many seconds after the first. Can be used from several threads."""
 
-    def __init__(self, model, notes="", answers=None, save=lambda record: None):
+    def __init__(self, model, notes="", answers=None, save=lambda record: None, limit=float("inf")):
         self.model, self.notes, self.answers, self.save = model, notes, dict(answers or {}), save
+        self.end, self.limit = float("inf"), limit
         self.calls, self.seconds, self.cost = 0, 0.0, 0.0
         self.down = None  # why Claude can't be asked, once that's known
         self.counting, self.asking_why = threading.Lock(), threading.Lock()
@@ -124,6 +132,8 @@ class Judge:
         key = self.key(rule, message)
         if key in self.answers:
             return self.answers[key]
+        if not self.down and time.monotonic() > self.end:
+            self.down = "left for the next run"
         if self.down:
             raise Down(self.down)
         try:
@@ -162,6 +172,7 @@ class Judge:
             "--json-schema", json.dumps(schema(rule))]
         text = (f"<notes>\n{escaped(self.notes)}\n</notes>\n" if self.notes else "") + question(rule, message)
         started = time.monotonic()
+        self.end = min(self.end, started + self.limit)
         try:
             done = subprocess.run(command, input=text.encode(), capture_output=True, timeout=limit, cwd=EMPTY)
         except subprocess.TimeoutExpired:
@@ -169,6 +180,9 @@ class Judge:
             raise Failed(f"no answer from Claude in {limit:g} seconds") from None
         except OSError as e:
             raise Failed(f"`claude` can't be run: {e.strerror}") from None
+        if done.returncode in (-signal.SIGINT, 128 + signal.SIGINT):  # Ctrl-C, which reached this call before us
+            self.down = "stopped"
+            raise Down(self.down)
         try:
             reply = json.loads(done.stdout)
         except ValueError:

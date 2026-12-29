@@ -1,5 +1,5 @@
-"""The mail that trials run on. It's downloaded once and kept in mail.json, so that trying a changed rule
-doesn't ask the servers again and sees the same mail as before."""
+"""The mail that trials run on: the inbox, the Trash and what the job moved. It's downloaded once and kept in
+mail.json, so that trying a changed rule doesn't ask the servers again and sees the same mail as before."""
 import datetime
 import hashlib
 import json
@@ -8,12 +8,14 @@ import imap
 import message
 import store
 import sweep
+from imap import INBOX, TRASH
+from log import Log
+from rules import FILTERED
 from store import Trouble
 
-INBOX = "INBOX"
 FILE = "mail.json"
-VALUES = ("account", "folder", "uid", "size", "flagged", "answered", "sender", "name", "subject", "list_id", "to",
-          "text", "attachments", "cut", "trouble")
+VALUES = ("account", "folder", "uid", "size", "key", "flagged", "answered", "deleted", "sender", "name", "subject",
+          "list_id", "to", "text", "attachments", "cut", "trouble")
 
 
 class Mail:
@@ -29,15 +31,22 @@ def download(accounts, days):
     at = datetime.datetime.now(datetime.timezone.utc)
     since = at - datetime.timedelta(days=days)
     messages, remarks, complete = [], [], True
+    job_folders = [FILTERED, *Log().folders()]
     for account in accounts:
         missing = {}
         try:
             with imap.connect(account) as mailbox:
-                for folder in [INBOX] + [mailbox.trash] * bool(mailbox.trash):
+                there = {mailbox.named(folder) for folder in job_folders} - {None}
+                places = {INBOX: INBOX, TRASH: mailbox.trash, **{folder: folder for folder in sorted(there)}}
+                for place, folder in places.items():
+                    if not folder:
+                        continue
                     listed = {found.uid: found for found in mailbox.messages(folder, since)}
+                    for found in listed.values():
+                        found.folder = place
                     missing = {uid: found for uid, found in listed.items() if not found.trouble}
                     messages += [found for uid, found in listed.items() if uid not in missing]
-                    for uid, raw in mailbox.texts(list(missing)):
+                    for uid, raw in mailbox.texts(folder, list(missing)):
                         found = missing.pop(uid, None)
                         if found:
                             messages.append(found)
@@ -47,7 +56,7 @@ def download(accounts, days):
                                 sweep.read(found, raw)
                     missing = {}  # the server knows nothing of these any more
                 if not mailbox.trash:
-                    remarks.append(f"{account['name']}: no folder is marked as the Trash, so this is the inbox alone.")
+                    remarks.append(f"{account['name']}: no folder is marked as the Trash, so this is without it.")
         except Trouble as e:
             remarks.append(f"{account['name']}: {e}")
             complete = False

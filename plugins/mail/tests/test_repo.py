@@ -1,9 +1,11 @@
 """What has to hold for the files of the repo, and not for the code."""
 import re
 import shutil
+import subprocess
+import sys
 import unittest
 
-from home import PLUGIN, MailTest
+from home import PLUGIN, MailTest, ago
 from rules import parse
 
 PLUGINS = PLUGIN.parent
@@ -18,21 +20,50 @@ def addresses(text):
             and address.lower() not in {f"you@{domain}" for domain in ("icloud.com", "me.com", "mac.com", "gmail.com")}]
 
 
+def homes(text):
+    """The paths in someone's home folder that a text has."""
+    return re.findall(r"/(?:Users|home)/[\w.-]+/", text)
+
+
 class PrivateDataTest(unittest.TestCase):
-    def test_addresses_are_invented(self):
+    def test_addresses_and_paths_are_nobodys(self):
         folders = [PLUGIN, PLUGINS / "evals" / "judge", PLUGINS / "evals" / "cases" / "mail"]
         files = [path for folder in folders for path in folder.rglob("*")
                  if path.is_file() and path.suffix != ".pyc"]
         self.assertGreater(len(files), 40)
-        self.assertEqual({str(path): addresses(path.read_text(encoding="utf-8", errors="replace")) for path in files
-                          if addresses(path.read_text(encoding="utf-8", errors="replace"))}, {})
+        texts = {str(path): path.read_text(encoding="utf-8", errors="replace") for path in files}
+        self.assertEqual({path: addresses(text) + homes(text) for path, text in texts.items()
+                          if addresses(text) or homes(text)}, {})
+
+
+class LiveTest(MailTest):
+    """tests/live, which is for real mailboxes, on the server of these tests."""
+
+    def live(self, exit):
+        done = subprocess.run([sys.executable, str(PLUGIN / "tests" / "live"), "you"], env=self.environment(), text=True,
+                              capture_output=True, timeout=60)
+        self.assertEqual(done.returncode, exit, done.stdout + done.stderr)
+        return done.stdout + done.stderr
+
+    def test_it_leaves_the_mailbox_as_it_was(self):
+        self.serve()
+        self.add("Hello", hours=80)
+        self.server.add(b"Subject: Someone's\r\n\r\n", received=ago(70), flags=["\\Deleted"])
+        before = repr(self.server.folders)
+        self.assertNotIn("BAD", self.live(0))
+        self.assertEqual(repr(self.server.folders), before)
+        self.server.happens["COPY"] = lambda _: "NO not now"
+        self.assertIn("BAD  the server does what it's asked: the server didn't copy it", self.live(1))
+        self.assertEqual(repr(self.server.folders), before)
+        self.server.folders["Orchestrator test"] = []
+        self.assertIn("delete it first", self.live(1))
 
 
 class ReadmeTest(MailTest):
     def test_its_example_has_no_error(self):
         example = next(block for block in blocks() if block.startswith("## "))
         rules, errors = parse(example)
-        self.assertEqual((len(rules), errors), (5, []))
+        self.assertEqual((len(rules), errors), (6, []))
 
     def test_the_commands_in_it_exist(self):
         commands = [line.partition("#")[0].split() for block in blocks() for line in block.splitlines()
