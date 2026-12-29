@@ -22,6 +22,8 @@ def in_trees(text):
     """The paths below ~/.orchestrator/ in the trees of a README."""
     found, folder = [], None
     for line in text.splitlines():
+        if line.startswith(("│", "    ")):
+            continue  # below a folder of the tree, which is kept or not as a whole
         if not line.startswith(("├── ", "└── ")):
             top = re.match(r"~/\.orchestrator/(\S+/)$", line)
             folder = top and top[1]
@@ -31,6 +33,10 @@ def in_trees(text):
 
 
 class KeptTest(HistoryTest):
+    def test_a_tree_goes_on_after_what_is_below_a_folder(self):
+        tree = "~/.orchestrator/x/\n├── days/   one each\n│   └── one.md\n└── x.db\n\n└── no\n"
+        self.assertEqual(in_trees(tree), ["x/days/", "x/x.db"])
+
     def test_what_the_readmes_name_is_sorted(self):
         named = [path for readme in PLUGIN.parent.glob("*/README.md")
                  for path in in_trees(readme.read_text(encoding="utf-8"))]

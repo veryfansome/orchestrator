@@ -100,14 +100,15 @@ class NoticeTest(HistoryTest):
         self.assertIn("(error: two)", self.said())
         self.assertIn("(error: two)", self.said(session="b"))
 
-    def test_a_crash_report_of_git_is_removed(self):
-        """git leaves one when it fails in the middle, as when the disk is full."""
+    def test_what_a_failing_git_leaves_is_removed(self):
+        """A report, and what it had written until then, as when the disk is full."""
         self.old_history()
         self.write("mail/rules.md", "changed")
         report = self.history / "history.git" / "fast_import_crash_21752"
-        self.git_that(f"echo report > {report}; echo 'fatal: disk full' >&2; exit 128", "fast-import")
+        half = self.history / "history.git" / "objects" / "pack" / "tmp_pack_a1b2c3"
+        self.git_that(f"echo x > {report}; echo x > {half}; echo 'fatal: disk full' >&2; exit 128", "fast-import")
         self.assertIn("(fatal: disk full)", self.said())
-        self.assertFalse(report.exists())
+        self.assertEqual((report.exists(), half.exists()), (False, False))
 
     def test_a_fault_of_the_plugin_is_said_too(self):
         self.old_history()
@@ -272,6 +273,10 @@ class NoticeTest(HistoryTest):
         self.assertEqual(self.said(session="b"), "")
         self.write("mail/log.jsonl", "")
         self.assertIn("mail/log.jsonl has lost lines since", self.said())
+        for path in ("memory-extended/one.md", "mail/log.jsonl"):  # neither says that the lines weren't wanted
+            self.delete(path)
+            self.versions("restore", path)
+            self.assertIn("mail/log.jsonl has lost lines since", self.said(session=path))
 
     def test_a_git_that_does_not_end(self):
         self.old_history()

@@ -119,7 +119,7 @@ def diff(path, version):
 
 def show(version, path):
     save_to_look()
-    version = repo.version(version)
+    version = repo.version(version, "--numstat")
     changes = {name: change for name, change in version.changes.items() if name == path or files.is_below(name, path)}
     if not changes:
         raise Trouble(f"{version.id} didn't change {path or 'anything'}.")

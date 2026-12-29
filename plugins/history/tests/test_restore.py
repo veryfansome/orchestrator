@@ -375,6 +375,20 @@ class LookTest(HistoryTest):
         self.write("mail/config.json", "changed")
         self.assertEqual(self.versions("save", exit=1), "versions: fatal: disk full\n")
 
+    def test_a_failing_git_is_not_an_unknown_version(self):
+        self.saved()
+        first = self.newest()
+        self.assertIn("git can't be run (No such file or directory)",
+                      self.versions("restore", "mail/rules.md", first, exit=1, PATH=str(self.front)))
+        blob = repo.tree()["mail/log.jsonl"]
+        damaged = self.history / "history.git" / "objects" / blob[:2] / blob[2:]
+        damaged.chmod(0o600)
+        damaged.write_bytes(b"")
+        self.write("memory-extended/one.md", "changed")
+        self.versions("restore", "memory-extended/one.md", first)
+        self.assertEqual(self.there()["memory-extended/one.md"], b"One\n")
+        self.assertIn("is empty", self.versions("show", first, exit=1))
+
     def test_save_says_that_packing_fails(self):
         self.saved()
         self.write("mail/rules.md", "changed")

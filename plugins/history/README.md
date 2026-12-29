@@ -53,7 +53,7 @@ Plugin commands are on Claude's PATH, not your terminal's. From a clone, `plugin
 
 | Where | Kept |
 |---|---|
-| `mail/` | `rules.md`, `draft*.md`, `config.json` and `log.jsonl`. **Not the texts of your mail,** Claude's answers about it, or anything else that is there |
+| `mail/` | `rules.md`, `draft*.md`, `config.json` and `log.jsonl`. **Not the texts of your mail,** `answers.jsonl`, or anything else that is there. The log has the sender and subject of each message, and for a policy Claude's short reason, which can mention what the message was about |
 | Everywhere else in `~/.orchestrator/` | Everything but names that begin with a dot or end in `.tmp` or `~`, `browse.html`, `session-pointers/`, and copies of what has mail in it (`mail*.json*`, `answers.jsonl*`) |
 
 - A new file in `mail/` stays out until this plugin knows it, since it's probably mail. A new file elsewhere is kept.
@@ -96,7 +96,7 @@ Nothing here sends the history anywhere. It's on the same disk as the files, so 
   git --git-dir ~/.local/share/orchestrator-history/history.git push copy main
   ```
 
-  The senders and subjects in the mail log and your notes on others are then with a third party, also after you deleted them here. Nothing tells you when the last push was.
+  The senders, the subjects and Claude's reasons in the mail log and your notes on others are then with a third party, also after you deleted them here. Nothing tells you when the last push was.
 
 ## Limits
 

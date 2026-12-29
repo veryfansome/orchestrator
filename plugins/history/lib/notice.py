@@ -103,10 +103,9 @@ def lost_files(week):
 
 def lost_lines(week):
     """The mail log is smaller than before a save of the week. It only grows, and the job begins a new one when it's
-    gone. What was before an older one was put back doesn't count, since that was meant."""
-    changed = (save for save in week if LOG in save.changes)
-    since = itertools.takewhile(lambda save: save.message != "Put back", changed)
-    changed = [save for save in since if save.changes[LOG].status != "A"]
+    gone. What was before an older one took the place of another doesn't count, since that was meant."""
+    changed = (save for save in week if LOG in save.changes and save.changes[LOG].status != "A")
+    changed = list(itertools.takewhile(lambda save: save.message != "Put back", changed))
     if changed and files.is_there(LOG):
         now = os.path.getsize(files.full(LOG))
         for save, size in zip(changed, repo.sizes(save.changes[LOG].old for save in changed)):

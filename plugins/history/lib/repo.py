@@ -155,12 +155,12 @@ def newest():
     return saves("-1")[0]
 
 
-def version(text):
-    """The save that someone names by its id."""
+def version(text, *options):
+    """The save that someone names by its id, with these options of `git log`."""
     if re.fullmatch("[0-9a-fA-F]{4,40}", text):
-        with contextlib.suppress(Trouble):
-            commit = git("rev-parse", "--verify", "--quiet", text + "^{commit}").decode().strip()
-            return saves("-1", "--numstat", of=commit)[0]
+        commit, kind = git("cat-file", "--batch-check", given=b"%s^{commit}\n" % text.encode()).decode().split()[:2]
+        if kind == "commit":
+            return saves("-1", *options, of=commit)[0]
     raise Trouble(f'There is no save called {text}. "versions list" shows them.')
 
 
@@ -222,9 +222,10 @@ def commit(message, before, kept, contents, repo=None):
     try:
         git("fast-import", "--quiet", "--done", "--date-format=raw", repo=repo,
             given=b"".join(stream(message, before, kept, contents)))
-    except Trouble:
-        for report in glob.glob(glob.escape(repo or folder("history.git")) + "/fast_import_crash_*"):
-            os.remove(report)
+    except Trouble:  # git leaves a report, and as much as it had written
+        for left in ("fast_import_crash_*", "objects/pack/tmp_pack_*"):
+            for path in glob.glob(f"{glob.escape(repo or folder('history.git'))}/{left}"):
+                os.remove(path)
         raise
     if tree(repo=repo) != kept:
         raise Trouble("git doesn't have what was handed to it")

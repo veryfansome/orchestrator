@@ -41,6 +41,7 @@ What was deleted stays in the history. Deleting `~/.local/share/orchestrator-his
 - **git can't be run:** on a Mac, `xcode-select --install` brings it, which the user does.
 - **A file that ends in `.lock` exists:** a save was cut off. See that no git is running on that folder (`pgrep -fl orchestrator-history`), and then delete the file that the line names.
 - **The repository can't be read:** rename `history.git` in `~/.local/share/orchestrator-history/`, and don't delete it. The next message begins a new one and says so. Earlier versions may still be read from the old one with git.
+- **The history can't be packed:** `versions save` can be silent about that, since packing is tried only after a change. `git --git-dir ~/.local/share/orchestrator-history/history.git gc` tries it again and shows the reason. When that begins with "unable to read", an earlier version is damaged: go on as for a repository that can't be read.
 - **Files can't be read or are too large:** `versions status` names them. Ask what they are before you change a permission.
 - **The history is gone:** ask whether they deleted it. If not, look for a backup of that folder. What is in `~/.orchestrator/` now isn't affected.
 
