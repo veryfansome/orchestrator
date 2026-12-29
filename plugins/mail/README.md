@@ -206,6 +206,7 @@ The passwords are in the login keychain, under `orchestrator-mail`. `mail.json` 
 - The job runs while you're logged in. When the Mac was off or asleep for more than six hours, a session that opens before the first run says so once.
 - For rules that move mail, the server has to be able to remove a single message (UIDPLUS). When it can't, or when a rule names a folder that the server marks as its Trash, Junk, Sent or Drafts, the job leaves that account alone, and `inbox check` says why.
 - A copy that you make of a message in your mail app counts as that message. In the inbox, it's left alone like one that you put back.
+- A message that you flag or answer in the very second in which it's moved can still go. And when a move was cut off, one that you drag back before the next run can be moved once more.
 - Mail that you move to the inbox, for example out of Junk, is left alone when it came before the last check.
 - `inbox status` doesn't know of a message that you put back and deleted before you ran it.
 - The log knows an account by its name in `config.json`. With another name, mail since its start would be handled again.

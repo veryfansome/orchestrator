@@ -98,7 +98,8 @@ def judging(log, names, asked, before):
 
 def settle(mailbox, log, entry):
     """Finish a move that was cut off: when the copy is in its folder, the original goes. One that the user flagged
-    or answered since then stays, and the copy goes."""
+    or answered since then stays, and the copy goes. Whichever goes is found first, and the other one is seen after
+    that. Otherwise one that the user drags from the folder to the inbox meanwhile would count as both."""
     copy = mailbox.find(entry.folder, entry)
     if not copy:
         return
@@ -107,8 +108,8 @@ def settle(mailbox, log, entry):
     if original and not original.deleted and (original.flagged or original.answered):
         mailbox.remove(copy, entry, entry.folder)
         return
-    if original:
-        mailbox.remove(original.uid, entry, INBOX)
+    if original and mailbox.find(entry.folder, entry):  # or the user has just taken the copy out of there
+        mailbox.remove(original.uid, entry, INBOX, spare=True)
     log.more(entry, moved=True)
 
 
@@ -129,6 +130,9 @@ class Check:
                 if entry.moving:
                     with self.moving(entry):
                         settle(self.mailbox, self.log, entry)
+            for entry in self.open_entries():
+                if entry.received < start:  # from before an uninstall, and what is in the inbox at a start stays
+                    self.log.more(entry, rule=entry.rule, outcome=KEEP, folder=None, why="it came before the start")
             waiting = self.open_entries()
             messages = self.mailbox.messages(INBOX, min([since, *(entry.received for entry in waiting)]))
             there = {message.key for message in messages}
@@ -184,7 +188,7 @@ class Check:
         if decision.outcome == NOT_JUDGED:
             write(NOT_JUDGED, rule, why=decision.why, tries=tries + (not decision.down), down=decision.down)
         elif now.flagged and (decision.folder or decision.outcome == FLAG):
-            write(KEEP, rule, why="you flagged it")
+            write(KEEP, rule, why="it had a flag already")
         elif now.answered and decision.folder:
             write(KEEP, rule, why="you answered it")
         elif decision.folder and store.now() < message.received + rule.wait():

@@ -47,6 +47,7 @@ class FakeImap(socketserver.ThreadingTCPServer):
         self.marks = {"Deleted Messages": "\\Trash"}
         self.offers_before, self.offers = "IMAP4rev1", "IMAP4rev1 UIDPLUS"
         self.zone = UTC
+        self.redates = False         # gives a copy the time at which it's made
         self.uid_last = False        # puts the UID behind the message, and news of others between them
         self.withheld = set()        # subjects of the messages that it lists and doesn't send
         self.removed = set()         # subjects of the messages that go after they are listed
@@ -132,16 +133,14 @@ class Connection(socketserver.StreamRequestHandler):
         return answer.replace("[READ-ONLY]", "[READ-WRITE]")
 
     def do_search(self, args):
-        """By DELETED, or by SINCE and BEFORE, which count in the days of the server."""
+        """By DELETED, or by SINCE, which counts in the days of the server."""
         if args == "DELETED":
             self.send(" ".join(["* SEARCH", *(str(message["uid"]) for message in self.folder
                                               if "\\Deleted" in message["flags"])]))
             return "OK done"
-        words = args.split()
-        days = {word: datetime.datetime.strptime(day, "%d-%b-%Y").date() for word, day in zip(words[::2], words[1::2])}
+        since = datetime.datetime.strptime(args, "SINCE %d-%b-%Y").date()
         found = [str(message["uid"]) for message in self.folder
-                 if days["SINCE"] <= message["received"].astimezone(self.server.zone).date()
-                 < days.get("BEFORE", datetime.date.max)]
+                 if message["received"].astimezone(self.server.zone).date() >= since]
         self.send(" ".join(["* SEARCH", *found]))
         return "OK done"
 
@@ -173,7 +172,8 @@ class Connection(socketserver.StreamRequestHandler):
             return "NO [NONEXISTENT] there is no such folder"
         for message in [message for message in self.folder if str(message["uid"]) == uid]:
             self.server.folders[name.strip('"')].append(
-                {**message, "uid": next(self.server.uids), "flags": set(message["flags"])})
+                {**message, "uid": next(self.server.uids), "flags": set(message["flags"]),
+                 "received": datetime.datetime.now(UTC) if self.server.redates else message["received"]})
         return "OK [COPYUID 1 1 1] done"
 
     def do_store(self, args):

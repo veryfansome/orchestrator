@@ -198,7 +198,7 @@ class MoveTest(RunTest):
         self.assertTrue(self.last("Winter sale")["moved"])
 
     def test_what_the_user_flags_or_answers_before_a_move_is_finished_stays(self):
-        for flag, why in (("\\Flagged", "you flagged it"), ("\\Answered", "you answered it")):
+        for flag, why in (("\\Flagged", "it had a flag already"), ("\\Answered", "you answered it")):
             with self.subTest(flag):
                 self.begin_again()
                 self.add("Winter sale")
@@ -210,6 +210,58 @@ class MoveTest(RunTest):
                 self.assertEqual(self.server.folders["INBOX"][0]["flags"], {flag})
                 last = self.last("Winter sale")
                 self.assertEqual((last["outcome"], last["why"], last.get("moved")), ("keep", why, None))
+
+    def test_a_copy_that_the_user_takes_back_while_a_move_is_finished_stays(self):
+        """It's the only one then, and it was seen in the folder a moment ago."""
+        for command in (["run"], ["undo", 1]):
+            for original in (False, True):
+                with self.subTest(command, original=original):
+                    self.begin_again()
+                    self.add("Winter sale")
+                    self.killed_at("EXAMINE" if not original else "STORE", "run", after="EXPUNGE" if not original else "")
+                    inbox, filtered = self.server.folders["INBOX"], self.server.folders["Filtered"]
+                    self.assertEqual((len(inbox), len(filtered)), (original, 1))
+
+                    def drag(folder):
+                        if "INBOX" in folder:
+                            inbox.extend({**message, "uid": next(self.server.uids)} for message in filtered)
+                            filtered.clear()
+                    self.server.happens["EXAMINE"] = drag
+                    self.inbox(*command)
+                    self.server.happens.clear()
+                    self.apply()
+                    self.assertEqual((self.there(), self.there("Filtered")), (["Winter sale"] * (1 + original), []))
+
+    def test_what_the_user_flags_or_answers_during_a_move_stays(self):
+        for cut_off in (False, True):
+            for flag in ("\\Flagged", "\\Answered"):
+                with self.subTest(flag, cut_off=cut_off):
+                    self.begin_again()
+                    self.add("Winter sale")
+                    if cut_off:
+                        self.killed_at("STORE", "run")
+
+                    def mark(_):
+                        if self.commands("COPY"):  # so this is where the inbox is opened for the removal
+                            self.server.folders["INBOX"][0]["flags"].add(flag)
+                    self.server.happens["SELECT"] = mark
+                    self.assertIn("it was flagged or answered meanwhile", self.apply(exit=1))
+                    self.server.happens.clear()
+                    self.assertEqual((self.there(), self.there("Filtered")), (["Winter sale"], ["Winter sale"]))
+                    self.apply()
+                    self.assertEqual((self.there(), self.there("Filtered")), (["Winter sale"], []))
+                    self.assertEqual((self.server.folders["INBOX"][0]["flags"], self.last("Winter sale")["outcome"]),
+                                     ({flag}, "keep"))
+
+    def test_a_server_that_gives_a_copy_a_new_date(self):
+        self.start(hours=200)
+        self.server.redates = True
+        self.add("Winter sale", hours=100)
+        self.apply()
+        self.assertEqual((self.there(), self.there("Filtered")), ([], ["Winter sale"]))
+        self.inbox("undo", 1)
+        self.apply()
+        self.assertEqual((self.there(), self.there("Filtered")), (["Winter sale"], []))
 
     def test_a_copy_that_is_being_deleted_is_not_what_was_moved(self):
         self.add("Winter sale")
@@ -260,7 +312,7 @@ class MoveTest(RunTest):
         self.apply()
         self.assertEqual((len(self.there()), self.commands("COPY")), (4, []))
         self.assertEqual([self.last(subject)["why"] for subject in self.there()],
-                         ["you flagged it", "you answered it"] * 2)
+                         ["it had a flag already", "you answered it"] * 2)
 
     def test_a_flag_is_set_once_and_the_users_own_is_left_to_them(self):
         self.write("rules.md", "## Ann\n- From: ann@example.org\n- Do: flag\n")
@@ -270,7 +322,7 @@ class MoveTest(RunTest):
         self.apply()
         self.assertEqual([message["flags"] for message in self.server.folders["INBOX"]], [{"\\Flagged"}] * 2)
         self.assertEqual([(self.last(subject)["outcome"], self.last(subject)["why"]) for subject in self.there()],
-                         [("flag", ""), ("keep", "you flagged it")])
+                         [("flag", ""), ("keep", "it had a flag already")])
         self.server.folders["INBOX"][0]["flags"].clear()
         self.apply()
         self.assertEqual(self.server.folders["INBOX"][0]["flags"], set())
@@ -348,6 +400,31 @@ class ScopeTest(RunTest):
         self.add("Before the start sale", hours=1.05)
         self.apply()
         self.assertEqual((self.there(), self.logged()), (["Before the start sale"], {}))
+
+    def test_what_was_open_before_a_new_start_is_left_alone(self):
+        """After an uninstall, which leaves the log. A move that was cut off is still finished."""
+        self.write("rules.md", SALE + "- After: 1 day\n\n## Parcels\n- Subject: parcel\n- Do: filter\n" + NEWS)
+        self.claude(["", "error"])
+        for subject in ("Winter sale", "Good news"):
+            self.add(subject, hours=3)
+        self.apply()
+        self.set_state(checked=3)
+        self.add("Your parcel", hours=2)
+        self.killed_at("STORE", "run")
+        self.assertEqual([self.last(subject)["outcome"] for subject in ("Winter sale", "Good news", "Your parcel")],
+                         ["waiting", "not judged", "filter"])
+        self.waited("Winter sale")
+        self.start(hours=1)
+        self.claude(["", "filter"])
+        (self.store / "state.json").unlink()
+        self.add("Another parcel", hours=0.5)
+        self.apply()
+        self.assertEqual((self.there(), self.there("Filtered")),
+                         (["Winter sale", "Good news"], ["Your parcel", "Another parcel"]))
+        for subject in self.there():
+            self.assertEqual((self.last(subject)["outcome"], self.last(subject)["why"]), ("keep", "it came before the start"))
+        self.assertEqual(json.loads((self.store / "state.json").read_text())["judging"]["waiting"], 0)
+        self.assertIn("[News]     1 left alone\n", self.inbox("status"))
 
     def test_an_account_that_was_not_started_is_not_signed_in_to(self):
         self.serve("work", "you")

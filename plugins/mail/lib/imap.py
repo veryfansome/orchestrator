@@ -136,12 +136,11 @@ class Mailbox:
 
     def copies(self, folder, item):
         """The messages in a folder with the key of `item`, which has a `key` and the time it was `received`.
-        A copy keeps that time."""
+        A copy keeps that time, or has a later one."""
         if not self.named(folder):
             return []
         self.open(folder)
-        around = self.search("SINCE", day(item.received) - DAY, "BEFORE", day(item.received) + 2 * DAY)
-        return [found for found in around if found.key == item.key]
+        return [found for found in self.search("SINCE", day(item.received) - DAY) if found.key == item.key]
 
     def find(self, folder, item):
         """The uid of a message in a folder, or None. One that is marked as deleted is on its way out, whether
@@ -205,13 +204,16 @@ class Mailbox:
             self.ask(f'copy it to "{target}"', self.server.uid, "COPY", uid, quoted(self.named(target)))
             if not self.find(target, item):
                 raise Trouble(f'the server said that it copied it to "{target}", but it isn\'t there')
-        self.remove(uid, item, source)
+        self.remove(uid, item, source, spare=source == INBOX)
 
-    def remove(self, uid, item, folder):
-        """Remove one message for good, for when a copy of it is elsewhere."""
+    def remove(self, uid, item, folder, spare=False):
+        """Remove one message for good, for when a copy of it is elsewhere. With `spare`, one that the user has
+        flagged or answered meanwhile stays."""
         self.open(folder, write=True)
         found = self.look(uid)
         if found and found.key == item.key:
+            if spare and (found.flagged or found.answered) and not found.deleted:
+                raise Trouble("it was flagged or answered meanwhile")
             self.ask("mark it as deleted", self.server.uid, "STORE", uid, "+FLAGS.SILENT", r"(\Deleted)")
             self.ask(f'remove it from "{folder}"', self.server.uid, "EXPUNGE", uid)
             self.open(folder)
