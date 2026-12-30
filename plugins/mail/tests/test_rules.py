@@ -103,6 +103,9 @@ class ParseTest(unittest.TestCase):
                 ("## A\n- From: ann@example.com\n- Do: keep\n- Folder: Tickets\n- Folder: Bills", 9, 'second "Folder"'),
                 ("## A\n- From: ann@example.com\n- Do: keep\n- Folder: inbox", 8, "isn't a folder for mail that is kept"),
                 ('## A\n- From: ann@example.com\n- Do: keep\n- Folder: "filtered"', 8, "isn't a folder for mail that is kept"),
+                ("## A\n- From: ann@example.com\n- Do: keep\n- Folder: Suspicious", 8,
+                 '"Suspicious" isn\'t a folder for mail that is kept; leave the line out, or name another one'),
+                ("## A\n- From: ann@example.com\n- Do: keep\n- Folder: suspicious", 8, "isn't a folder for mail that is kept"),
                 ("## A\n- From: ann@example.com\n- Do: keep\n- Folder: A/B", 8, "can't be a folder"),
                 ("## A\n- From: ann@example.com\n- Do: keep\n- Folder: Entwürfe", 8, "can't be a folder"),
                 ("## A\n- From: ann@example.com\n- Do: keep\n- Folder:", 8, "has no value"),
@@ -145,6 +148,12 @@ class ParseTest(unittest.TestCase):
                          ["Filtered", "My Tickets_1-2", None, None, None])
         self.assertEqual((choir.targets(), sale.targets()), ({"Filtered", "My Tickets_1-2"}, {"S"}))
         self.assertEqual((choir.wait(), sale.wait()), (datetime.timedelta(0), datetime.timedelta(hours=12)))
+
+    def test_what_is_suspicious_goes_to_its_folder_whatever_the_rule_does(self):
+        """And that folder is none of those that the rule's `Do` needs."""
+        for do, targets in (("flag", set()), ("filter", {"Filtered"}), ("keep\n- Folder: Tickets", {"Tickets"})):
+            (rule,), errors = parse(f"## Choir\n- Subject: tickets\n- Do: {do}\n\nSales talk goes.\n")
+            self.assertEqual((rule.target("suspicious"), rule.targets(), errors), ("Suspicious", targets, []))
 
     def test_a_rule_says_whether_attachments_are_read(self):
         text = "## Menus\n- Subject: menu\n- Do: filter, flag\n- Attachments: Read\n\nThe menu goes.\n"

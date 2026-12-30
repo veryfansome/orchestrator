@@ -22,7 +22,7 @@ from imap import INBOX
 from log import Log
 from status import what_happened
 from store import Trouble
-from sweep import FILTER, FLAG, GONE, KEEP, NOT_JUDGED, PUT_BACK, UNDONE, UNSURE
+from sweep import FILTER, FLAG, GONE, KEEP, NOT_JUDGED, PUT_BACK, SUSPICIOUS, UNDONE, UNSURE
 from words import STRANGERS, called, clean, clean_reason, counted, line, marks, show, shown
 
 FILE = "apply.json"
@@ -127,18 +127,20 @@ def stays(message, entry, decision):
         return "that you dealt with yourself"
     if message.flagged or message.answered and decision.folder:
         return "with a flag or an answer"
-    if decision.folder and store.now() < message.received + decision.rule.wait():
+    if decision.folder and store.now() < message.received + decision.wait:
         return "whose time (After) hasn't come"
     return None
 
 
 def print_list(listed, log):
     """By group, rule and sender, so that it can be summed up."""
-    groups = {"Would be filtered": [], "Would go to a folder": [], "Would get a flag": [], "Unsure, so left alone": []}
-    filtered, to_folder, flagged, unsure = groups.values()
+    groups = {title: [] for title in ('Would go to "Suspicious"', "Would be filtered", "Would go to a folder",
+                                      "Would get a flag", "Unsure, so left alone")}
+    suspicious, filtered, to_folder, flagged, unsure = groups.values()
+    by_outcome = {SUSPICIOUS: suspicious, FILTER: filtered, FLAG: flagged, UNSURE: unsure}
     for message, decision in sorted(listed, key=lambda both: (both[1].rule.line, both[0].sender, both[0].received)):
         entry = log.of(message)
-        {FILTER: filtered, FLAG: flagged, UNSURE: unsure}.get(decision.outcome, to_folder).append(line(
+        by_outcome.get(decision.outcome, to_folder).append(line(
             message, f"[{clean(decision.rule.name)}]", shown(decision.why) if decision.why else "",
             f'→ "{decision.folder}"' if decision.outcome == KEEP else "", *marks(message),
             "(taken back before)" if entry and entry.outcome == UNDONE else "", name=log.name(message)))

@@ -10,10 +10,11 @@ import os
 import store
 from imap import INBOX
 from message import ref
-from sweep import BY_COMMAND, FILTER, FLAG, KEEP, NOT_JUDGED, PUT_BACK, UNDONE, WAITING
+from sweep import BY_COMMAND, FILTER, FLAG, KEEP, NOT_JUDGED, PUT_BACK, SUSPICIOUS, UNDONE, WAITING
 
 FILE = "log.jsonl"
 TRIES = 3  # how often a message can fail before it's left as it is
+DAYS = 30  # how far back `inbox log`, `inbox status` and the notice on suspicious mail look
 DECISION = ("rule", "outcome", "folder", "why", "tries", "until", "down")  # written together, those that are None too
 
 
@@ -48,7 +49,7 @@ class Entry:
     @property
     def moving(self):
         """Whether it was to go to a folder, and it isn't confirmed that it did."""
-        return self.outcome in (FILTER, KEEP, BY_COMMAND) and bool(self.folder) and not self.moved
+        return self.outcome in (FILTER, KEEP, SUSPICIOUS, BY_COMMAND) and bool(self.folder) and not self.moved
 
     @property
     def open(self):

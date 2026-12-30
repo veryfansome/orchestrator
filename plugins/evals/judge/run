@@ -11,6 +11,7 @@ import argparse
 import concurrent.futures
 import datetime
 import email.policy
+import fnmatch
 import re
 import subprocess
 import sys
@@ -91,9 +92,18 @@ def read(path, rules, judge):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("names", nargs="*", metavar="email", help="the name of a file in emails/ without .eml, or a "
+                        "pattern such as 'menu-*'; without one, Claude is asked about each")
     parser.add_argument("--runs", type=int, default=1, help="how often to ask about each email (1)")
     parser.add_argument("--model", default=MODEL, help=f"({MODEL})")
     args = parser.parse_args()
+
+    paths = sorted((HERE / "emails").glob("*.eml"))
+    for name in args.names:
+        if not fnmatch.filter([path.stem for path in paths], name):  # or a slip would pass for a good result
+            sys.exit(f"no email in emails/ is called {name}")
+    if args.names:
+        paths = [path for path in paths if any(fnmatch.fnmatch(path.stem, name) for name in args.names)]
 
     found, errors = parse((HERE / "rules.md").read_text(encoding="utf-8"))
     if errors:
@@ -102,7 +112,7 @@ def main():
     notes = (HERE / "notes.md").read_text(encoding="utf-8")
     judges = [Judge(args.model, notes) for _ in range(args.runs)]  # one for each run, since they remember answers
     emails, knows = {}, Judge(args.model, notes)
-    for path in sorted((HERE / "emails").glob("*.eml")):
+    for path in paths:
         emails.update(read(path, rules, knows))
 
     def ask(name, judge):

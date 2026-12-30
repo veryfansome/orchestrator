@@ -124,7 +124,7 @@ class Mailbox:
             own = marks & OWN.keys()
             if own and name.lower() in [folder.lower() for folder in folders]:
                 raise Trouble(f'mail can\'t be moved to "{name}", which is the server\'s own folder for '
-                              f"{OWN[own.pop()]}; name another one")
+                              f"{OWN[own.pop()]}")
 
     def can_move(self):
         """Raise Trouble unless a message can be moved at all."""

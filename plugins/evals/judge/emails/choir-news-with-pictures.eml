@@ -1,0 +1,38 @@
+X-Rule: Choir
+X-Expect: filter
+From: Dana Whitlock <dana@choir.example>
+To: you@example.com
+Subject: News from the choir
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="part"
+
+--part
+Content-Type: text/plain; charset=utf-8
+
+Dear all,
+
+the review of our autumn concert is out, and it's a kind one. "A warm evening", it says.
+
+[Image: review.png]
+
+The photos of the evening are on the website now.
+
+[Image: rehearsal-room.png]
+
+There are still forty tickets for the winter concert. Bring your friends!
+
+Dana
+
+--part
+Content-Type: image/png; name="review.png"
+Content-Disposition: attachment; filename="review.png"
+Content-Transfer-Encoding: base64
+
+/9j/4AAQ
+--part
+Content-Type: image/png; name="rehearsal-room.png"
+Content-Disposition: attachment; filename="rehearsal-room.png"
+Content-Transfer-Encoding: base64
+
+/9j/4AAQ
+--part--

@@ -17,8 +17,9 @@ A personal message that only mentions the gym doesn't count.
 - Do: filter, flag
 - Attachments: read
 
-The weekly menu of the canteen where I have lunch goes. Flag it when there is something to plan for: a day when they're
-closed, other hours, or something to sign up for by a date.
+- **filter**: the weekly menu of the canteen where I have lunch
+- **flag**: a menu with something to plan for: a day when they're closed, other hours, or something to sign up for by
+  a date
 
 ## Marketing
 - Text: unsubscribe

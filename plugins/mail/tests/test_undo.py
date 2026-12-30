@@ -204,3 +204,36 @@ class UndoTest(RunTest):
         self.inbox("undo", 1)
         self.apply()
         self.assertEqual(self.server.folders["INBOX"][0]["flags"], set())
+
+    def test_what_went_to_suspicious(self):
+        """The preview names it, since undoing a wrong rule puts it back too."""
+        self.write("rules.md", SALE + NEWS)
+        self.claude(["Odd", "suspicious"], ["Good", "flag"], ["", "filter"])
+        for hours, subject in enumerate(("Winter sale", "Dull news", "Good news", "Odd news", "Odd news 2", "Odd news 3")):
+            self.add(subject, hours=6 - hours)
+        self.apply()
+        since = ago(1).isoformat()
+        self.assertIn('with 6 messages (5 moved, 3 of them from "Suspicious", 1 flagged), from ',
+                      self.inbox("undo", "--since", since))
+        self.assertIn("with 1 message (1 moved), from ", self.inbox("undo", "--since", since, "--rule", "Sale"))
+        number = self.last("Odd news")["id"]
+        self.assertIn(f'  {number}  "Odd news"  is back in the inbox\n', self.inbox("undo", number))
+        self.assertIn('(3 moved, 2 of them from "Suspicious", 1 flagged)',
+                      self.inbox("undo", "--since", since, "--rule", "News"))
+        self.inbox("undo", "--since", since, "--rule", "News", "--yes")
+        for _ in range(2):
+            self.assertEqual((sorted(self.there()), self.there("Filtered"), self.there("Suspicious")), (
+                ["Dull news", "Good news", "Odd news", "Odd news 2", "Odd news 3"], ["Winter sale"], []))
+            self.apply()
+
+    def test_a_move_to_suspicious_that_was_cut_off(self):
+        self.write("rules.md", NEWS)
+        self.claude(["", "suspicious"])
+        for command in ("STORE", "EXPUNGE"):
+            with self.subTest(command):
+                self.begin_again()
+                self.add("Odd news")
+                self.killed_at(command, "run")
+                self.assertEqual(self.there("Suspicious"), ["Odd news"])
+                self.assertIn('  1  "Odd news"  is back in the inbox\n', self.inbox("undo", 1))
+                self.assertEqual((self.there(), self.there("Suspicious")), (["Odd news"], []))

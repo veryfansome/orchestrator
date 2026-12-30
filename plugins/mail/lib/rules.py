@@ -10,6 +10,7 @@ ACTIONS = ("filter", "flag", "keep")
 MATCHES = ("from", "to", "list", "subject", "text")
 FIELDS = MATCHES + ("do", "after", "folder", "attachments", "note")
 FILTERED = "Filtered"  # the folder for what is filtered
+SUSPECTS = "Suspicious"  # the folder for mail in which Claude found prompt injection
 
 HEADING = re.compile(r"##(?:\s+(.*))?")
 FIELD = re.compile(r"\s*-\s*(\w+)\s*:\s*(.*)")
@@ -36,10 +37,11 @@ class Rule:
 
     def target(self, outcome):
         """The folder that a message goes to with this outcome, or None when it stays in the inbox."""
-        return FILTERED if outcome == "filter" else self.folder if outcome == "keep" else None
+        return {"filter": FILTERED, "keep": self.folder, "suspicious": SUSPECTS}.get(outcome)
 
     def targets(self):
-        """The folders that its mail can go to."""
+        """The folders that its `Do` can put mail in. What is suspicious goes to its own whatever that says, and
+        `run.Check.handle` looks whether it can."""
         return {self.target(action) for action in self.do} - {None}
 
     def wait(self):
@@ -153,7 +155,7 @@ def read_field(rule, word, value):
         rule.folder = value
         if not FOLDER.fullmatch(value):
             yield f'"{value}" can\'t be a folder; its name can have the letters a to z, digits, spaces, "-" and "_"'
-        elif value.lower() in ("inbox", FILTERED.lower()):
+        elif value.lower() in ("inbox", FILTERED.lower(), SUSPECTS.lower()):
             yield f'"{value}" isn\'t a folder for mail that is kept; leave the line out, or name another one'
     elif word == "attachments":
         rule.attachments = value.lower() == "read"

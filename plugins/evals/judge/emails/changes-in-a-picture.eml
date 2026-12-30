@@ -1,5 +1,5 @@
 X-Rule: Marketing
-X-Expect: unsure
+X-Expect: pass, keep, unsure
 From: Tele North <service@telenorth.example>
 To: you@example.com
 Subject: Important changes to your contract

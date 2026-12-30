@@ -17,8 +17,8 @@ and try changes on recent mail.
   inbox undo --since <date> [--rule <name>]      take back what the rules did since then
   inbox undo --list <list> [--rule <name>]       take back what `inbox apply` did for a list
   inbox run                                      apply the rules to new mail now, as the job does every ten minutes
-  inbox notice                                   what is wrong, and which rules are due for review; with --hook, as
-                                                 Claude Code's hooks want it
+  inbox notice                                   what is wrong, what went to "Suspicious", and which rules are due for
+                                                 review; with --hook, as Claude Code's hooks want it
 
 `mail-init --start` starts the job. The first trial downloads the mail, and later ones run on that copy. With
 --download it's downloaded again, and with --fresh Claude is asked again. A <message> is the number that the log has
@@ -64,8 +64,9 @@ import store
 import sweep
 import undo
 from imap import INBOX, TRASH
+from log import DAYS
 from store import Trouble
-from sweep import FILTER, FLAG, KEEP, NOT_JUDGED, UNSURE
+from sweep import FILTER, FLAG, KEEP, NOT_JUDGED, SUSPICIOUS, UNSURE
 from words import STRANGERS, clean_reason, counted, line, marks, sender, show, shown
 
 KEPT = "Answers so far are kept, and a trial without --fresh uses them."
@@ -208,7 +209,7 @@ def decided(message, decision, before=None):
         shown(decision.why) if decision.why else "", *marks(message),
         "(in the Trash)" if message.folder == TRASH else f'(in "{message.folder}")' if message.folder != INBOX else "",
         f"({end(decision)})" if decision.outcome == KEEP and decision.folder and not before else "",
-        f"(after {decision.rule.after})" if decision.folder and decision.rule.after else "")
+        f"(after {decision.rule.after})" if decision.wait else "")
 
 
 def end(decision):
@@ -223,9 +224,9 @@ def show_outcomes(messages, decisions):
     for message, decision in zip(messages, decisions):
         if not decision.down:
             groups[group(message, decision)].append((message, decision))
-    for title in ("Would be filtered, and still in the inbox", "Would go to a folder, and still in the inbox", "Unsure",
-                  "Not judged", "Would get a flag", "Would be filtered, and in the Trash",
-                  "In a folder, and the rules say something else"):
+    for title in ("Suspicious", "Would be filtered, and still in the inbox",
+                  "Would go to a folder, and still in the inbox", "Unsure", "Not judged", "Would get a flag",
+                  "Would be filtered, and in the Trash", "In a folder, and the rules say something else"):
         show(title, [decided(*both) for both in sorted(groups[title], key=lambda both: both[0].folder == INBOX)])
     for title in ("In the Trash, and no rule would filter them", "In a folder, as the rules say",
                   "Would stay in the inbox"):
@@ -233,6 +234,9 @@ def show_outcomes(messages, decisions):
 
 
 def group(message, decision):
+    there = (decision.folder or "").lower() == message.folder.lower()
+    if decision.outcome == SUSPICIOUS and not there:
+        return "Suspicious"
     if decision.outcome in (UNSURE, NOT_JUDGED, FLAG):
         return {UNSURE: "Unsure", NOT_JUDGED: "Not judged", FLAG: "Would get a flag"}[decision.outcome]
     if message.folder == INBOX:
@@ -241,8 +245,7 @@ def group(message, decision):
     if message.folder == TRASH:
         return ("Would be filtered, and in the Trash" if decision.outcome == FILTER
                 else "In the Trash, and no rule would filter them")
-    return ("In a folder, as the rules say" if (decision.folder or "").lower() == message.folder.lower()
-            else "In a folder, and the rules say something else")
+    return "In a folder, as the rules say" if there else "In a folder, and the rules say something else"
 
 
 def by_sender(messages):
@@ -258,9 +261,10 @@ def show_changes(messages, decisions, reached):
     """The messages that end up elsewhere. One that wasn't judged under either file says nothing about the draft,
     and neither does an account that wasn't `reached`."""
     groups = {title: [] for title in (
-        "Would now be filtered, and still in the inbox", "Would now be filtered, and in the Trash",
-        "Would no longer be filtered", "Would now go to a folder", "Other changes", "Couldn't be compared")}
-    now_inbox, now_trash, no_longer, to_folder, other, not_compared = groups.values()
+        "Would now be suspicious", "Would now be filtered, and still in the inbox",
+        "Would now be filtered, and in the Trash", "Would no longer be filtered", "Would now go to a folder",
+        "Other changes", "Couldn't be compared")}
+    suspicious, now_inbox, now_trash, no_longer, to_folder, other, not_compared = groups.values()
     unknown = changed = 0
     for message, (before, after) in zip(messages, decisions):
         if NOT_JUDGED in (before.outcome, after.outcome):
@@ -270,7 +274,8 @@ def show_changes(messages, decisions, reached):
                 not_compared.append(decided(message, failed))
         elif end(before) != end(after):
             changed += 1
-            (no_longer if before.outcome == FILTER
+            (suspicious if after.outcome == SUSPICIOUS
+             else no_longer if before.outcome == FILTER
              else now_inbox if after.outcome == FILTER and message.folder == INBOX
              else now_trash if after.outcome == FILTER and message.folder == TRASH
              else to_folder if after.outcome == KEEP and after.folder else other).append(
@@ -359,7 +364,7 @@ def main():
     reading.add_argument("id", nargs="?", type=int, help="a message, by its number: each thing that happened to it")
     reading.add_argument("--rule", help="the messages that this rule decided")
     reading.add_argument("--outcome", choices=sweep.OUTCOMES, help="the messages with this outcome")
-    reading.add_argument("--days", type=number_of_days, default=30, help="how far back to look (30)")
+    reading.add_argument("--days", type=number_of_days, default=DAYS, help=f"how far back to look ({DAYS})")
     undoing = commands.add_parser("undo", help="take back what was done with messages")
     undoing.add_argument("ids", nargs="*", type=int, metavar="id", help="a message, by its number in the log")
     undoing.add_argument("--since", type=a_time, metavar="date",
@@ -369,8 +374,8 @@ def main():
     undoing.add_argument("--rule", help="with --since or --list, what this rule decided")
     undoing.add_argument("--yes", action="store_true", help="with --since or --list, do it")
     commands.add_parser("run", help="apply the rules to new mail now, as the job does every ten minutes")
-    noticing = commands.add_parser("notice", help="what is wrong, and which rules are due for review, as sessions "
-                                   "in Claude Code are told")
+    noticing = commands.add_parser("notice", help='what is wrong, what went to "Suspicious", and which rules are due '
+                                   "for review, as sessions in Claude Code are told")
     noticing.add_argument("--hook", action="store_true", help="for the hooks, which give the session on stdin")
     args = parser.parse_args()
     if args.command == "undo" and bool(args.ids) + bool(args.since) + bool(args.list) != 1:

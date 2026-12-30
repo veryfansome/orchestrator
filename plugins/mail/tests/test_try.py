@@ -13,13 +13,13 @@ import imap
 from fake_imap import make_certificate
 
 FILTERED, TRASHED = "Would be filtered, and still in the inbox", "Would be filtered, and in the Trash"
-FLAGGED, UNSURE, NOT_JUDGED = "Would get a flag", "Unsure", "Not judged"
+SUSPICIOUS, FLAGGED, UNSURE, NOT_JUDGED = "Suspicious", "Would get a flag", "Unsure", "Not judged"
 TO_FOLDER, ELSEWHERE = "Would go to a folder, and still in the inbox", "In a folder, and the rules say something else"
 LEFT_IN_TRASH, STAYS = "In the Trash, and no rule would filter them", "Would stay in the inbox"
 AS_THEY_SAY = "In a folder, as the rules say"
 NOW, NOW_TRASHED = "Would now be filtered, and still in the inbox", "Would now be filtered, and in the Trash"
 NO_LONGER, NOW_TO_FOLDER = "Would no longer be filtered", "Would now go to a folder"
-OTHER, NOT_COMPARED = "Other changes", "Couldn't be compared"
+NOW_SUSPICIOUS, OTHER, NOT_COMPARED = "Would now be suspicious", "Other changes", "Couldn't be compared"
 
 SALE = "## Sale\n- Subject: sale\n- Do: filter\n"
 REST = "\n## Rest\n- Do: flag\n\nAnything urgent.\n"
@@ -49,12 +49,12 @@ Newsletters.
 - From: @shop.example
 - Do: filter
 """)
-        self.claude(["NONE", "none"], ["UNSURE", "unsure"])
-        self.add("NONE news", sender="a@shop.example")
+        self.claude(["PASS", "pass"], ["UNSURE", "unsure"])
+        self.add("PASS news", sender="a@shop.example")
         self.add("UNSURE news", sender="a@shop.example")
         self.add("Your order", sender="a@shop.example")
         output = self.inbox("try")
-        self.assertEqual(subjects(group(output, FILTERED)), ["NONE news"])
+        self.assertEqual(subjects(group(output, FILTERED)), ["PASS news"])
         self.assertEqual(subjects(group(output, UNSURE)), ["UNSURE news"])
         self.assertEqual(group(output, STAYS), ['  1 × "" <a@shop.example>, newest "Your order"'])
 
@@ -162,7 +162,7 @@ Newsletters.
                    + "\n## News\n- Subject: news\n- Do: filter, flag, keep\n\nNewsletters.\n"
                    "\n## Board\n- Subject: news\n- Do: flag, keep\n\nThe board.\n")
         self.claude(["Bad news", "filter"], ["Good news", "flag"], ["Odd news", "unsure"], ["Broken news", "exit"],
-                    ["Dull news", "none"], ["", "keep"])
+                    ["Dull news", "pass"], ["", "keep"])
         self.add("Winter sale", hours=1)
         self.add("Spring sale", hours=2, flags=["\\Flagged"])
         self.add("Bad news", hours=3, folder="Deleted Messages")
@@ -352,6 +352,24 @@ class PlacesTest(MailTest):
                          (["Summer sale"], ["Autumn sale"]))
         self.assertIn("\n2 messages in 7 days", output)
 
+    def test_what_is_suspicious_comes_first_unless_it_is_in_its_folder(self):
+        self.write("rules.md", SALE + "\n## News\n- Subject: news\n- Do: filter, keep\n- After: 1 day\n\nNewsletters.\n")
+        self.claude(["Odd", "suspicious"], ["", "filter"], why="as told")
+        self.add("Odd news from before", hours=3)
+        self.inbox("run")
+        self.assertEqual(self.there("Suspicious"), ["Odd news from before"])
+        self.add("Odd news", hours=1)
+        self.add("Odd news in the Trash", hours=2, folder="Deleted Messages")
+        self.add("Dull news", hours=1)
+        output = self.inbox("try")
+        titles = [line.rpartition(" (")[0] for line in output.split("\n") if line.endswith(")") and line[0] not in " 0123456789"]
+        self.assertEqual(titles, [SUSPICIOUS, FILTERED, AS_THEY_SAY])
+        in_the_trash, in_the_inbox = group(output, SUSPICIOUS)
+        self.assertTrue(in_the_trash.endswith('"Odd news in the Trash"  [News]  "as told"  (in the Trash)'), output)
+        self.assertTrue(in_the_inbox.endswith('"Odd news"  [News]  "as told"'), output)
+        self.assertTrue(group(output, FILTERED)[0].endswith('"Dull news"  [News]  "as told"  (after 1 day)'), output)
+        self.assertIn('newest "Odd news from before"', group(output, AS_THEY_SAY)[0])
+
     def test_a_draft_that_adds_a_folder(self):
         self.write("rules.md", SALE + TICKETS.replace("- Folder: Tickets\n", ""))
         self.server.folders["Filtered"] = []
@@ -497,6 +515,21 @@ class DraftTest(MailTest):
         self.assertIn('"Winter sale"  filter → keep  [no rule]', output)
         self.assertNotIn("Lunch", output)
         self.assertIn("4 messages in 7 days, 1 a day: 2 by a plain rule, 0 judged", output)
+
+    def test_what_becomes_suspicious_and_what_no_longer_is(self):
+        self.claude(["Newsletters of clubs", "suspicious"], ["Bad news", "filter"], ["", "keep"])
+        self.add("Bad news", hours=1)
+        self.add("Dull news", hours=2)
+        output = self.inbox("try", self.draft("Newsletters.", "Newsletters of clubs."))
+        titles = [line.rpartition(" (")[0] for line in output.split("\n") if line.endswith(("(1)", "(2)"))]
+        self.assertEqual((titles, subjects(group(output, NOW_SUSPICIOUS))), ([NOW_SUSPICIOUS], ["Bad news", "Dull news"]))
+        self.assertIn('"Bad news"  filter → suspicious  [News]', group(output, NOW_SUSPICIOUS)[0])
+        draft = self.write("draft.md", self.rules)
+        self.write("rules.md", self.rules.replace("Newsletters.", "Newsletters of clubs."))
+        output = self.inbox("try", draft)
+        self.assertEqual({title: subjects(group(output, title)) for title in (NOW_SUSPICIOUS, NOW, OTHER)},
+                         {NOW_SUSPICIOUS: [], NOW: ["Bad news"], OTHER: ["Dull news"]})
+        self.assertIn('"Dull news"  suspicious → keep  [News]', group(output, OTHER)[0])
 
     def test_a_review_changes_nothing_for_the_mail(self):
         self.add("News for you")

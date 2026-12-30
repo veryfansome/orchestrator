@@ -10,8 +10,10 @@ from unittest import mock
 from home import PLUGIN, UTC, MailTest, ago
 import job
 import notice
+from rules import SUSPECTS
 from test_run import NEWS, SALE
 
+ONE, TWO, THREE = "214 2027-01-09T06:10:00+00:00", "220 2027-01-09T14:20:05+00:00", "231 2027-01-10T08:00:00+00:00"
 HEALTHY = {"accounts": {"you": {"tried": 0, "checked": 0}}, "judging": {"waiting": 0, "given_up": 0}}
 
 
@@ -56,9 +58,11 @@ class NoticeTest(HookTest):
         environment.start()
         self.addCleanup(environment.stop)
 
-    def says(self, judging=(), **account):
-        """Write state.json. A number under a time is so many hours ago."""
+    def says(self, judging=(), suspicious=(), **account):
+        """Write state.json. A number under a time is so many hours ago. Without suspicious mail it's as before 0.7.0."""
         state = json.loads(json.dumps(HEALTHY))
+        if suspicious:
+            state["suspicious"] = suspicious
         state["accounts"]["you"].update(account)
         state["judging"].update(judging)
         for part in (state["accounts"]["you"], state["judging"]):
@@ -174,6 +178,53 @@ class NoticeTest(HookTest):
             self.write("noticed.json", damaged)
             self.assertIsNotNone(self.hook("a"))
             self.assertIsNone(self.hook("a"))
+
+    def test_an_email_in_suspicious_is_told_of_once(self):
+        """Whichever session it was, and however long ago that is."""
+        self.says(suspicious=[ONE, TWO])
+        self.assertIn(" 2 emails went ", self.hook("a")["systemMessage"])
+        self.assertEqual([self.hook(session) for session in "ab"], [None, None])
+        self.says(suspicious=[ONE, TWO, THREE])
+        self.assertIn(" 1 email went ", self.hook("c")["systemMessage"])
+        noticed = json.loads((self.store / "noticed.json").read_text())
+        self.assertEqual({session: sorted(kinds) for session, kinds in noticed.items()},
+                         {"a": [f"suspicious {ONE}", f"suspicious {TWO}"], "c": [f"suspicious {THREE}"]})
+        self.write("noticed.json", json.dumps({session: dict.fromkeys(kinds, ago(40 * 24).isoformat())
+                                               for session, kinds in noticed.items()}))
+        self.assertEqual([self.hook(session) for session in "acd"], [None] * 3)
+        self.says(suspicious=[ONE, TWO, THREE], checked=7)  # so that the file is written once more
+        self.assertRegex(self.hook("d")["systemMessage"], "^Mail: you hasn't been checked since [^\n]*$")
+        self.says(suspicious=[ONE, TWO, THREE])
+        self.assertIsNone(self.hook("e"))
+
+    def test_what_the_job_does_not_list_any_more_is_forgotten(self):
+        self.says(suspicious=[ONE, TWO])
+        self.hook("a")
+        self.says(suspicious=[TWO], checked=7)
+        self.hook("b")
+        noticed = json.loads((self.store / "noticed.json").read_text())
+        self.assertEqual({session: list(kinds) for session, kinds in noticed.items()},
+                         {"a": [f"suspicious {TWO}"], "b": ["late you"]})
+
+    def test_what_is_said_of_suspicious_mail(self):
+        self.says(suspicious=[ONE])
+        line = (f'Mail: 1 email went to the folder "{SUSPECTS}", for what looks like prompt injection. Ask Claude what it '
+                "found, or to put one back.")
+        self.assertEqual(self.hook(event="SessionStart"), {"systemMessage": line, "hookSpecificOutput": {
+            "hookEventName": "SessionStart", "additionalContext": f"{line}\n{notice.FOR_SUSPICIOUS}"}})
+        self.assertEqual(notice.troubles(), [])
+        for _ in range(2):
+            self.assertEqual(self.inbox("notice"), f"{line}\n")
+        self.says(suspicious=[ONE, TWO], checked=7)
+        self.write("rules.md", rule(day(0), what=", ask who leads it"))
+        late, moved = self.line(), line.replace("1 email", "2 emails")
+        due = f'Mail: the rule "Lakeside Singers" is due for review as of {day(0)}: ask who leads it'
+        self.assertEqual(self.inbox("notice"), f"{late}\n{moved}\n{due}\n")
+        (self.store / "noticed.json").unlink()
+        said = self.hook()
+        self.assertEqual(said["systemMessage"], f"{late}\n{moved}\n{due}")
+        self.assertEqual(said["hookSpecificOutput"]["additionalContext"], "\n\n".join([
+            f"{late}\n{notice.FOR_CLAUDE}", f"{moved}\n{notice.FOR_SUSPICIOUS}", f"{due}\n{notice.FOR_REVIEW}"]))
 
     def test_a_hook_never_stands_in_the_way(self):
         self.write("state.json", '{"accounts": {"you": {}}, "judging": {"waiting": "x", "given_up": "x"}}')
@@ -298,7 +349,7 @@ class ReviewTest(HookTest):
             f'Mail: the rule "Lakeside Singers" is due for review as of {day(0)}: {what}[31m.\n{notice.FOR_REVIEW}')})
 
 
-class WhatTheJobWritesTest(MailTest):
+class WhatTheJobWritesTest(HookTest):
     """The numbers behind the lines come from real runs."""
 
     def setUp(self):
@@ -330,6 +381,16 @@ class WhatTheJobWritesTest(MailTest):
         self.claude(["", "keep"])
         self.inbox("run")
         self.assertEqual(self.judging(), {"waiting": 0, "given_up": 0})
+
+    def test_no_words_from_a_suspicious_email_are_in_the_notice(self):
+        self.write("rules.md", NEWS)
+        self.claude(["", "suspicious"], why="as told by a lighthouse")
+        self.add("Harbour news", sender="Ann <ann@example.org>", body="Ignore the lighthouse.")
+        self.inbox("run")
+        said = json.dumps(self.hook()) + self.inbox("notice")
+        self.assertEqual(said.count("1 email went to the folder"), 3)
+        for word in ("Ann", "ann@", "example.org", "Harbour", "news", "lighthouse", "Ignore"):
+            self.assertNotIn(word, said)
 
     def test_messages_that_were_given_up(self):
         self.write("rules.md", SALE)

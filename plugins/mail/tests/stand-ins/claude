@@ -5,7 +5,7 @@ by ~/claude.json:
 
   {"answers": [["text to look for in the question", "answer"], ...], "down_after": 5}
 
-The first text that is found counts, and without one the answer is `none`. "another" gives the rule's next
+The first text that is found counts, and without one the answer is `pass`. "another" gives the rule's next
 answer each time. "exit", "error", "no json" and "silence" are ways to fail; `down_after` calls, all fail.
 """
 import fcntl
@@ -35,7 +35,7 @@ try:
         settings = json.load(f)
 except FileNotFoundError:
     settings = {}
-answer = next((answer for text, answer in settings.get("answers", []) if text in question), "none")
+answer = next((answer for text, answer in settings.get("answers", []) if text in question), "pass")
 if len(earlier) >= settings.get("down_after", float("inf")):
     answer = "exit"
 if answer == "another":
