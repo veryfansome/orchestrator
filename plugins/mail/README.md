@@ -230,6 +230,34 @@ inbox undo 214
 
 A message has a number when it's in the log, and otherwise the name that `inbox find` prints. The Trash is the folder that your provider uses for it, so nothing is deleted for good. A flag doesn't keep a message from being moved here, since you named it. Afterwards the rules leave it alone, and `inbox undo` takes back what was done last.
 
+## What became of a sender's mail
+
+To decide on a rule about a sender, or to find the senders that could use one, ask Claude what became of their mail so far: how much came in 90 days, where it is now, and whether you or a rule put it there. The command for that:
+
+```
+inbox senders @lakeshore.example                # by address, what a From: line like this catches
+inbox senders "Corner Books" news@shop.example  # several at once, each as in a From: line
+inbox senders                                   # the senders that are worth a look
+```
+
+```
+Counted 2027-01-09 06:10 in "icloud", from the mail since 2026-10-11. What came or was done after that isn't in it. …
+
+"Lakeshore Gym" <news@lakeshore.example>: 31 emails on 31 days, 2026-11-28 to 2027-01-08
+  by rules: 30 to "Filtered" by [Marketing] (Claude judged), 28 of them in the Trash now; of 2 filed as they came, 0 were read
+  the rest: 1 in the inbox, 1 of them unread
+"Lakeshore Gym" <billing@lakeshore.example>: 3 emails on 3 days, 2026-11-03 to 2027-01-04
+  the rest: 3 in the inbox, 0 of them unread
+  of these 3: 2 answered
+```
+
+- **"By hand" is what you did,** in your mail app or with a command: threw away, moved to a folder, put back into the inbox. **"By rules" is what a rule moved,** and whether Claude judged it. **"The rest" is what nobody is known to have moved,** such as mail that stayed in the inbox, or is in a folder without a line in the log.
+- **Without a sender it lists three kinds:** those whose filtered mail you read, those whose mail you throw away, and those whose mail lies unread in the inbox. It takes three emails to be on a list. A rule may take their new mail by now.
+- **It's counted from your folders and the log for all senders at once,** when you ask and at most once in 24 hours. That takes about 15 seconds for 4,000 emails, and new mail waits meanwhile. What came or was done since isn't in it, so the line that begins with `Counted` has its time. To have it counted again, delete `senders.json`. When a count fails, the last one serves for seven days.
+- **Whether you read filed mail is known for what was filed within an hour of its arrival,** since what was moved later can have been read in the inbox. So the first of the three lists is empty at the beginning.
+- **What is in Junk was nearly always put there by your mail server.** It's counted, and it isn't taken for what you think of a sender.
+- **It decides nothing.** No rule goes by it, and nobody checks whether an address is real.
+
 ## When it stops
 
 If an account hasn't been checked for six hours, if messages have waited that long for Claude, if three were given up in a day, or if the job runs an older version than your clone has on `main`, Claude Code says so in the next session that you start or type in, once a day in each. Ask Claude to fix it, or run `inbox status` and `inbox check`.
@@ -254,6 +282,7 @@ To send less, put plain rules above the policies, and leave out the last rule wi
 ├── draft.md        a changed copy that Claude is trying
 ├── config.json     the accounts, when each was started, and the model that judges
 ├── mail.json       the mail that trials run on; can be deleted
+├── senders.json    who wrote in 90 days, when, and where it went; can be deleted
 ├── answers.jsonl   what Claude answered and why, by a hash of the question; can be deleted
 ├── apply.json      what `inbox apply` listed last, until it's done
 ├── log.jsonl       what was done with each message and why
@@ -265,7 +294,7 @@ To send less, put plain rules above the policies, and leave out the last rule wi
 ~/Library/LaunchAgents/io.github.veryfansome.orchestrator.mail.plist
 ```
 
-The passwords are in the login keychain, under `orchestrator-mail`. `mail.json` has the senders, recipients, subjects, texts and names of attachments of the days you last tried rules on, in plain text that only your user account can read, and the PDFs and images that a rule with [`Attachments: read`](#attachments) gives to Claude. It stays until the next download replaces it or you delete it, and backups such as Time Machine include it. `log.jsonl` keeps the sender and the subject of each message, and not its text. Undo and `inbox status` go by it, so what you delete there can't be undone, unless [history](../history/) has an earlier version. `apply.json` has the subjects of what was listed. Claude's reasons in these files can mention what a message was about, and what `inbox` prints in a conversation is in that session's transcript.
+The passwords are in the login keychain, under `orchestrator-mail`. `mail.json` has the senders, recipients, subjects, texts and names of attachments of the days you last tried rules on, in plain text that only your user account can read, and the PDFs and images that a rule with [`Attachments: read`](#attachments) gives to Claude. It stays until the next download replaces it or you delete it, and backups such as Time Machine include it. `senders.json` has for each email of 90 days its sender, time, folder and rule, and whether you read, answered, flagged or moved it, without its subject and text. What it has of an account that you took out goes with the next count. Delete the file when another address takes over the name of an account. `log.jsonl` keeps the sender and the subject of each message, and not its text. Undo and `inbox status` go by it, so what you delete there can't be undone, unless [history](../history/) has an earlier version. `apply.json` has the subjects of what was listed. Claude's reasons in these files can mention what a message was about, and what `inbox` prints in a conversation is in that session's transcript.
 
 With [history](../history/), earlier versions of `rules.md`, drafts, `config.json` and `log.jsonl` are kept, also of what you delete, and can be put back. The texts of mail aren't.
 
@@ -274,14 +303,16 @@ With [history](../history/), earlier versions of `rules.md`, drafts, `config.jso
 - Whatever runs as you can read the passwords from the keychain and the mail in `mail.json`, Claude's sessions included. The skill tells Claude not to open that file, and no code enforces it. An app-specific password can be revoked and isn't the one of your account.
 - That Claude waits for your yes before it changes `rules.md`, applies rules to mail that is there, moves or flags a message, or undoes many things at once is an instruction to it. No code enforces it. `inbox apply --yes` needs the number of a list, but Claude sees that as soon as it's printed.
 - What is due for [review](#review-dates) is shown with the rule's name and what you wrote, also when others see your screen.
-- Outside auto mode, Claude Code asks before a draft is written or tried. To stop that for trials, add `Bash(inbox try *)` under `/permissions`. `Bash(inbox find *)`, `Bash(inbox log *)` and `Bash(inbox status)` change nothing either. `inbox apply`, `move`, `flag`, `undo` and `run` change mailboxes, so leave them out.
+- Outside auto mode, Claude Code asks before a draft is written or tried. To stop that for trials, add `Bash(inbox try *)` under `/permissions`. `Bash(inbox find *)`, `Bash(inbox senders *)`, `Bash(inbox log *)` and `Bash(inbox status)` change nothing either. `inbox apply`, `move`, `flag`, `undo` and `run` change mailboxes, so leave them out.
 - The job runs while you're logged in. When the Mac was off or asleep for more than six hours, a session that opens before the first run says so once.
 - For rules that move mail, the server has to be able to remove a single message (UIDPLUS). When it can't, or when a rule names a folder that the server marks as its Trash, Junk, Sent or Drafts, the job leaves that account alone, and `inbox check` says why.
 - A copy that you make of a message in your mail app counts as that message. In the inbox, it's left alone like one that you put back.
 - A message that you flag or answer in the very second in which it's moved can still go. And when a move was cut off, one that you drag back before the next run can be moved once more.
 - Mail that you move to the inbox, for example out of Junk, is left alone by the job when it came before the last check.
 - Undo goes back one step. A message that a rule filtered and that you then had flagged isn't part of `inbox undo --since` any more.
-- `inbox find` looks at the sender and the subject and not at the text, and not in Junk, Sent or Drafts.
+- `inbox find` looks at the sender and the subject and not at the text. It leaves out Junk, Sent and Drafts where the server marks them, and iCloud marks Sent alone.
+- An account whose server has a view of all mail, as Gmail does, can't be counted by `inbox senders` yet.
+- Without `log.jsonl`, `inbox senders` doesn't know what rules did. A flag that a rule set, or filed mail that you threw away later, then looks like your own doing. So does what another filter, at your provider or in your mail app, moves to the Trash, or out of the folder where the log has it.
 - A folder whose name has other letters than a to z is shown the way the server writes it, such as `B&APw-ro` for Büro, and has to be named like that.
 - What is in the Trash is gone once you or your provider empty it.
 - `inbox status` doesn't know of a message that you put back and deleted before you ran it.
@@ -289,7 +320,7 @@ With [history](../history/), earlier versions of `rules.md`, drafts, `config.jso
 - A policy is about one message. "Until a newer one arrives" can't be judged.
 - Senders can be forged, so a flag means "look at this" and not "this is genuine". Someone who writes an address from your notes into From, or yours if it's in there, can also have an attachment read by a rule with [`Attachments: read`](#attachments). Claude has no tools then, so the attachment can sway how that message is sorted and what the reason says.
 - Phrases are found between spaces and punctuation, so not inside a Chinese or Japanese sentence.
-- Junk isn't read. Where no folder is marked as the Trash, `inbox check` says so and trials go without it.
+- Rules leave Junk alone, and `inbox senders` counts senders and dates there. Where no folder is marked as the Trash, `inbox check` says so and trials go without it.
 
 ## Uninstall
 
@@ -303,4 +334,4 @@ If the plugin is gone already, `~/.orchestrator/mail/app/bin/mail-init --uninsta
 
 ## Tests
 
-`tests/run` tests the commands against a server on localhost, without a mailbox or a model. `tests/sequences` makes up sequences of events, such as a run that is killed and a message that you drag back while the next one finishes its work, and looks for one in which mail gets lost. It needs [uv](https://docs.astral.sh/uv/), which gets [Hypothesis](https://hypothesis.readthedocs.io/) for it. `tests/live <account>` moves one made-up message to a folder, to the Trash and back in a real mailbox, and removes it. How well Claude judges, and what it does when you ask for a change, is tested in [evals](../evals/). `/verify` tries a change for real, following [its skill](.claude/skills/verify/SKILL.md) for this plugin.
+`tests/run` tests the commands against a server on localhost, without a mailbox or a model. `tests/sequences` makes up sequences of events, such as a run that is killed and a message that you drag back while the next one finishes its work, and looks for one in which mail gets lost, or in which `inbox senders` says that you moved what you didn't. It needs [uv](https://docs.astral.sh/uv/), which gets [Hypothesis](https://hypothesis.readthedocs.io/) for it. `tests/live <account>` moves one made-up message to a folder, to the Trash and back in a real mailbox, and removes it. How well Claude judges, and what it does when you ask for a change, is tested in [evals](../evals/). `/verify` tries a change for real, following [its skill](.claude/skills/verify/SKILL.md) for this plugin.

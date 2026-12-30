@@ -15,9 +15,10 @@ from typing import Dict, List, NamedTuple
 
 # Directly in mail/, what fits the first list is kept: a new file there is probably mail. Elsewhere a file or folder is
 # kept unless its name fits the second one: a new file there is probably something that a person wrote. The names that
-# hold mail are in it for copies of the mail folder. An old state.json, apply.json or lock would do harm in mail/.
+# hold mail or its senders are in it for copies of the mail folder. An old state.json, apply.json or lock would do harm
+# in mail/.
 MAIL_KEPT = ("rules.md", "draft*.md", "config.json", "log.jsonl")
-LEFT_OUT = (".*", "*.tmp", "*~", "browse.html", "session-pointers", "mail*.json*", "answers.jsonl*")
+LEFT_OUT = (".*", "*.tmp", "*~", "browse.html", "session-pointers", "mail*.json*", "answers.jsonl*", "senders*.json*")
 
 LOG = "mail/log.jsonl"  # what was done with mail. Undo and the mail job go by it
 

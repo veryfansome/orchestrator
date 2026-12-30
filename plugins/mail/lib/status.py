@@ -6,6 +6,7 @@ import datetime
 import imap
 import job
 import notice
+import senders
 import store
 from imap import INBOX
 from log import TRIES, Log
@@ -23,8 +24,10 @@ def status():
     since = store.now() - datetime.timedelta(days=DAYS)
     entries = [entry for entry in log.entries.values() if entry.at >= since]
     print("".join(f"{warning}\n" for _, warning in notice.troubles()), end="")
+    kept = senders.read()
     for account in accounts:
-        print(standing(account, state["accounts"].get(account["name"], {}), log))
+        name = account["name"]
+        print(standing(account, state["accounts"].get(name, {}), log) + of_senders(kept.get(name)))
     if not accounts:
         print("No accounts yet. mail-init <address> adds one.")
     print(job.applied(accounts))
@@ -75,6 +78,15 @@ def standing(account, about, log):
             + (f" Newest message in the log: {clock(newest)}." if newest else ""))
 
 
+def of_senders(about):
+    """When the senders of an account were counted, and how a later try failed. That one has its time too, since it's
+    made when someone asks and can be weeks old."""
+    if not about:
+        return ""
+    return (f" Senders counted {clock(about['at'])}" if about["at"] else " Senders not counted yet") + (
+        f"; the try of {clock(about['tried'])} failed ({about['error']})" if about["error"] else "") + "."
+
+
 def by_hand(account, log, ours, since):
     """What the user did in their mail app: (which entries of `ours` they put back, the messages that they moved to
     Filtered since then, if there is a time). It isn't asked what they filed in the folder of a rule, where mail that
@@ -86,7 +98,7 @@ def by_hand(account, log, ours, since):
     def belongs(message, folder):
         """Whether the log has a message in this folder."""
         entry = log.of(message)
-        return bool(entry) and folder.lower() in [place.lower() for place in entry.places]
+        return bool(entry) and entry.is_in(folder)
     return ({log.of(found) for found in inbox
              if not found.deleted and log.of(found) in ours and not belongs(found, INBOX)},
             [found for found in filtered if not found.deleted and not belongs(found, FILTERED)])

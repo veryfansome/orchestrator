@@ -20,8 +20,10 @@ DECISION = ("rule", "outcome", "folder", "why", "tries", "until", "down")  # wri
 class Entry:
     """A message in the log. `lines` is what happened to it, oldest first, and the attributes have the newest
     values: `at` is the time of the last line, and `folder` where the message was to go. `decided` is the outcome
-    of the last decision, whatever became of the message afterwards. `source` is the folder it was in, `flag` whether a
-    command set its flag (True) or took it off (False), and `list` the list of `inbox apply` that it was decided for."""
+    of the last decision, whatever became of the message afterwards, and `judged` whether that came with a reason: a
+    move that has one was decided by Claude. `moved_at` is when the move was confirmed, or None. `source` is the folder
+    it was in, `flag` whether a command set its flag (True) or took it off (False), and `list` the list of `inbox apply`
+    that it was decided for."""
 
     def __init__(self):
         self.lines, self.values = [], {}
@@ -36,7 +38,9 @@ class Entry:
                      moved=bool(values.get("moved")), source=values.get("source") or INBOX, flag=values.get("flag"),
                      list=values.get("list"))
         if "rule" in line:
-            found["decided"] = line["outcome"]
+            found.update(decided=line["outcome"], judged=bool(line.get("why")), moved_at=None)
+        if line.get("moved"):
+            found["moved_at"] = found["at"]
         vars(self).update(found)
         self.values = values
         self.lines.append(line)
@@ -74,6 +78,10 @@ class Entry:
         if self.moving:
             return self.source, self.folder
         return (self.folder if self.moved and self.outcome not in (PUT_BACK, UNDONE) else self.source,)
+
+    def is_in(self, folder):
+        """Whether the log has the message in this folder, whatever the case of its name."""
+        return folder.lower() in [place.lower() for place in self.places]
 
 
 class Log:

@@ -15,7 +15,8 @@ from store import Trouble
 TIMEOUT = 60
 HEADERS = "FROM TO CC SUBJECT LIST-ID DATE MESSAGE-ID RECEIVED"
 INBOX = "INBOX"
-TRASH = "\\Trash"  # stands for the Trash, whatever its name is; a rule can't name a folder like this
+# These stand for the Trash and for Junk, whatever their names are. A rule can't name a folder like this.
+TRASH, JUNK = "\\Trash", "\\Junk"
 OWN = {"\\trash": "Trash", "\\junk": "Junk", "\\sent": "Sent", "\\drafts": "Drafts"}
 # Folders with mail that the user didn't get or put there, views of mail that is elsewhere, and names without a folder.
 OTHER = {"\\junk", "\\sent", "\\drafts", "\\all", "\\flagged", "\\important", "\\noselect", "\\nonexistent"}
@@ -75,7 +76,8 @@ def quoted(name):
 
 class Mailbox:
     """A signed-in account: `offers` is what the server says it can do, `folders` has each folder's marks by its
-    name, and `trash` is the name of its Trash or None.
+    name, and `trash` and `junk` are the names of its Trash and of its Junk or None. Junk is the folder with that name
+    when none is marked as it, as on iCloud.
 
     A folder is opened again for each step, because what a server says about it is as old as its opening."""
 
@@ -87,7 +89,8 @@ class Mailbox:
         offers = self.ask("say what it can do", server.capability)[-1:]
         self.offers = b" ".join(offers).decode("ascii", "replace").split()
         self.folders = {INBOX: set(), **self.list_folders()}
-        self.trash = next((name for name, marks in self.folders.items() if "\\trash" in marks), None)
+        self.trash = self.marked("\\trash")
+        self.junk = self.marked("\\junk") or self.named("Junk")
 
     def ask(self, what, command, *args):
         """The data that a command gives. imaplib returns a refusal like any other answer."""
@@ -108,6 +111,10 @@ class Mailbox:
                     name = re.sub(r"\\(.)", r"\1", name[1:-1])
                 folders[name] = set(found[1].decode("ascii", "replace").lower().split())
         return folders
+
+    def marked(self, mark):
+        """The first folder that the server marks like this, or None."""
+        return next((name for name, marks in self.folders.items() if mark in marks), None)
 
     def allow(self, folders):
         """Raise Trouble unless messages can be moved to these folders."""

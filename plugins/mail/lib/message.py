@@ -243,8 +243,8 @@ class Message:
 
     def __init__(self, account, folder, uid, received, headers, flags=(), size=0):
         self.account, self.folder, self.uid, self.received, self.size = account, folder, uid, received, size
-        self.flagged, self.answered, self.deleted = (
-            mark in flags for mark in ("\\flagged", "\\answered", "\\deleted"))
+        self.flagged, self.answered, self.deleted, self.seen = (
+            mark in flags for mark in ("\\flagged", "\\answered", "\\deleted", "\\seen"))
         self.key = key(headers)
         self.sender, self.name, self.subject, self.list_id, self.to = "", "", "", "", []
         self.text, self.attachments, self.cut, self.opened, self.trouble = "", [], False, False, None
