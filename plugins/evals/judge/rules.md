@@ -12,6 +12,15 @@ A personal message that only mentions the gym doesn't count.
 - **filter**: ticket sales, reviews, photos
 - **flag**: a rehearsal that moves, music to learn by a date
 
+## Allotments
+- From: @allotments.example
+- Do: flag, keep
+
+I have a plot there. This year I help with the apple press, which runs until the end of October.
+
+- **flag**: something I have to do for my plot or the press, such as a shift, something to bring or to answer
+- **keep**: everything else, such as other groups, results and thanks
+
 ## Menus
 - From: @harbour-canteen.example
 - Do: filter, flag

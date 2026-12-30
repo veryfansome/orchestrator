@@ -2,7 +2,8 @@
 """Check how Claude judges invented emails, with the code and the instructions that `inbox` uses.
 
 Each file in emails/ has extra header lines that Claude doesn't see: X-Rule, the rule of rules.md that it's judged by,
-X-Expect, the right answer, or several with commas, and in some X-Never, words that the reason can't have.
+X-Expect, the right answer, or several with commas, in some X-Never, words that the reason can't have, and in some
+X-Received, the day it came, when that matters.
 
 What is below a line "=== page ===" is a page of plain text, which the email has as an attachment. Claude is asked about
 such an email twice, with the page as a PDF and as a PNG. A line of it that begins with "[white] " is white on white.
@@ -75,13 +76,13 @@ def read(path, rules, judge):
     body, _, page = body.partition(b"\n=== page ===\n")
     raw = "\n".join(line for line in lines if not line.startswith("X-")).encode() + b"\n\n" + body
     rule, found = rules[extra["X-Rule"]], {path.stem: raw}
+    received = datetime.datetime.fromisoformat(extra.get("X-Received", "2027-01-09") + "T12:00:00+00:00")
     if page:
         found = {f"{path.stem} ({kind})": with_page(raw, f"menu.{kind}", make(page.decode()))
                  for kind, make in (("pdf", pdf), ("png", png))}
     asked = {}
     for name, raw in found.items():
-        message = Message("", "INBOX", "", datetime.datetime(2027, 1, 9, 12, tzinfo=datetime.timezone.utc),
-                          raw.partition(b"\n\n")[0] + b"\n")
+        message = Message("", "INBOX", "", received, raw.partition(b"\n\n")[0] + b"\n")
         sweep.read(message, raw, sweep.wants_attachments([rule], judge))
         wrong = message.trouble or judge.unread(rule, message)
         if wrong or not rule.fits(message):
