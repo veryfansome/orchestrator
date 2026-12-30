@@ -7,6 +7,7 @@ and try changes on recent mail.
   inbox apply [--days <n>] [--rule <name>]       list what the rules would do with mail in the inbox
   inbox apply --yes <list>                       do what that list says
   inbox find [<word>...] [--days <n>]            find messages by sender and subject
+  inbox senders [<sender>...]                    what became of the mail of senders, or which are worth a look
   inbox move <message>... --to <folder>          move messages to a folder that is there, to `inbox` or to `trash`
   inbox flag <message>... [--off]                set the flag of messages, or take it off
   inbox status                                   what was done in 30 days, what waits and what is wrong
@@ -56,6 +57,7 @@ import judge
 import notice
 import rules
 import run
+import senders
 import single
 import status
 import store
@@ -343,6 +345,9 @@ def main():
     finding = commands.add_parser("find", help="find messages by sender and subject")
     finding.add_argument("words", nargs="*", metavar="word", help="part of the sender or the subject; each has to fit")
     finding.add_argument("--days", type=days_of_a_mailbox, default=30, help="how far back to look (30)")
+    asking = commands.add_parser("senders", help="what became of the mail of senders, or which are worth a look")
+    asking.add_argument("names", nargs="*", metavar="sender", help="as in a From: line: an address, @ and a domain, or "
+                        "a phrase in the name")
     moving = commands.add_parser("move", help="move messages to a folder")
     moving.add_argument("messages", nargs="+", type=a_message, metavar="message", help="its number or name")
     moving.add_argument("--to", required=True, metavar="folder", help="a folder that is there, `inbox` or `trash`")
@@ -380,6 +385,7 @@ def main():
                 "try": lambda: try_rules(args.draft, args.days, args.fresh, args.download),
                 "apply": lambda: apply.do(args.yes) if args.yes else apply.list_mail(args.days or 7, args.rule),
                 "find": lambda: single.find(args.words, args.days),
+                "senders": lambda: senders.look_up(args.names),
                 "move": lambda: single.move(args.messages, args.to),
                 "flag": lambda: single.flag(args.messages, not args.off),
                 "status": status.status,

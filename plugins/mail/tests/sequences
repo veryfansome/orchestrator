@@ -15,7 +15,8 @@ something or mail can come. Hypothesis makes them up. It shortens one that fails
 again first the next time.
 
 It finds only what is among the steps below. When mail is lost in another way, add that here first and see it fail.
-A message that the user deletes is allowed to be gone, whichever of its copies they delete.
+A message that the user deletes is allowed to be gone, whichever of its copies they delete. It also counts what became
+of the mail of each sender, and looks for one that seems to be put somewhere by the user and wasn't.
 
 It needs uv, which gets Hypothesis. The mail is invented, and the server and the home folder are made for this.
 """
@@ -48,6 +49,7 @@ import apply
 import imaplib
 import judge
 import run
+import senders
 import single
 import status
 import store
@@ -129,7 +131,8 @@ class Killed(BaseException):
 class Sent:
     """A message as it came, and what the user did with it in their mail app. `acts` counts that. `touched` is whether
     it was moved, copied or marked by the user. `stays` is whether the job has to leave it in the inbox from now on, and
-    `theirs` whether `inbox apply` has to as well. `commanded` is whether a command got as far as the log with it.
+    `theirs` whether `inbox apply` has to as well. `commanded` is whether a command got as far as the log with it, and
+    `undone` whether an undo was asked to take back what was done with it, however that ended.
     `halfway` is after an undo that didn't end well. Until the next one it can be in both folders or without its flag,
     and the log still has what was done."""
     account: str
@@ -143,12 +146,16 @@ class Sent:
     stays: bool = False
     theirs: bool = False
     commanded: bool = False
+    undone: bool = False
     deleted: bool = False
     marked: bool = False
     halfway: bool = False
 
     def key(self):
-        return Message("", INBOX, "", self.received, self.raw.partition(b"\r\n\r\n")[0]).key
+        return self.read().key
+
+    def read(self):
+        return Message("", INBOX, "", self.received, self.raw.partition(b"\r\n\r\n")[0])
 
 
 class Sequences(RuleBasedStateMachine):
@@ -163,7 +170,7 @@ class Sequences(RuleBasedStateMachine):
         self.clock = datetime.datetime(2027, 1, 9, 12, tzinfo=UTC)
         self.sent, self.events, self.counts, self.dead, self.says = [], [], collections.Counter(), False, "keep"
         self.fits_none = False  # whether Claude ever said that the rule doesn't fit
-        for name in ("log.jsonl", "state.json", "config.json", "apply.json"):
+        for name in ("log.jsonl", "state.json", "config.json", "apply.json", senders.FILE):
             Path(store.path(name)).unlink(missing_ok=True)
         self.seen["sequences"] += 1
 
@@ -276,6 +283,7 @@ class Sequences(RuleBasedStateMachine):
                 continue
             asked = entry.id == id if id else not was.by_command and (not listed or was.list == listed)
             self.expect(asked or len(entry.lines) == len(was.lines), f"{sent.name} was undone, and nobody asked for it")
+            sent.undone = sent.undone or bool(asked and was.acted)
             sent.halfway = bool(entry.acted and (asked and code != 0 or sent.halfway))
             if entry.outcome not in (PUT_BACK, UNDONE) or acts.get(sent) != sent.acts:
                 continue
@@ -433,9 +441,23 @@ class Sequences(RuleBasedStateMachine):
 
     @rule()
     def user_looks(self):
+        """At what was done, and at what became of each sender's mail, which is counted anew."""
         before = self.everything()
         self.at_work(status.status)
         self.expect(self.everything() == before, "`inbox status` changed something")
+        Path(store.path(senders.FILE)).unlink(missing_ok=True)
+        self.expect(self.at_work(lambda: senders.look_up([])) == 0, "a count in peace fails")
+        self.expect(self.everything() == before, "`inbox senders` changed something")
+        self.seen["counts"] += 1
+        kept = senders.read()
+        for name in self.names:
+            rows = kept[name]["rows"]
+            there = [sent for sent in self.sent if sent.account == name and self.copies(sent)]
+            self.expect(len(rows) == len(there), f"{len(rows)} messages were counted in {name}, and not {len(there)}")
+            theirs = {sent.read().sender for sent in there if sent.touched or sent.commanded or sent.undone}
+            for row in rows:
+                self.expect(not row.by_hand or row.sender in theirs,
+                            f"the count says that the user put the mail from {row.sender} into {row.place}")
 
     def nothing_happens(self):
         """After some runs in peace, each message was handled and is in one place."""

@@ -10,8 +10,8 @@ import files
 # has a new one, decide in lib/files.py, and then add it here.
 KEPT = {
     "mail/rules.md": True, "mail/draft.md": True, "mail/config.json": True, "mail/log.jsonl": True,
-    "mail/mail.json": False, "mail/answers.jsonl": False, "mail/apply.json": False, "mail/state.json": False,
-    "mail/noticed.json": False, "mail/job.err": False, "mail/lock": False, "mail/app/": False,
+    "mail/mail.json": False, "mail/senders.json": False, "mail/answers.jsonl": False, "mail/apply.json": False,
+    "mail/state.json": False, "mail/noticed.json": False, "mail/job.err": False, "mail/lock": False, "mail/app/": False,
     "memory-extended/MEMORY.md": True, "memory-extended/<memory>.md": True, "memory-extended/people/": True,
     "memory-extended/orgs/": True, "memory-extended/todos/": True, "memory-extended/usage.json": True,
     "memory-extended/session-pointers/": False, "memory-extended/.index.sqlite3": False,
@@ -54,7 +54,8 @@ class KeptTest(HistoryTest):
     def test_names(self):
         for path in ("mail/draft-2.md", "notes.md", "later/a/b.txt", "memory-extended/mail.md", "x/rules.md"):
             self.write(path, path)
-        out = ["mail/notes.md", "x/.hidden", "x/a.md.tmp", "x/a.md~", "x/mail-old.json", "x/answers.jsonl.bak"]
+        out = ["mail/notes.md", "x/.hidden", "x/a.md.tmp", "x/a.md~", "x/mail-old.json", "x/answers.jsonl.bak",
+               "x/senders.json.bak"]
         for path in out:
             self.write(path, path)
         found = files.read()

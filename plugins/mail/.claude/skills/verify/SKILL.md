@@ -21,6 +21,7 @@ Run it in the background. It serves a few invented messages and prints the lines
 - To see other mail, change the messages in `serve()` for the moment, or write rules in the `rules.md` of that home.
 - `inbox run` is what the job does. Afterwards look at `inbox status`, `inbox log` and `inbox try --download`, and undo something.
 - `inbox apply` lists the mail that is there already, and `inbox apply --yes <list>` does it. Kill that in between and give it again, and take it back with `inbox undo --list <list> --yes`. Then `inbox find`, `move`, `flag` and `undo` for one message, and `inbox run` after each, which has to leave it alone.
+- `inbox senders` shows what became of each sender's mail, and goes by the count that is there for a day. To have it count again after a change, move `at` in `senders.json` of that home back by a day, or delete the file.
 - For attachments, write a note with the sender's address into `.orchestrator/memory-extended/people/` of that home, put `- Attachments: read` into a rule with a policy, and add a message with a file in `serve()`. `email` in `tests/home.py` makes such a message. `claude.jsonl` in that home has what Claude would have got.
 - `mail-init --start` there takes the plugin from `main` and not your change, so try a changed job with `inbox run`.
 - The hooks run `inbox notice --hook`, with the event on stdin. In that home it says that the job's copy is gone, once per session. `inbox notice` prints the same each time:
@@ -39,11 +40,11 @@ Run it in the background. It serves a few invented messages and prints the lines
 plugins/mail/tests/sequences                  # about a minute, with uv
 ```
 
-Run it when something changes in how mail is moved, undone or logged, or in what tells one message from another. It makes up sequences of runs, lists that are applied, commands, undos, kills, refusals and what the user does meanwhile, and prints the shortest one it finds in which something is wrong.
+Run it when something changes in how mail is moved, undone or logged, in what tells one message from another, or in how `inbox senders` tells the user's doing from a rule's. It makes up sequences of runs, lists that are applied, commands, undos, kills, refusals and what the user does meanwhile, and prints the shortest one it finds in which something is wrong. That includes a count that says "by hand" of mail that the user neither touched, named to a command nor undid.
 
-- That can be the code, or what the script expects. Decide which by what the README promises. When it's the code, add the sequence to `tests/test_run.py`, `test_apply.py`, `test_single.py` or `test_undo.py` as well, where it's tried each time.
+- That can be the code, or what the script expects. Decide which by what the README promises. When it's the code, add the sequence to `tests/test_run.py`, `test_apply.py`, `test_single.py`, `test_undo.py` or `test_senders.py` as well, where it's tried each time.
 - It finds only what is among its steps. For a new way to move or undo mail, add a step or a check.
-- After a change to the script, put a bug back in a copy of the plugin and see that it's found, such as `if original:` or `INBOX` for `entry.source` in `settle`. A script that finds nothing looks the same as code that has nothing wrong.
+- After a change to the script, put a bug back in a copy of the plugin and see that it's found, such as `if original:` or `INBOX` for `entry.source` in `settle`, or `is_in` without `lower()` for the count. A script that finds nothing looks the same as code that has nothing wrong.
 
 ## A real server
 
@@ -60,10 +61,10 @@ Run it when `lib/judge.md`, `lib/judge.py`, the way a message is read or the mod
 ## What Claude does when a rule should change, or did something
 
 ```
-plugins/evals/run --tag mail --keep-temp      # four cases, three runs each, about $0.23 per run
+plugins/evals/run --tag mail --keep-temp      # five cases, three runs each, about $0.23 per run
 ```
 
-Run it when the skill, what the hook tells Claude, or what `inbox try` or `inbox log` prints changes. Read what Claude did, as `plugins/evals/README.md` describes, and then delete the folders that `--keep-temp` left. When the runner says that the folder isn't trusted, stop and tell the user. Trusting it is their decision.
+Run it when the skill, what the hook tells Claude, or what `inbox try`, `inbox log` or `inbox senders` prints changes. Read what Claude did, as `plugins/evals/README.md` describes, and then delete the folders that `--keep-temp` left. When the runner says that the folder isn't trusted, stop and tell the user. Trusting it is their decision.
 
 ## A new file in the store
 

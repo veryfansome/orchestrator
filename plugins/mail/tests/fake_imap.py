@@ -276,6 +276,7 @@ plugins/mail/bin/inbox status
 plugins/mail/bin/inbox undo 1
 plugins/mail/bin/inbox apply
 plugins/mail/bin/inbox find sale
+plugins/mail/bin/inbox senders @shop.example
 
 The account counts as started two days ago, so `run` handles what came since then, and `apply` lists what came before.
 

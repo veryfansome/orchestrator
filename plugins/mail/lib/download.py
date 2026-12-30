@@ -14,8 +14,8 @@ from rules import FILTERED
 from store import Trouble
 
 FILE = "mail.json"
-VALUES = ("account", "folder", "uid", "size", "key", "flagged", "answered", "deleted", "sender", "name", "subject",
-          "list_id", "to", "text", "attachments", "cut", "opened", "trouble")
+VALUES = ("account", "folder", "uid", "size", "key", "flagged", "answered", "deleted", "seen", "sender", "name",
+          "subject", "list_id", "to", "text", "attachments", "cut", "opened", "trouble")
 
 
 class Mail:

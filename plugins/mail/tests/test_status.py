@@ -118,6 +118,20 @@ class StatusTest(RunTest):
         self.assertIn("club: not started.\n", output)
         self.assertIn("1 filtered", output)
 
+    def test_when_senders_were_counted(self):
+        self.serve("you", "work", "club", "post")
+        self.start("you")
+        first, later = "2027-01-09T06:10:00+00:00", "2027-01-10T07:20:00+00:00"
+        self.write("senders.json", json.dumps({"accounts": {
+            name: {"at": at, "tried": tried, "error": error, "trash": True, "rows": []} for name, at, tried, error in (
+                ("you", first, first, None), ("work", first, later, "no connection"),
+                ("club", None, later, "no connection"))}}))
+        output = self.inbox("status")
+        self.assertRegex(output, r"\nyou: not checked yet, started \S+ Senders counted 2027-01-09 06:10\.\n")
+        self.assertIn("\nwork: not started. Senders counted 2027-01-09 06:10; the try of 2027-01-10 07:20 failed "
+                      "(no connection).\nclub: not started. Senders not counted yet; the try of 2027-01-10 07:20 "
+                      "failed (no connection).\npost: not started.\n", output)
+
 
 class LogTest(RunTest):
     def subjects(self, *args):

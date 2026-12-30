@@ -114,7 +114,7 @@ def the_jobs(message, entry, account, about):
 def the_users(entry):
     """Whether it's the user's decision that a message is in the inbox as it is: they put it there, or had something
     done with it by command."""
-    return bool(entry) and (entry.by_command or entry.outcome in (PUT_BACK, GONE) or INBOX not in entry.places)
+    return bool(entry) and (entry.by_command or entry.outcome in (PUT_BACK, GONE) or not entry.is_in(INBOX))
 
 
 def stays(message, entry, decision):
@@ -250,7 +250,7 @@ class Listed(run.Check):
             if entry.moved:
                 return "done before", ("" if entry.list == self.extra["list"] else
                                        f"a move that was cut off took it to {called(entry.folder)}")
-        if entry and entry.outcome == FLAG == one.outcome or not message and entry and INBOX not in entry.places:
+        if entry and entry.outcome == FLAG == one.outcome or not message and entry and not entry.is_in(INBOX):
             return "done before", ""
         if not message:
             return "left alone", "it has left the inbox"
