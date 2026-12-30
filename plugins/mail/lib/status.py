@@ -9,13 +9,11 @@ import notice
 import senders
 import store
 from imap import INBOX
-from log import TRIES, Log
+from log import DAYS, TRIES, Log
 from rules import FILTERED
 from store import Trouble
-from sweep import BY_COMMAND, FLAG, GONE, NOT_JUDGED, PUT_BACK, UNDONE, UNSURE, WAITING
+from sweep import BY_COMMAND, FLAG, GONE, NOT_JUDGED, PUT_BACK, SUSPICIOUS, UNDONE, UNSURE, WAITING
 from words import STRANGERS, called, clean, clean_reason, clock, counted, line, show, shown
-
-DAYS = 30
 
 
 def status():
@@ -50,6 +48,8 @@ def status():
         print(f"\nIn {DAYS} days, by rule:")
         print("\n".join(by_rule(entries, back)))
     groups = {
+        "Suspicious": [entry for entry in entries
+                       if entry.outcome == SUSPICIOUS and entry.moved and entry not in back],
         "Unsure": [entry for entry in entries if entry.outcome == UNSURE],
         "Not judged": [entry for entry in entries if entry.outcome == NOT_JUDGED],
         "Not moved": [entry for entry in entries if entry.moving],

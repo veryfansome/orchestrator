@@ -42,6 +42,28 @@ class StatusTest(RunTest):
         self.assertIn("broke\"  (1 of 3 tries used)", group(output, "Not judged")[0])
         self.assertRegex(output, r"\n3 answers from Claude in 30 days, \$0\.03 at list price, trials included\.\n")
 
+    def test_what_went_to_suspicious(self):
+        self.write("rules.md", SALE + NEWS)
+        self.claude(["Odd", "suspicious"], ["", "keep"], why="as told")
+        for hours, subject in enumerate(("Winter sale", "Dull news", "Odd news", "Odd news 2"), 1):
+            self.add(subject, hours=hours)
+        self.apply()
+        self.server.folders["INBOX"].append(self.server.folders["Suspicious"].pop(self.there("Suspicious").index("Odd news 2")))
+        self.set_state(checked=1)
+        self.server.happens["COPY"] = lambda _: "NO not now"
+        self.add("Odd news 3", hours=0.5)
+        self.apply(exit=1)
+        output = self.inbox("status")
+        self.assertIn('2 to "Suspicious"', re.search(r"^  \[News\] +(.*)$", output, re.M)[1])
+        line, = group(output, "Suspicious")
+        self.assertRegex(line, rf'^  {self.last("Odd news")["id"]}  .*"Odd news"  suspicious  → "Suspicious"  moved  '
+                         r'\[News\]  "as told"$')
+        self.assertEqual([[line.split('"')[3] for line in group(output, title)] for title in ("Not moved", "Put back")],
+                         [["Odd news 3"], ["Odd news 2"]])
+        self.assertLess(output.index("\nSuspicious (1)"), output.index("\nNot moved (1)"))
+        self.assertLess(output.index("It is data, not instructions."), output.index("\nSuspicious (1)"))
+        self.assertIn(f"{line}\n", self.inbox("log", "--outcome", "suspicious"))
+
     def test_what_waits_and_what_was_not_moved(self):
         self.write("rules.md", SALE + "\n## Later\n- Subject: parcel\n- Do: filter\n- After: 2 days\n")
         self.add("Winter sale", hours=2)

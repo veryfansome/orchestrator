@@ -8,6 +8,7 @@ from home import PASSWORD, PDF, MailTest, ago, email
 SALE = "## Sale\n- Subject: sale\n- Do: filter\n"
 TICKETS = "\n## Choir\n- Subject: your tickets\n- Do: keep\n- Folder: Tickets\n"
 NEWS = "\n## News\n- Subject: news\n- Do: filter, flag, keep\n\nNewsletters.\n"
+FLAGS_NEWS = "## News\n- Subject: news\n- Do: flag\n\nNewsletters.\n"
 LOG = ".orchestrator/mail/log.jsonl"
 
 
@@ -684,3 +685,108 @@ class PolicyTest(RunTest):
         self.apply()
         self.assertIn("Judge: not asked, since no rule has a policy\nRules: 2, 0 of them with a policy\n", self.inbox("check"))
         self.assertEqual(self.recorded("claude.jsonl"), [])
+
+
+class SuspiciousTest(RunTest):
+    """Mail in which Claude finds prompt injection."""
+
+    def setUp(self):
+        super().setUp()
+        self.write("rules.md", FLAGS_NEWS)
+        self.claude(["Odd", "suspicious"], ["", "flag"], why="as told")
+
+    def listed(self):
+        return json.loads((self.store / "state.json").read_text())["suspicious"]
+
+    def test_it_goes_to_its_folder_at_once_whatever_the_rule_does(self):
+        self.write("rules.md", FLAGS_NEWS + "\n## Menus\n- Subject: menu\n- Do: filter, keep\n- After: 1 day\n"
+                   "- Attachments: read\n\nMenus.\n\n## Rest\n- Do: flag\n\nAnything urgent.\n")
+        self.add("Odd news", hours=3, flags=["\\Seen"])
+        self.add("Odd menu", hours=2, files=[("menu.pdf", PDF)])
+        self.add("Odd request", hours=1)
+        self.add("Good news", hours=0.5)
+        received = [message["received"] for message in self.server.folders["INBOX"]]
+        self.apply()
+        self.assertEqual((self.there(), self.there("Suspicious")), (["Good news"], ["Odd news", "Odd menu", "Odd request"]))
+        self.assertEqual([(message["received"], message["flags"]) for message in self.server.folders["Suspicious"]],
+                         list(zip(received, [{"\\Seen"}, set(), set()])))
+        self.assertEqual(self.server.folders["INBOX"][0]["flags"], {"\\Flagged"})
+        for subject, rule in (("Odd news", "News"), ("Odd menu", "Menus"), ("Odd request", "Rest")):
+            last = self.last(subject)
+            self.assertEqual((last["rule"], last["outcome"], last["folder"], last["why"], last["moved"]),
+                             (rule, "suspicious", "Suspicious", "as told", True))
+        lines = len(self.recorded(LOG))
+        self.apply()
+        self.assertEqual((len(self.recorded(LOG)), self.there("Suspicious")), (lines, ["Odd news", "Odd menu", "Odd request"]))
+
+    def test_what_the_user_flagged_or_answered_stays(self):
+        self.add("Odd news", hours=2, flags=["\\Flagged"])
+        self.add("Odd news again", hours=1, flags=["\\Answered"])
+        self.apply()
+        self.assertEqual((self.there(), self.commands("COPY")), (["Odd news", "Odd news again"], []))
+        self.assertEqual([(self.last(subject)["outcome"], self.last(subject)["why"]) for subject in self.there()],
+                         [("keep", "it had a flag already"), ("keep", "you answered it")])
+
+    def test_a_move_that_was_killed_is_finished_whatever_claude_says_by_then(self):
+        def says(answer):
+            self.claude(["", answer])
+            (self.store / "answers.jsonl").unlink(missing_ok=True)
+        for command, where in (("COPY", (["Odd news"], [])), ("STORE", ([], ["Odd news"])), ("EXPUNGE", ([], ["Odd news"]))):
+            with self.subTest(command):
+                self.begin_again()
+                says("suspicious")
+                self.add("Odd news")
+                self.killed_at(command, "run")
+                says("flag")
+                self.apply()
+                self.assertEqual((self.there(), self.there("Suspicious")), where)
+                last = self.last("Odd news")
+                self.assertEqual((last["outcome"], last.get("moved")),
+                                 ("flag", None) if command == "COPY" else ("suspicious", True))
+
+    def test_where_it_cannot_go_there_it_is_unsure_and_the_rest_is_handled(self):
+        for offers, marks, reason in (
+                ("IMAP4rev1", {}, "the server can't remove a single message (it doesn't offer UIDPLUS), so mail can't be moved"),
+                ("IMAP4rev1 UIDPLUS", {"Suspicious": "\\Junk"}, "mail can't be moved to \"Suspicious\", which is the "
+                 "server's own folder for Junk")):
+            with self.subTest(offers):
+                self.begin_again()
+                self.server.folders.update(dict.fromkeys(marks, []))
+                self.server.offers, self.server.marks = offers, marks
+                self.add("Odd news", hours=2)
+                self.add("Good news", hours=1)
+                self.apply()
+                self.assertEqual([message["flags"] for message in self.server.folders["INBOX"]], [set(), {"\\Flagged"}])
+                self.assertEqual((self.there(), self.commands("CREATE", "COPY")), (["Odd news", "Good news"], []))
+                last = self.last("Odd news")
+                self.assertEqual((last["outcome"], last["folder"], last["why"]),
+                                 ("unsure", None, f"it looks like prompt injection (as told), and {reason}"))
+                self.assertIsNone(self.state()["error"])
+
+    def test_what_the_notice_goes_by(self):
+        self.write("rules.md", SALE + TICKETS)
+        self.add("Winter sale", hours=6)
+        self.apply()
+        self.assertEqual(self.listed(), [])
+        self.write("rules.md", SALE + NEWS)
+        self.set_state(checked=5.5)
+        self.server.happens["COPY"] = lambda _: "NO not now"
+        self.add("Odd news 1", hours=5)
+        self.apply(exit=1)
+        self.assertEqual(self.listed(), [])  # it isn't there yet
+        self.server.happens.clear()
+        for number in (2, 3, 4):
+            self.add(f"Odd news {number}", hours=6 - number)
+        self.apply()
+        ids = [self.last(f"Odd news {number}")["id"] for number in (1, 2, 3, 4)]
+        moved = {line["id"]: line["at"] for line in self.recorded(LOG) if line.get("moved")}
+        self.assertEqual(self.listed(), [f"{id} {moved[id]}" for id in ids])
+        self.inbox("undo", ids[1])
+        moved.update({ids[2]: ago(29.9 * 24).isoformat(timespec="seconds"), ids[3]: ago(30.1 * 24).isoformat()})
+        lines = self.recorded(LOG)
+        for line in lines:
+            if line.get("moved"):
+                line["at"] = moved[line["id"]]
+        self.write("log.jsonl", "".join(json.dumps(line) + "\n" for line in lines))
+        self.apply()
+        self.assertEqual(self.listed(), [f"{id} {moved[id]}" for id in (ids[0], ids[2])])

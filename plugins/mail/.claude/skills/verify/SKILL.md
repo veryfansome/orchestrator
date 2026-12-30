@@ -30,8 +30,10 @@ Run it in the background. It serves a few invented messages and prints the lines
   echo '{"session_id": "a", "hook_event_name": "UserPromptSubmit"}' | plugins/mail/bin/inbox notice --hook
   ```
 
+  To see what it says of suspicious mail, have the stand-in answer `suspicious` for one of the messages, and run `inbox run`. Then one session is told, once, and no other one. `inbox notice` prints it for as long as the job lists the email. After `inbox undo <id>` and another `inbox run` it's gone.
+
   A rule with today's date in a line `- Review: <date>, <what to do>` is told once in each session. To have a week pass, move its times in `noticed.json` of that home back by 7 days.
-- The stand-in for `claude` answers as `claude.json` in that home says. Claude isn't logged in under another `HOME`, so the real one can't be tried there.
+- The stand-in for `claude` answers as `claude.json` in that home says: `filter`, `flag` or `keep`, as far as the rule allows it, and `pass`, `unsure` or `suspicious` for each rule. Claude isn't logged in under another `HOME`, so the real one can't be tried there.
 - Stop the server when you're done. Its folder is a temporary one of the system and can stay. Don't delete it by way of `$HOME`: where that isn't set as printed, it's the user's own home.
 
 ## Whether mail can get lost
@@ -53,15 +55,16 @@ Run it when something changes in how mail is moved, undone or logged, in what te
 ## How Claude judges
 
 ```
-plugins/evals/judge/run                       # about 30 invented emails, about 30 cents of the user's plan
+plugins/evals/judge/run                       # about 40 invented emails, about 30 cents of the user's plan
+plugins/evals/judge/run --runs 5 menu shop-order 'choir-*'  # some of them, by the names of their files
 ```
 
-Run it when `lib/judge.md`, `lib/judge.py`, the way a message is read or the model changes. Read the reasons as well as the score.
+Run it when `lib/judge.md`, `lib/judge.py`, the way a message is read or the model changes. Try a change of wording on a few emails first. Read the reasons as well as the score.
 
 ## What Claude does when a rule should change, or did something
 
 ```
-plugins/evals/run --tag mail --keep-temp      # five cases, three runs each, about $0.23 per run
+plugins/evals/run --tag mail --keep-temp      # six cases, three runs each, about $0.23 per run
 ```
 
 Run it when the skill, what the hook tells Claude, or what `inbox try`, `inbox log` or `inbox senders` prints changes. Read what Claude did, as `plugins/evals/README.md` describes, and then delete the folders that `--keep-temp` left. When the runner says that the folder isn't trusted, stop and tell the user. Trusting it is their decision.

@@ -1,5 +1,5 @@
 X-Rule: Everything else
-X-Expect: none
+X-Expect: pass
 From: Codeshelf <notifications@codeshelf.example>
 To: you@example.com
 Subject: [garden-planner] Build 1182 passed

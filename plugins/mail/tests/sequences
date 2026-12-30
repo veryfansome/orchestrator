@@ -58,7 +58,7 @@ from imap import INBOX
 from log import Log
 from message import Message, ref
 from rules import current
-from sweep import FILTER, FLAG, GONE, KEEP, PUT_BACK, UNDONE
+from sweep import FILTER, FLAG, GONE, KEEP, PUT_BACK, SUSPICIOUS, UNDONE
 
 SEQUENCES, WORKERS = 6000, 6
 HOME = tempfile.TemporaryDirectory()
@@ -77,8 +77,11 @@ RULES = {
     "keep": SALE + "- Do: keep\n",
     "flag": SALE + "- Do: flag\n",
     "ask Claude": SALE + "- Do: filter, flag, keep\n- Folder: Tickets\n\nWhat Claude says.\n",
+    "ask Claude to flag": SALE + "- Do: flag\n\nWhat Claude says.\n",
+    "ask Claude after an hour": SALE + "- Do: filter, flag, keep\n- Folder: Tickets\n- After: 1 hour\n\n"
+                                       "What Claude says.\n",
     "with an error": SALE + "- Do: fly\n"}
-OFTEN = st.sampled_from(["filter", "filter", "to a folder"]) | st.sampled_from(list(RULES))
+OFTEN = st.sampled_from(["filter", "filter", "to a folder", "ask Claude"]) | st.sampled_from(list(RULES))
 
 
 # What happens
@@ -119,7 +122,7 @@ CUT_OFF = st.builds(lambda cut, what: At(cut[0], cut[1], what, cut[2]), st.sampl
 # And what the user does while that is finished, which begins with a look into the folder and one into the inbox.
 EARLY = st.builds(At, st.sampled_from(["EXAMINE", "SEARCH", "FETCH", "SELECT", "STORE"]), st.integers(1, 2),
                   st.sampled_from([User("take back"), User("take back"), User("flag")]) | USER, st.booleans())
-SAYS = st.sampled_from(["filter", "flag", "keep", "unsure", "none", "failed", "down"])
+SAYS = st.sampled_from(["filter", "flag", "keep", "unsure", "pass", "suspicious", "suspicious", "failed", "down"])
 TO = st.sampled_from(["inbox", "trash", "Archive", "Filtered"])
 
 
@@ -215,11 +218,12 @@ class Sequences(RuleBasedStateMachine):
     def job_is_disturbed(self, events, says):
         self.runs(events, says)
 
-    @rule(event=CUT_OFF, then=st.none() | EARLY | EARLY, undone=st.booleans())
-    def move_is_cut_off(self, event, then, undone):
+    @rule(event=CUT_OFF, says=st.sampled_from(["keep", "suspicious"]), then=st.none() | EARLY | EARLY,
+          undone=st.booleans())
+    def move_is_cut_off(self, event, says, then, undone):
         """And before anything else happens, a run or an undo comes to finish it."""
         self.mail(False, "sale", False, 0)
-        self.runs([event])
+        self.runs([event], says)
         self.all_is_where_it_belongs()
         if undone and Log().entries:
             self.undoes([then] * bool(then), max(Log().entries))
@@ -234,7 +238,7 @@ class Sequences(RuleBasedStateMachine):
 
     def hears(self, says):
         """What Claude says from now on."""
-        self.says, self.fits_none = says, self.fits_none or says == "none"
+        self.says, self.fits_none = says, self.fits_none or says == "pass"
 
     def by_rules(self, call, events):
         """The exit code of what applies rules. What the user had flagged or answered before it stays."""
@@ -500,7 +504,7 @@ class Sequences(RuleBasedStateMachine):
                             f"{sent.name} has another content or date")
             if sent.stays:
                 self.expect(inbox, f"{sent.name} was to stay in the inbox")
-            if entry and entry.decided in (FILTER, FLAG, KEEP) and entry.why != "it came before the start":
+            if entry and entry.decided in (FILTER, FLAG, KEEP, SUSPICIOUS) and entry.why != "it came before the start":
                 self.expect((entry.rule == "Sale") == (sent.subject == "sale") or self.fits_none and not entry.rule,
                             f"{sent.name} was decided on by the wrong rule")
             self.expect(not sent.commanded or entry.by_command, f"a rule had a say in {sent.name}, which is the user's")
@@ -570,7 +574,7 @@ class Sequences(RuleBasedStateMachine):
         found = [(server.folders, folder, copy) for server in map(self.servers.get, self.names)
                  for folder, copies in server.folders.items() for copy in copies if DELETED not in copy["flags"]]
         if does.does == "take back":
-            found = [place for place in found if place[1].lower() in ("filtered", "tickets")]
+            found = [place for place in found if place[1].lower() in ("filtered", "tickets", "suspicious")]
         if not found:
             return None, None
         found.sort(key=lambda place: (place[1] == INBOX, place[2]["uid"]), reverse=True)
@@ -720,6 +724,9 @@ def set_up():
         says = Sequences.now.says
         if says in ("failed", "down"):
             raise (judge.Failed if says == "failed" else judge.Down)("no answer")
+        if says not in (*rule.do, *judge.ALWAYS):  # as the schema has it
+            says = "unsure"
+        Sequences.seen["answers that a message is suspicious"] += says == "suspicious"
         return {"answer": says, "why": "because"}
     imaplib.IMAP4._simple_command, Log.write, judge.Judge.ask = commanded, written, asked
     store.now, store.password = lambda: Sequences.now.clock, lambda address: PASSWORD

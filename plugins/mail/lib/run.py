@@ -15,9 +15,9 @@ import rules
 import store
 import sweep
 from imap import INBOX
-from log import Log
+from log import DAYS, Log
 from store import Trouble
-from sweep import FLAG, GONE, KEEP, NOT_JUDGED, UNDONE, WAITING
+from sweep import FLAG, GONE, KEEP, NOT_JUDGED, SUSPICIOUS, UNDONE, UNSURE, WAITING
 from words import clean_reason, counted
 
 DAY = datetime.timedelta(days=1)
@@ -80,6 +80,7 @@ def check_accounts():
         state["accounts"][name] = about
         store.save_state(state)
     state["judging"] = judging(log, names, asked, state["judging"])
+    state["suspicious"] = suspicious(log)
     store.save_state(state)
     return 0 if fine else 1
 
@@ -100,6 +101,13 @@ def judging(log, names, asked, before):
     if waiting:
         found.update(since=store.written(min(waiting)), error=clean_reason(asked.down or before.get("error") or ""))
     return found
+
+
+def suspicious(log):
+    """A name for each email that went to "Suspicious" in the last days, for the notice. It's another one when the email
+    goes there once more."""
+    return [f"{entry.id} {store.written(entry.moved_at)}" for entry in log.entries.values()
+            if entry.outcome == SUSPICIOUS and entry.moved and store.now() - entry.moved_at < DAYS * DAY]
 
 
 @contextlib.contextmanager
@@ -209,8 +217,12 @@ class Check:
             return write(KEEP, rule, why="it had a flag already")
         if now.answered and decision.folder:
             return write(KEEP, rule, why="you answered it")
-        if decision.folder and store.now() < message.received + rule.wait():
-            return write(WAITING, rule, why=decision.why, until=message.received + rule.wait())
+        if decision.folder and store.now() < message.received + decision.wait:
+            return write(WAITING, rule, why=decision.why, until=message.received + decision.wait)
+        try:
+            self.mailbox.allow({decision.folder} - {None})
+        except Trouble as e:  # the folders of `Do` were looked at before, so this is about what is suspicious
+            return write(UNSURE, rule, why=f"it looks like prompt injection ({decision.why}), and {clean_reason(e)}")
         entry = write(decision.outcome, rule, decision.folder, decision.why)
         if entry.moving:
             with moving(self.log, entry):

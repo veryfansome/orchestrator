@@ -1,28 +1,32 @@
 """Decide what the rules do with a message."""
 import concurrent.futures
 import contextlib
+import datetime
 import signal
 
 import store
 from judge import Down, Failed
 from words import counted
 
-FILTER, FLAG, KEEP, UNSURE, NOT_JUDGED = "filter", "flag", "keep", "unsure", "not judged"
+FILTER, FLAG, KEEP, SUSPICIOUS = "filter", "flag", "keep", "suspicious"
+UNSURE, NOT_JUDGED = "unsure", "not judged"
 # What else can become of a message once the job acts on it: `After` holds it back, it left the inbox before it was
 # its turn, or `inbox undo` took back what was done with it alone, or with those of a rule or a time.
 WAITING, GONE, PUT_BACK, UNDONE = "waiting", "gone", "put back", "undone"
 BY_COMMAND = "by command"  # no rule decided, but the user: `inbox move` or `inbox flag`
-OUTCOMES = (FILTER, FLAG, KEEP, UNSURE, NOT_JUDGED, WAITING, GONE, PUT_BACK, UNDONE, BY_COMMAND)
+OUTCOMES = (FILTER, FLAG, KEEP, SUSPICIOUS, UNSURE, NOT_JUDGED, WAITING, GONE, PUT_BACK, UNDONE, BY_COMMAND)
 
 
 class Decision:
-    """`rule` is the one that decided, or None, and `folder` where it puts the message, or None for the inbox.
-    `asked` says whether a policy was asked about the message, and `down` whether it isn't judged because
-    Claude can't be asked at all."""
+    """`rule` is the one that decided, or None, and `folder` where it puts the message, or None for the inbox. `wait` is
+    how long the message stays before it goes there. What is suspicious doesn't wait: `After` is for mail that the rule
+    files. `asked` says whether a policy was asked about the message, and `down` whether it isn't judged because Claude
+    can't be asked at all."""
 
     def __init__(self, outcome, rule=None, why="", asked=False, down=False):
         self.outcome, self.rule, self.why, self.asked, self.down = outcome, rule, why, asked, down
         self.folder = rule.target(outcome) if rule else None
+        self.wait = rule.wait() if self.folder and outcome != SUSPICIOUS else datetime.timedelta(0)
 
 
 def first_fit(message, rules):
@@ -38,8 +42,8 @@ def wants_attachments(rules, judge):
 
 def decide(message, rules, judge):
     """The first rule that fits decides. Whatever goes wrong stays with this message. When Claude doesn't get an
-    attachment that a rule goes by, no answer moves the message, whatever Claude makes of the rest. A flag still
-    counts."""
+    attachment that a rule goes by, its answers to file the message or to leave it become `unsure`. A flag still counts,
+    and so does `suspicious`, since what Claude found is in what it did get."""
     rule, asked = None, False
     try:
         if message.trouble:
@@ -51,8 +55,8 @@ def decide(message, rules, judge):
                 return Decision(rule.do[0], rule, asked=asked)
             asked = True
             answer = judge.ask(rule, message)
-            if answer["answer"] != "none":
-                unread = answer["answer"] != FLAG and judge.unread(rule, message)
+            if answer["answer"] != "pass":
+                unread = answer["answer"] not in (FLAG, SUSPICIOUS) and judge.unread(rule, message)
                 return Decision(UNSURE if unread else answer["answer"], rule, unread or answer["why"], asked)
         return Decision(KEEP, asked=asked)
     except Down as e:

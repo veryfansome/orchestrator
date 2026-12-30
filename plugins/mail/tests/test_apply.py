@@ -6,7 +6,7 @@ from test_run import LOG, NEWS, SALE, TICKETS, RunTest
 from words import STRANGERS
 
 FILTERED, TO_FOLDER, FLAGGED = "Would be filtered", "Would go to a folder", "Would get a flag"
-LEFT = "Unsure, so left alone"
+LEFT, SUSPICIOUS = "Unsure, so left alone", 'Would go to "Suspicious"'
 ANN = "\n## Ann\n- From: ann@example.org\n- Do: flag\n"
 FLAG, ANSWERED, DELETED = "\\Flagged", "\\Answered", "\\Deleted"
 
@@ -596,3 +596,41 @@ class UndoListTest(ApplyTest):
         self.apply()
         self.assertEqual(self.there("Sales"), ["Winter sale"])
         self.assertEqual(self.inbox("undo", "--list", name), "There is nothing to take back.\n")
+
+
+class SuspiciousTest(ApplyTest):
+    def test_it_comes_first_and_goes_with_the_yes_and_back_with_an_undo(self):
+        """Also under a rule whose `After` hasn't come yet."""
+        self.write("rules.md", SALE + "\n## News\n- Subject: news\n- Do: filter, flag\n- After: 3 days\n\nNewsletters.\n")
+        self.claude(["Odd", "suspicious"], ["", "filter"], why="as told")
+        self.add("Winter sale", hours=30)
+        self.add("Odd news", hours=20)
+        self.add("Odd news with a flag", hours=20, flags=[FLAG])
+        self.add("Dull news", hours=20)
+        output, name = self.ask()
+        titles = [line.rpartition(" (")[0] for line in output.split("\n") if line.endswith(" (1)")]
+        self.assertEqual(titles, [SUSPICIOUS, FILTERED])
+        self.assertEqual((self.subjects(output, SUSPICIOUS), self.subjects(output, FILTERED)),
+                         (["Odd news"], ["Winter sale"]))
+        self.assertTrue(group(output, SUSPICIOUS)[0].endswith('"Odd news"  [News]  "as told"'), output)
+        self.assertIn("The rules would act on 2.\nLeft alone: 1 with a flag or an answer, 1 whose time (After) hasn't "
+                      "come.\n", output)
+        output = self.do(name)
+        self.assertEqual(self.said(output), {"Winter sale": "filtered", "Odd news": 'to "Suspicious"'})
+        self.assertEqual((self.there(), self.there("Suspicious")), (["Odd news with a flag", "Dull news"], ["Odd news"]))
+        self.assertIn('(2 moved, 1 of them from "Suspicious")', self.inbox("undo", "--list", name))
+        self.inbox("undo", "--list", name, "--yes")
+        self.assertEqual((sorted(self.there()), self.there("Suspicious")),
+                         (["Dull news", "Odd news", "Odd news with a flag", "Winter sale"], []))
+
+    def test_where_it_cannot_go_there_it_is_left_alone(self):
+        self.write("rules.md", "## News\n- Subject: news\n- Do: flag\n\nNewsletters.\n")
+        self.claude(["Odd", "suspicious"], ["", "flag"])
+        self.server.offers = "IMAP4rev1"
+        self.add("Odd news", hours=20)
+        self.add("Good news", hours=10)
+        _, name = self.ask()
+        self.assertEqual(self.said(self.do(name)), {
+            "Odd news": "left alone: it looks like prompt injection (as the stand-in was told), and the server can't "
+            "remove a single message (it doesn't offer UIDPLUS), so mail can't be moved", "Good news": "flagged"})
+        self.assertEqual((self.there(), self.commands("COPY")), (["Odd news", "Good news"], []))

@@ -9,9 +9,10 @@ import apply
 import imap
 import store
 from log import Log
+from rules import SUSPECTS
 from run import settle
 from store import Trouble
-from sweep import FLAG, PUT_BACK, UNDONE, WAITING
+from sweep import FLAG, PUT_BACK, SUSPICIOUS, UNDONE, WAITING
 from words import STRANGERS, called, clean_reason, clock, counted, shown
 
 NOTHING = "There is nothing to take back."
@@ -44,8 +45,11 @@ def many(time, of_list, rule, yes):
             print(NOTHING)
             return 0
         numbers = collections.Counter(entry.acted for entry in found)
-        print(f"This would take back what was done with {counted(len(found), 'message')} "
-              f"({', '.join(f'{number:,} {what}' for what, number in numbers.items())}), "
+        suspicious = sum(entry.outcome == SUSPICIOUS and entry.moved for entry in found)
+        did = {what: f"{number:,} {what}" for what, number in numbers.items()}
+        if suspicious:
+            did["moved"] += f', {suspicious:,} of them from "{SUSPECTS}"'
+        print(f"This would take back what was done with {counted(len(found), 'message')} ({', '.join(did.values())}), "
               f"from {clock(min(entry.at for entry in found))} to {clock(max(entry.at for entry in found))}. "
               "With --yes it does.")
         return 0
