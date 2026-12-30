@@ -6,7 +6,7 @@ from test_run import LOG, NEWS, SALE, TICKETS, RunTest
 from words import STRANGERS
 
 FILTERED, TO_FOLDER, FLAGGED = "Would be filtered", "Would go to a folder", "Would get a flag"
-LEFT, SUSPICIOUS = "Unsure, so left alone", 'Would go to "Suspicious"'
+LEFT, SUSPICIOUS, WITH_FILES = "Unsure, so left alone", 'Would go to "Suspicious"', "Other emails with files"
 ANN = "\n## Ann\n- From: ann@example.org\n- Do: flag\n"
 FLAG, ANSWERED, DELETED = "\\Flagged", "\\Answered", "\\Deleted"
 
@@ -44,6 +44,8 @@ class ApplyTest(RunTest):
 
 
 class ListTest(ApplyTest):
+    CONFIRMED = "your mail server confirmed the address, and it's saved in people/priya.md"
+
     def test_what_it_shows(self):
         """Mail from before the start, and mail that the job kept under other rules."""
         self.write("rules.md", "## Nothing\n- Subject: xyz\n- Do: keep\n")
@@ -249,13 +251,48 @@ class ListTest(ApplyTest):
         output, name = self.ask()
         self.assertEqual(self.subjects(output, FILTERED), ["Good news"])
         self.assertEqual(self.subjects(output, LEFT), ["Odd news"])
-        self.assertIn("\"an attachment wasn't read: it's neither a PDF nor a JPEG", group(output, LEFT)[0])
+        self.assertIn('"Odd news"  [News]  (1 of 2 files read: ', group(output, LEFT)[0])
+        self.assertTrue(group(output, FILTERED)[0].endswith(f"(1 of 1 files read: {self.CONFIRMED})"), output)
+        self.assertIn("\nFiles: read in 2 emails.\n", output)
         self.assertEqual([[kind for _, kind, _ in call["files"]] for call in self.asked()], [["application/pdf"]] * 2)
         self.do(name)
         self.assertEqual((self.there(), self.there("Filtered")), (["Odd news"], ["Good news"]))
         output, name = self.ask()
         self.assertEqual((self.subjects(output, LEFT), name), (["Odd news"], None))
         self.assertLess(output.index(STRANGERS), output.index(LEFT))
+        self.assertEqual(self.last("Good news")["files"], [1, 1, self.CONFIRMED])
+
+    def test_files_of_mail_that_is_left_as_it_is(self):
+        """What is kept, and what has a flag already, has no line of its own."""
+        self.write("rules.md", NEWS.lstrip().replace("- Do", "- Attachments: read\n- Do") + "\n" + SALE)
+        self.note("people/priya.md", "- Email: priya@example.org")
+        self.claude(["", "keep"])
+        self.add("Good news", hours=5, files=[("news.pdf", PDF)])
+        self.add("Bare news", hours=4, files=[("news.pdf", PDF)], lines="")
+        output, name = self.ask()
+        silent = "your mail server doesn't say whether it's from this address"
+        self.assertEqual(sorted(group(output, WITH_FILES)), [
+            f'  1 × "Priya Natarajan" <priya@example.org>  0 of 1 files read: {silent}',
+            f'  1 × "Priya Natarajan" <priya@example.org>  1 of 1 files read: {self.CONFIRMED}'])
+        self.assertIn(STRANGERS, output)
+        self.assertIn(f"would act on 0.\nFiles: read in 1 email, not in 1 (1 × {silent}).\nNothing was changed.\n", output)
+        self.assertEqual((name, WITH_FILES in self.ask("--rule", "Sale")[0]), (None, False))
+        self.claude(["", "filter"])
+        (self.store / "answers.jsonl").unlink()
+        self.server.folders["INBOX"][0]["flags"].add(FLAG)
+        output, _ = self.ask()
+        self.assertEqual((self.subjects(output, LEFT), len(group(output, WITH_FILES))), (["Bare news"], 1))
+
+    def test_a_list_from_before(self):
+        """0.7.1 wrote no `files`, and an update can come between a list and the yes to it."""
+        self.write("rules.md", SALE)
+        self.add("Winter sale", hours=5)
+        _, name = self.ask()
+        found = json.loads((self.store / "apply.json").read_text())
+        for message in found["messages"]:
+            self.assertIsNone(message.pop("files"))
+        self.write("apply.json", json.dumps(found))
+        self.assertIn('"Winter sale"  filtered', self.do(name))
 
     def test_what_stands_in_its_way(self):
         self.write("rules.md", SALE + "\n## Ann\n- From: ann@example.org\n")
@@ -300,7 +337,7 @@ class YesTest(ApplyTest):
         self.assertEqual({key: value for key, value in first.items() if key not in ("key", "at", "received")}, {
             "id": 3, "account": "you", "from": "priya@example.org", "name": "Priya Natarajan", "subject": "Winter sale",
             "rule": "Sale", "outcome": "filter", "folder": "Filtered", "why": "", "tries": 0, "until": None,
-            "down": False, "list": name})
+            "down": False, "files": None, "list": name})
         self.assertEqual({**moved, "at": None}, {"id": 3, "at": None, "moved": True})
         self.assertFalse((self.store / "apply.json").exists())
         self.assertIn(f"there is no list {name} to do", self.do(name, exit=1))
@@ -318,7 +355,7 @@ class YesTest(ApplyTest):
         self.inbox("flag", self.name("Named sale"))
         self.inbox("flag", 1, "--off")
         self.inbox("move", self.name("Trashed sale"), "--to", "trash")
-        inbox = {message["raw"].split(b"\r\n")[2].decode()[9:]: message for message in self.server.folders["INBOX"]}
+        inbox = dict(zip(self.there(), self.server.folders["INBOX"]))
         self.server.folders["INBOX"].remove(inbox["Gone sale"])
         inbox["Flagged sale"]["flags"].add(FLAG)
         inbox["Answered sale"]["flags"].add(ANSWERED)

@@ -11,6 +11,7 @@ import traceback
 
 import imap
 import judge
+import notes
 import rules
 import store
 import sweep
@@ -52,7 +53,7 @@ def check_accounts():
     if not accounts:
         print("No account is started. mail-init --start <address> does that.")
     _, found, problems = rules.current()
-    asked = judge.Judge(config["model"], judge.notes(), store.answers(), store.save_answer,
+    asked = judge.Judge(config["model"], notes.read(), store.answers(), store.save_answer,
                         store.seconds("JUDGING", 60))
     state["accounts"] = {name: state["accounts"].get(name, {}) for name in names}
     fine = True
@@ -65,11 +66,14 @@ def check_accounts():
             continue
         about = {**before, "tried": store.written(began), "error": None, "refused": False}
         check = Check(account, found, asked, log)
+        check.unsaid = before.get("unsaid", 0)
         try:
             if problems:
                 raise Trouble(problems[0])
             check.run(new_since(account, before))
             about["checked"] = about["tried"]
+            needed = imap.confirming(account).name and any(rule.attachments for rule in found)
+            about["unsaid"] = check.unsaid if needed else 0
         except Trouble as e:
             about.update(error=clean_reason(e), refused=isinstance(e, imap.Refused))
         except Exception as e:  # a fault of ours, which leaves the other accounts alone
@@ -89,6 +93,13 @@ def new_since(account, about):
     """The time from which on mail is new to the job, by what state.json says `about` an account that was started."""
     start = store.started(account)
     return max(store.when(about["checked"]) - SLACK, start) if "checked" in about else start
+
+
+def from_outside(message, account, server):
+    """Whether a message is from another domain than the account and its provider. What these deliver to themselves can
+    come without a word on who it's from, so it doesn't show whether the server still says that."""
+    return bool(message.sender) and message.domain not in (
+        *server.own, account["address"].rpartition("@")[2].lower())
 
 
 def judging(log, names, asked, before):
@@ -145,13 +156,14 @@ def settle(mailbox, log, entry, back=False):
 
 class Check:
     """The check of one account. Trouble with the server ends it, and trouble with one message stays with that
-    message. `decided` counts the messages that it decided on. `extra` is what the log gets with each decision, besides
-    what the job writes."""
+    message. `decided` counts the messages that it decided on, and `unsaid` the new ones in a row of which the mail
+    server didn't say whether they're from their address. `extra` is what the log gets with each decision, besides what
+    the job writes."""
     extra = {}
 
     def __init__(self, account, found, asked, log):
         self.account, self.rules, self.asked, self.log = account, found, asked, log
-        self.decided = 0
+        self.decided = self.unsaid = 0
 
     def run(self, since):
         """Handle the messages that came `since` then, and those that are open."""
@@ -183,7 +195,14 @@ class Check:
                     continue  # it was handled, and if it had been moved, the user put it back
                 if entry and entry.outcome == WAITING and store.now() < entry.until:
                     continue
+                if not entry:
+                    self.listen(message)
                 self.handle(message, entry)
+
+    def listen(self, message):
+        """Count for `unsaid`."""
+        if from_outside(message, self.account, self.mailbox.confirms):
+            self.unsaid = self.unsaid + 1 if message.confirmed is None else 0
 
     def open_entries(self):
         return [entry for entry in self.log.entries.values() if entry.account == self.account["name"] and entry.open]
@@ -194,7 +213,7 @@ class Check:
 
         def write(outcome, rule=None, folder=None, why="", tries=tries, until=None, down=False):
             return self.log.decide(message, rule=rule and rule.name, outcome=outcome, folder=folder, why=why,
-                                   tries=tries, until=until, down=down, **self.extra)
+                                   tries=tries, until=until, down=down, files=decision and decision.files, **self.extra)
         try:
             decision = self.decide(message)
             now = decision and self.look_again(message, decision)

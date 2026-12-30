@@ -1,5 +1,7 @@
 import base64
+import json
 import os
+import re
 import signal
 import ssl
 import subprocess
@@ -8,15 +10,15 @@ import time
 from datetime import timedelta, timezone
 from unittest import mock
 
-from home import ADDRESS, PASSWORD, PLUGIN, MailTest, ago, group
+from home import ADDRESS, PASSWORD, PDF, PLUGIN, MailTest, ago, group
 import imap
-from fake_imap import make_certificate
+from fake_imap import CONFIRMS, line_each, make_certificate, one_line, server_lines
 
 FILTERED, TRASHED = "Would be filtered, and still in the inbox", "Would be filtered, and in the Trash"
 SUSPICIOUS, FLAGGED, UNSURE, NOT_JUDGED = "Suspicious", "Would get a flag", "Unsure", "Not judged"
 TO_FOLDER, ELSEWHERE = "Would go to a folder, and still in the inbox", "In a folder, and the rules say something else"
 LEFT_IN_TRASH, STAYS = "In the Trash, and no rule would filter them", "Would stay in the inbox"
-AS_THEY_SAY = "In a folder, as the rules say"
+AS_THEY_SAY, WITH_FILES = "In a folder, as the rules say", "Other emails with files"
 NOW, NOW_TRASHED = "Would now be filtered, and still in the inbox", "Would now be filtered, and in the Trash"
 NO_LONGER, NOW_TO_FOLDER = "Would no longer be filtered", "Would now go to a folder"
 NOW_SUSPICIOUS, OTHER, NOT_COMPARED = "Would now be suspicious", "Other changes", "Couldn't be compared"
@@ -298,6 +300,114 @@ class ServerTest(MailTest):
         self.claude(["", "exit"])
         self.assertIn("Judge: claude-test can't be asked: Claude gave no valid answer: claude: something broke\n",
                       self.inbox("check", exit=1))
+
+
+class ConfirmsTest(MailTest):
+    """What `inbox check` says on how the server confirms senders, by its newest 20 emails."""
+    UNKNOWN = "not known of this server, so attachments stay closed. "
+    TOO_FEW = "No name says it on nine in ten of {}, so look again after more mail"
+
+    def setUp(self):
+        super().setUp()
+        self.serve()
+        self.write("rules.md", SALE)
+
+    def fill(self, *lines, domains=5, hours=10):
+        """Put an email into the inbox for each function that gives the server's lines for a domain, the oldest first."""
+        for number, give in enumerate(lines):
+            domain = f"d{number % domains}.example"
+            self.add(f"Email {number}", hours=hours - number / 100, sender=f"ann@{domain}", lines=give(domain))
+
+    def begin_again(self, **account):
+        self.server.folders["INBOX"].clear()
+        self.set_account(**account)
+
+    def proposal(self, name, on, of="the newest 20 emails"):
+        return (f'"{name}" says it on {on} of {of}. If that is your provider\'s, add "confirms": "{name}" to the account in '
+                "config.json")
+
+    def said(self):
+        return re.search("^  Confirms senders: (.*)$", self.inbox("check"), re.M)[1]
+
+    def test_with_a_name_that_is_known(self):
+        self.assertEqual(self.said(), "no email of the last 30 days to tell by")
+        self.add("Old", hours=24 * 31)
+        self.add("From myself", sender=ADDRESS, lines="")
+        self.assertEqual(self.said(), "no email of the last 30 days to tell by")
+        self.fill(*[server_lines] * 10, *[lambda _: ""] * 10)
+        self.assertEqual(self.said(), "on 10 of the newest 20 emails")
+        self.add("Without a word", lines="")
+        self.assertEqual(self.said(), f"on 9 of the newest 20 emails. {self.TOO_FEW.format('them')}")
+
+    def test_a_name_is_proposed(self):
+        def by_machine(layout):
+            return [lambda domain, number=number: server_lines(domain, "fail" if number % 2 else "pass", layout,
+                                                               f"m{number % 7}.{CONFIRMS}") for number in range(20)]
+        for lines, name in (([server_lines] * 20, "mx.club.example"), (by_machine(one_line), CONFIRMS),
+                            ([lambda domain: server_lines(domain, layout=line_each)] * 20, CONFIRMS),
+                            (by_machine(line_each), CONFIRMS)):
+            self.begin_again(confirms=None)
+            self.fill(*lines)
+            self.assertEqual(self.said(), self.UNKNOWN + self.proposal(name, 20))
+        self.set_account(confirms="another.example")
+        self.assertEqual(self.said(), f"on 0 of the newest 20 emails. {self.proposal(CONFIRMS, 20, 'them')}")
+
+    def test_when_none_is_proposed(self):
+        few = f"{self.UNKNOWN}There are too few emails of the last 30 days to tell more"
+        none = f"{self.UNKNOWN}It writes no lines on senders that can be used here"
+        without_spf = lambda domain: one_line([f"dmarc=pass header.from={domain}"])
+        silent = lambda _: ""
+        for lines, domains, said in [
+                ([server_lines] * 19, 5, few), ([server_lines] * 20, 4, few), ([silent] * 20, 5, none),
+                ([without_spf] * 20, 5, none), 
+                ([silent] * 3 + [server_lines] * 17, 5, self.UNKNOWN + self.TOO_FEW.format("the newest 20 emails")),
+                ([silent] * 2 + [server_lines] * 18, 5, self.UNKNOWN + self.proposal("mx.club.example", 18))]:
+            self.begin_again(confirms=None)
+            self.fill(*lines, domains=domains)
+            self.assertEqual(self.said(), said)
+
+    def test_a_server_that_changed_its_name(self):
+        """The newest 20 emails count, so it's right on the day of the change, and right after `confirms` is set."""
+        self.fill(*[lambda domain: server_lines(domain, name="old.example")] * 30, hours=50)
+        self.fill(*[server_lines] * 20)
+        self.set_account(confirms="old.example")
+        self.assertEqual(self.said(),
+                         f"on 0 of the newest 20 emails. {self.proposal('mx.club.example', 20, 'them')}")
+        self.set_account(confirms=" MX.Club.example ")
+        self.assertEqual(self.said(), "on 20 of the newest 20 emails")
+
+    def test_the_newest_are_looked_for_where_the_job_and_the_user_put_them(self):
+        """The notice counts all new mail. So the check has to say the same when little of it is still in the inbox."""
+        self.start()
+        self.write("rules.md", "## Email\n- Subject: email\n- Do: keep\n- Folder: Tickets\n" + SALE)
+        self.fill(*[lambda domain: server_lines(domain, name="old.example")] * 30, hours=50)
+        for subject, folder, number in ("Email", "INBOX", 10), ("Winter sale", "INBOX", 5), ("Thrown away", "Deleted Messages", 5):
+            for at in range(number):
+                domain = f"d{at % 5}.example"
+                self.add(f"{subject} {at}", hours=1 - at / 100, sender=f"ann@{domain}", folder=folder)
+        self.inbox("run")
+        self.assertEqual({name: len(self.server.folders[name]) for name in ("INBOX", "Tickets", "Filtered")},
+                         {"INBOX": 30, "Tickets": 10, "Filtered": 5})
+        self.set_account(confirms="old.example")
+        self.assertEqual(self.said(),
+                         f"on 0 of the newest 20 emails. {self.proposal('mx.club.example', 20, 'them')}")
+
+    def test_a_look_that_fails_is_said_and_no_more(self):
+        self.server.happens["SEARCH"] = lambda _: "NO not now"
+        self.assertEqual(self.said(), "that can't be looked at now (the server didn't search (not now))")
+
+    def test_a_value_that_names_no_server(self):
+        for value in ("", "  ", 5, ["club.example"], {}):
+            self.set_account(confirms=value)
+            self.assertIn("config.json has a value that isn't text, or an empty one", self.inbox("check", exit=1))
+
+    def test_what_a_host_is_known_by(self):
+        icloud = ("icloud.com", ("icloud.com", "me.com", "mac.com"))
+        for host, more, known in [("imap.mail.me.com", {}, icloud), ("IMAP.Gmail.com:993", {}, ("google.com", ())),
+                                  ("imap.club.example", {}, ("", ())),
+                                  ("imap.club.example", {"confirms": " Club.Example"}, ("club.example", ())),
+                                  ("imap.mail.me.com", {"confirms": "new.example"}, ("new.example", icloud[1]))]:
+            self.assertEqual(imap.confirming({"host": host, **more}), known)
 
 
 class PlacesTest(MailTest):
@@ -602,3 +712,60 @@ class DraftTest(MailTest):
                          'The draft, line 1: "Sale" has no "Do"\n')
         self.assertEqual(self.server.commands, [])
         self.assertIn("The draft can't be read: No such file", self.inbox("try", "nothing.md", exit=1))
+
+
+class FilesTest(MailTest):
+    """What a trial says of attachments."""
+    SILENT = "## Menus\n- Subject: menu\n- Do: flag, keep\n\nThe menu.\n"
+    READING = SILENT.replace("- Do", "- Attachments: read\n- Do")
+    OPEN = "1 of 1 files read: your mail server confirmed the address, and it's saved in people/priya.md"
+    CLOSED = "0 of 1 files read: the address isn't in your notes or in the rule [Menus]"
+
+    def setUp(self):
+        super().setUp()
+        self.serve()
+        self.note("people/priya.md", "- Email: priya@example.org")
+        self.claude(["Urgent", "flag"], ["", "keep"])
+        for hours, subject, sender in ((6, "The menu", "priya@example.org"), (5, "A menu", "ann@example.org"),
+                                       (4, "Another menu", "ann@example.org"), (3, "Urgent menu", "priya@example.org")):
+            self.add(subject, hours=hours, sender=sender, files=[("menu.pdf", PDF)])
+        self.add("No menu", hours=2, sender="ann@example.org")
+
+    def test_what_stays_in_the_inbox_is_listed_too(self):
+        self.write("rules.md", self.READING)
+        output = self.inbox("try")
+        self.assertTrue(group(output, FLAGGED)[0].endswith(f"({self.OPEN})"), output)
+        self.assertEqual(group(output, WITH_FILES), [
+            f'  2 × "" <ann@example.org>  {self.CLOSED}', f'  1 × "" <priya@example.org>  {self.OPEN}'])
+        self.assertIn(f"\n{WITH_FILES} (3)\n", output)
+        self.assertIn("\nFiles: read in 2 emails, not in 2 (2 × the address isn't in your notes or in the rule "
+                      "[Menus]).\n", output)
+        self.assertLess(output.index(f"\n{STAYS} ("), output.index(f"\n{WITH_FILES} ("))
+
+    def test_a_draft_that_adds_the_line_alone(self):
+        self.write("rules.md", self.SILENT)
+        output = self.inbox("try")
+        self.assertNotIn("files", output.lower())
+        output = self.inbox("try", self.write("draft.md", self.READING))
+        self.assertIn("\nNo message would end up differently.\n", output)
+        self.assertEqual(sorted(group(output, WITH_FILES)), [f'  2 × "" <ann@example.org>  {self.CLOSED}',
+                                                             f'  2 × "" <priya@example.org>  {self.OPEN}'])
+        self.assertIn("\nFiles: read in 2 emails, not in 2 (2 × ", output)
+        self.write("rules.md", self.READING)
+        output = self.inbox("try", self.write("draft.md", self.SILENT))
+        self.assertNotIn("Files: ", output)
+        self.assertNotIn(WITH_FILES, output)
+
+    def test_nothing_is_written_into_the_notes(self):
+        folder = self.home / ".orchestrator" / "memory-extended"
+        before = {path: path.is_file() and path.read_bytes() for path in folder.rglob("*")}
+        self.write("rules.md", self.READING)
+        self.start()
+        self.inbox("check")
+        self.inbox("try")
+        self.start(hours=1)
+        listed = self.inbox("apply")
+        self.inbox("apply", "--yes", re.search("--yes ([0-9a-f]{6})", listed)[1])
+        self.start()
+        self.inbox("run")
+        self.assertEqual({path: path.is_file() and path.read_bytes() for path in folder.rglob("*")}, before)

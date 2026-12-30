@@ -5,18 +5,18 @@ which of these answers is picked, and what the reason for it says.
 """
 import contextlib
 import datetime
-import glob
 import hashlib
 import json
 import os
-import re
 import signal
 import subprocess
 import threading
 import time
+import typing
 
 import store
-from message import ADDRESS, LIMIT, Message
+from message import LIMIT, Message
+from notes import addresses, together
 from rules import SUSPECTS
 
 EMPTY = "/var/empty"  # macOS keeps it empty. Claude Code can add files of the folder it runs in to a prompt.
@@ -32,8 +32,6 @@ MEANING = {  # what Claude is told that each answer does
                   "care.",
 }
 ALWAYS = ("pass", "unsure", "suspicious")  # what can be answered whatever the rule's `Do` says
-# How memory-extended saves an address, such as "- Email: priya@example.com (work)".
-SAVED = re.compile(rf"^- Email: *({ADDRESS.pattern})(?: \([^()\n]*\))?\s*$", re.I | re.M)
 
 with open(os.path.join(os.path.dirname(os.path.realpath(__file__)), "judge.md"), encoding="utf-8") as f:
     INSTRUCTIONS = f.read()
@@ -47,23 +45,16 @@ class Down(Exception):
     """No email can be judged at the moment."""
 
 
-def notes():
-    """What memory-extended has saved on people and orgs, if it's there."""
-    folder = os.path.expanduser("~/.orchestrator/memory-extended")
-    found = []
-    for path in sorted(glob.glob(os.path.join(folder, "people", "*.md"))
-                       + glob.glob(os.path.join(folder, "orgs", "*.md"))):
-        try:
-            with open(path, encoding="utf-8", errors="replace") as f:
-                found.append(f"{os.path.relpath(path, folder)}:\n{f.read().strip()}\n")
-        except OSError:
-            pass
-    return "\n".join(found)
+class Files(typing.NamedTuple):
+    """What became of an email's attachments with a rule that reads them: Claude got `given` `of` them, and `why`. `of`
+    is 0 when the email was cut, since it isn't known then how many there are."""
+    given: int
+    of: int
+    why: str
 
-
-def addresses(notes):
-    """The addresses that the notes have in a line of their own. One that is mentioned in a sentence can be anyone's."""
-    return {address.casefold() for address in SAVED.findall(notes)}
+    @property
+    def complete(self):
+        return 0 < self.given == self.of
 
 
 def escaped(text):
@@ -147,37 +138,56 @@ def made_up():
 
 
 class Judge:
-    """`answers` has the earlier answers by question, and `save` is called with each new one. With a `limit`,
-    no call begins that many seconds after the first. Can be used from several threads."""
+    """`notes` is what `notes.read` gives. `answers` has the earlier answers by question, and `save` is called with each
+    new one. With a `limit`, no call begins that many seconds after the first. Can be used from several threads."""
 
-    def __init__(self, model, notes="", answers=None, save=lambda record: None, limit=float("inf")):
-        self.model, self.notes, self.answers, self.save = model, notes, dict(answers or {}), save
-        self.known = addresses(notes)
+    def __init__(self, model, notes=None, answers=None, save=lambda record: None, limit=float("inf")):
+        self.model, self.notes, self.answers, self.save = model, together(notes or {}), dict(answers or {}), save
+        self.saved = addresses(notes or {})
         self.end, self.limit = float("inf"), limit
         self.calls, self.seconds, self.cost = 0, 0.0, 0.0
         self.down = None  # why Claude can't be asked, once that's known
         self.counting, self.asking_why = threading.Lock(), threading.Lock()
 
-    def opens(self, rule, message):
-        """Whether Claude gets attachments with this rule: it says so, and the sender's address is in the notes."""
-        return rule.attachments and message.sender in self.known
+    def grounds(self, rule, message):
+        """(whether Claude may get attachments with this rule, what that rests on). The rule has to read them, the
+        user's mail server has to confirm the address, and the user has to know it: from a note, or because the rule
+        names it whole. One that a note calls former is the likeliest to be someone else's by now, so it doesn't count,
+        whatever another note says."""
+        if not rule.attachments:
+            return False, ""
+        if message.confirmed is None:
+            return False, ("your mail server doesn't say whether it's from this address" if message.confirms else
+                           "it isn't known how your mail server confirms senders, and `inbox check` says more")
+        if not message.confirmed:
+            return False, "your mail server couldn't confirm that it's from this address"
+        saved = self.saved.get(message.sender, {})
+        former = [file for file, is_former in saved.items() if is_former]
+        if former:
+            return False, f"{former[0]} marks the address as former"
+        if saved:
+            return True, f"your mail server confirmed the address, and it's saved in {next(iter(saved))}"
+        if message.sender in rule.matches.get("from", ()):  # a name or "@" and a domain can't be a whole address
+            return True, f"your mail server confirmed the address, and the rule [{rule.name}] names it"
+        return False, f"the address isn't in your notes or in the rule [{rule.name}]"
 
-    def unread(self, rule, message):
-        """Why Claude doesn't get an attachment that the rule goes by, or None."""
+    def files(self, rule, message):
+        """What became of the attachments with this rule, or None when it doesn't read them or there are none."""
         if not rule.attachments or not (message.attachments or message.cut):
             return None
-        if not self.opens(rule, message):
-            return "an attachment wasn't read: the sender's address isn't in your notes"
+        may, why = self.grounds(rule, message)
         if message.cut:
-            return f"an attachment wasn't read: the email is larger than {LIMIT // 1024 ** 2} MB"
-        if not all(one.data for one in message.attachments):
-            return "an attachment wasn't read: it's neither a PDF nor a JPEG, PNG, GIF or WebP image"
-        return None
+            return Files(0, 0, f"the email is larger than {LIMIT // 1024 ** 2} MB" if may else why)
+        given, of = sum(bool(one.data) for one in message.attachments) if may else 0, len(message.attachments)
+        if may and given < of:
+            others = "neither PDFs nor JPEG, PNG, GIF or WebP images"
+            why = f"{why}; the others are {others}" if given else f"they're {others}"
+        return Files(given, of, why)
 
     def content(self, rule, message, notes=""):
         """The question as the blocks of a message: the rule and the notes, each attachment below its number, and then
         the email."""
-        given = [one for one in message.attachments if one.data] if self.opens(rule, message) else []
+        given = [one for one in message.attachments if one.data] if self.grounds(rule, message)[0] else []
         blocks = []
         for number, one in enumerate(given, 1):
             blocks += [text(f"Attachment {number}:"),

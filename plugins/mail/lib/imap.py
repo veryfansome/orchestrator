@@ -9,11 +9,11 @@ import re
 import ssl
 
 import store
-from message import LIMIT, Message
+from message import LIMIT, SERVERS, Message, Server
 from store import Trouble
 
 TIMEOUT = 60
-HEADERS = "FROM TO CC SUBJECT LIST-ID DATE MESSAGE-ID RECEIVED"
+HEADERS = "FROM TO CC SUBJECT LIST-ID DATE MESSAGE-ID RECEIVED AUTHENTICATION-RESULTS"
 INBOX = "INBOX"
 # These stand for the Trash and for Junk, whatever their names are. A rule can't name a folder like this.
 TRASH, JUNK = "\\Trash", "\\Junk"
@@ -44,10 +44,17 @@ def connect(account):
             except imaplib.IMAP4.error as e:
                 # Without the password, in case the server repeats the line it didn't like.
                 raise Refused(f"the server refused the password ({words(e).replace(password, '...')})") from None
-        yield Mailbox(server, account["name"], host)
+        yield Mailbox(server, account["name"], host, confirming(account))
     finally:
         with contextlib.suppress(imaplib.IMAP4.error, OSError):
             server.logout()
+
+
+def confirming(account):
+    """How the server of an account says whether an email is from its address. `confirms` in config.json goes before the
+    name that is known here, so that a user can put right what a provider has changed."""
+    known = SERVERS.get(account["host"].partition(":")[0].lower(), Server())
+    return known._replace(name=account.get("confirms", known.name).strip().lower())
 
 
 @contextlib.contextmanager
@@ -77,12 +84,12 @@ def quoted(name):
 class Mailbox:
     """A signed-in account: `offers` is what the server says it can do, `folders` has each folder's marks by its
     name, and `trash` and `junk` are the names of its Trash and of its Junk or None. Junk is the folder with that name
-    when none is marked as it, as on iCloud.
+    when none is marked as it, as on iCloud. `confirms` is how the server says whether an email is from its address.
 
     A folder is opened again for each step, because what a server says about it is as old as its opening."""
 
-    def __init__(self, server, name, host):
-        self.server, self.name, self.host = server, name, host
+    def __init__(self, server, name, host, confirms=Server()):
+        self.server, self.name, self.host, self.confirms = server, name, host, confirms
         self.opened = None
         # imaplib keeps the answer from before the login, when servers offer less. The last one counts, since
         # a server can also have said it while signing in.
@@ -194,7 +201,17 @@ class Mailbox:
                 yield Message(
                     self.name, self.opened, attribute(rb"UID (\d+)", attributes), received(attributes), headers or b"",
                     attribute(rb"FLAGS \(([^)]*)\)", attributes).lower().split(),
-                    int(attribute(rb"RFC822\.SIZE (\d+)", attributes)))
+                    int(attribute(rb"RFC822\.SIZE (\d+)", attributes)), self.confirms)
+
+    def authentication(self, messages):
+        """The Authentication-Results lines of each message as they are there."""
+        found = {}
+        for folder in {message.folder for message in messages}:
+            self.open(folder)
+            uids = [message.uid.encode() for message in messages if message.folder == folder]
+            found.update({(folder, attribute(rb"UID (\d+)", attributes)): lines for attributes, lines in self.fetch(
+                uids, "(UID BODY.PEEK[HEADER.FIELDS (AUTHENTICATION-RESULTS)])")})
+        return [found.get((message.folder, message.uid)) or b"" for message in messages]
 
     def texts(self, folder, uids):
         """The same as `sent`, of messages in a folder that isn't open yet."""

@@ -15,7 +15,7 @@ from pathlib import Path
 
 PLUGIN = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(PLUGIN / "lib"), str(PLUGIN / "tests")]
-from fake_imap import ADDRESS, PASSWORD, UTC, FakeImap, make_certificate
+from fake_imap import ADDRESS, CONFIRMS, PASSWORD, UTC, FakeImap, make_certificate, server_lines
 
 PATH = f"{PLUGIN / 'tests' / 'stand-ins'}:/usr/bin:/bin"
 PDF, PNG = b"%PDF-1.4\nMenu", b"\x89PNG\r\n\x1a\nMenu"  # as much of them as the plugin looks at
@@ -87,12 +87,19 @@ class MailTest(unittest.TestCase):
         self.server = FakeImap(CERTIFICATE, KEY)
         self.addCleanup(self.server.server_close)
         self.addCleanup(self.server.shutdown)
-        accounts = [{"name": name, "address": f"{name}@example.com", "host": f"localhost:{self.server.port}"}
-                    for name in names or ["you"]]
+        accounts = [{"name": name, "address": f"{name}@example.com", "host": f"localhost:{self.server.port}",
+                     "confirms": CONFIRMS} for name in names or ["you"]]
         self.server.passwords = {account["address"]: PASSWORD for account in accounts}
         self.write("config.json", json.dumps({"accounts": accounts, "model": "claude-test"}))
         self.keychain(items=self.server.passwords)
         return self.server
+
+    def set_account(self, **values):
+        """Change what config.json has on the first account. None takes something out."""
+        config = json.loads((self.store / "config.json").read_text())
+        account = {**config["accounts"][0], **values}
+        config["accounts"][0] = {name: value for name, value in account.items() if value is not None}
+        self.write("config.json", json.dumps(config))
 
     def start(self, *names, hours=48):
         """Have accounts count as started for so many hours, each one without names."""
@@ -161,8 +168,13 @@ class MailTest(unittest.TestCase):
         """What the stand-in recorded of each question, without the made-up emails."""
         return [call for call in self.recorded("claude.jsonl") if "Lunch on Friday" not in call["question"]]
 
-    def add(self, subject="Hello", hours=1, folder="INBOX", flags=(), **parts):
-        self.server.add(email(subject, **parts), folder, ago(hours), flags)
+    def add(self, subject="Hello", hours=1, folder="INBOX", flags=(), lines=None, **parts):
+        """Put a message into a folder. `lines` is what the server wrote above it, which is that it's genuine if nothing
+        else is given."""
+        raw = email(subject, **parts)
+        if lines is None:
+            lines = server_lines(re.search(rb"^From: .*?([\w.-]*)>?\r$", raw, re.M)[1].decode())
+        self.server.add(lines.encode() + raw, folder, ago(hours), flags)
 
 
 def ago(hours):

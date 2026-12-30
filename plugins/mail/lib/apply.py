@@ -13,6 +13,7 @@ import types
 
 import imap
 import judge
+import notes
 import rules
 import run
 import store
@@ -23,7 +24,8 @@ from log import Log
 from status import what_happened
 from store import Trouble
 from sweep import FILTER, FLAG, GONE, KEEP, NOT_JUDGED, PUT_BACK, SUSPICIOUS, UNDONE, UNSURE
-from words import STRANGERS, called, clean, clean_reason, counted, line, marks, show, shown
+from words import (
+    STRANGERS, called, clean, clean_reason, counted, files, line, marks, show, show_files, show_others, shown)
 
 FILE = "apply.json"
 SECONDS = 3  # about how long a message takes
@@ -51,7 +53,7 @@ def list_mail(days, name):
     if not accounts:
         raise Trouble("there are no accounts yet; mail-init <address> adds one")
 
-    asked = judge.Judge(config["model"], judge.notes(), store.answers(), store.save_answer)
+    asked = judge.Judge(config["model"], notes.read(), store.answers(), store.save_answer)
     messages, fine = [], True
     for account in accounts.values():
         try:
@@ -62,27 +64,30 @@ def list_mail(days, name):
     log = Log()  # after the inbox, so that it has what a run did meanwhile
     ours = [message for message in messages if not the_jobs(
         message, log.of(message), accounts[message.account], state["accounts"].get(message.account, {}))]
-    left, would, unsure = collections.Counter(), [], []
+    left, would, unsure, others, read = collections.Counter(), [], [], [], []
     for message, (decision,) in zip(ours, sweep.decide_each(ours, [found], asked)):
         if wanted and decision.rule is not wanted and decision.outcome != NOT_JUDGED:
             continue
-        if decision.outcome == KEEP and not decision.folder:
-            continue
-        why = stays(message, log.of(message), decision)
+        read.append(decision.files)
+        as_it_is = decision.outcome == KEEP and not decision.folder
+        why = None if as_it_is else stays(message, log.of(message), decision)
         if why:
             left[why] += 1
-            if decision.outcome == UNSURE:
-                unsure.append((message, decision))
-        else:
+        if decision.outcome == UNSURE:
+            unsure.append((message, decision))
+        elif not (as_it_is or why):
             would.append((message, decision))
+        elif decision.files:
+            others.append((message, decision))
     left["that the job has yet to decide on"] = len(messages) - len(ours)
 
     if asked.down:
         print(f"Claude can't be asked now ({clean_reason(asked.down)}). Its answers so far are kept.")
         fine = False
-    print_list(would + unsure, log)
+    print_list(would + unsure, others, log)
     print(f"\n{counted(len(messages), 'message')} looked at in the inbox, from {counted(days, 'day')}. "
           f"{f'[{wanted.name}]' if wanted else 'The rules'} would act on {len(would):,}.")
+    show_files(read)
     if any(left.values()):
         print("Left alone: " + ", ".join(f"{number:,} {why}" for why, number in left.items() if number) + ".")
     print("Nothing was changed." + (f" `inbox apply --yes {keep(would, text)}` does this, in about "
@@ -132,8 +137,8 @@ def stays(message, entry, decision):
     return None
 
 
-def print_list(listed, log):
-    """By group, rule and sender, so that it can be summed up."""
+def print_list(listed, others, log):
+    """By group, rule and sender, so that it can be summed up. The `others` are left as they are, and have files."""
     groups = {title: [] for title in ('Would go to "Suspicious"', "Would be filtered", "Would go to a folder",
                                       "Would get a flag", "Unsure, so left alone")}
     suspicious, filtered, to_folder, flagged, unsure = groups.values()
@@ -143,18 +148,21 @@ def print_list(listed, log):
         by_outcome.get(decision.outcome, to_folder).append(line(
             message, f"[{clean(decision.rule.name)}]", shown(decision.why) if decision.why else "",
             f'→ "{decision.folder}"' if decision.outcome == KEEP else "", *marks(message),
-            "(taken back before)" if entry and entry.outcome == UNDONE else "", name=log.name(message)))
-    if listed:
+            "(taken back before)" if entry and entry.outcome == UNDONE else "",
+            f"({files(decision.files)})" if decision.files else "", name=log.name(message)))
+    if listed or others:
         print(f"\n{STRANGERS}")
     for title, lines in groups.items():
         show(title, lines)
+    show_others(others)
 
 
 def keep(would, text):
     """Save the list, in place of the one before. Gives its id."""
     found = {"at": store.written(store.now()), "rules": fingerprint(text), "messages": [
         {"account": message.account, "key": message.key, "received": store.written(message.received),
-         "subject": message.subject, "rule": decision.rule.name, "outcome": decision.outcome, "why": decision.why}
+         "subject": message.subject, "rule": decision.rule.name, "outcome": decision.outcome, "why": decision.why,
+         "files": decision.files}
         for message, decision in sorted(would, key=lambda both: both[0].received)]}
     id = fingerprint(json.dumps(found))[:6]
     store.replace(FILE, json.dumps({"id": id, **found}))
@@ -167,7 +175,9 @@ def kept():
         with open(store.path(FILE), encoding="utf-8") as f:
             found = json.load(f)
         return types.SimpleNamespace(id=found["id"], rules=found["rules"], messages=[
-            types.SimpleNamespace(**{**values, "received": store.when(values["received"])})
+            types.SimpleNamespace(**{
+                **values, "received": store.when(values["received"]),
+                "files": judge.Files(*values["files"]) if values.get("files") else None})  # 0.7.1 wrote none
             for values in found["messages"]])
     except (OSError, ValueError, KeyError, TypeError):
         return None
@@ -245,7 +255,8 @@ class Listed(run.Check):
         entry = self.log.of(one)
         if entry and entry.by_command:
             return "left alone", "you dealt with it since"
-        decision = sweep.Decision(one.outcome, next(rule for rule in self.rules if rule.name == one.rule), one.why)
+        decision = sweep.Decision(one.outcome, next(rule for rule in self.rules if rule.name == one.rule), one.why,
+                                  files=one.files)
         if entry and entry.moving:  # that was cut off. A new decision forgets the copy, so it goes, or it's what is due
             with run.moving(self.log, entry):
                 run.settle(self.mailbox, self.log, entry, back=entry.folder != decision.folder)

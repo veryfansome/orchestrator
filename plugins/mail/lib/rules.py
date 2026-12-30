@@ -4,7 +4,7 @@ import datetime
 import re
 
 import store
-from message import ADDRESS, in_brackets, normal
+from message import ADDRESS, in_brackets, normal, within
 
 ACTIONS = ("filter", "flag", "keep")
 MATCHES = ("from", "to", "list", "subject", "text")
@@ -15,6 +15,7 @@ SUSPECTS = "Suspicious"  # the folder for mail in which Claude found prompt inje
 HEADING = re.compile(r"##(?:\s+(.*))?")
 FIELD = re.compile(r"\s*-\s*(\w+)\s*:\s*(.*)")
 DOMAIN = re.compile(r"[\w-]+(?:\.[\w-]+)*\.[^\W\d_]{2,}")
+NOTE = re.compile(r"(?:people|orgs)/\S+\.md", re.I)
 QUOTED = re.compile(r'^["“]([^"“”]*)["”]$')
 AFTER = re.compile(r"([1-9]\d{0,2}) (hour|day)s?", re.I)
 DATED = re.compile(r"[\s*-]*review(?:\s+date)?[\s*]*:?[\s*]*(\d{4}[-/.].*)", re.I)  # also without the dash, or in bold
@@ -61,14 +62,13 @@ def fits(kind, value, message):
     if kind == "to":
         return any(fits_mailbox(value, normal(name), address) for name, address in message.to)
     if kind == "list":
-        return message.list_id == value or message.list_id.endswith("." + value)
+        return within(message.list_id, value)
     return has_phrase(message.normal_subject, value) or kind == "text" and has_phrase(message.normal_text, value)
 
 
 def fits_mailbox(value, name, address):
     if value.startswith("@"):
-        domain = address.rpartition("@")[2]
-        return domain == value[1:] or domain.endswith("." + value[1:])
+        return within(address.rpartition("@")[2], value[1:])
     return address == value if "@" in value else has_phrase(name, value)
 
 
@@ -167,6 +167,9 @@ def read_field(rule, word, value):
                 yield f'for everyone at a domain, write "@{value}"'
             elif "@" in value and ("*" in value or not ADDRESS.fullmatch("x" * value.startswith("@") + value)):
                 yield f'"{value}" is neither an address, nor "@" and a domain, nor a name'
+            elif NOTE.fullmatch(value):
+                yield (f'a rule can\'t name a note here; write the addresses that are saved in "{value}", a line for '
+                       "each")
         if word == "list" and "*" in value:
             yield f'"{value}" has a "*"; the end of an id is enough, such as "club.example" for "news.club.example"'
         rule.matches.setdefault(word, []).append(normal(value))

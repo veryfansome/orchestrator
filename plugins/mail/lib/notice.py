@@ -22,6 +22,7 @@ WEEK = 7  # days until a review comes up again
 REVIEW = "review "  # how the kind of a review begins
 SUSPICIOUS = "suspicious "  # how the kind of an email in "Suspicious" begins
 MANY = 3
+UNSAID = 20  # emails in a row
 FILE = "noticed.json"
 FOR_CLAUDE = "Tell the user in your next reply to them. The skill mail:manage says how to fix it."
 FOR_SUSPICIOUS = (
@@ -68,6 +69,9 @@ def troubles():
                    else about.get("error") or "the job doesn't run or doesn't finish")
             found.append((f"late {name}", f"Mail: {name} hasn't been checked since {day_and_time(last)} ({why}). New "
                           "mail stays in the inbox. Ask Claude to fix mail."))
+        if about.get("unsaid", 0) >= UNSAID:
+            found.append((f"unsaid {name}", f"Mail: the mail server of {name} no longer says whether senders are "
+                          'genuine, so most attachments stay closed. "inbox check" says more.'))
     judging = state["judging"]
     if judging.get("since") and now - store.when(judging["since"]) > LATE:
         found.append(("judging", f"Mail: {counted(judging['waiting'], 'message')} "

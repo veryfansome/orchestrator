@@ -15,7 +15,7 @@ from store import Trouble
 
 FILE = "mail.json"
 VALUES = ("account", "folder", "uid", "size", "key", "flagged", "answered", "deleted", "seen", "sender", "name",
-          "subject", "list_id", "to", "text", "attachments", "cut", "opened", "trouble")
+          "subject", "list_id", "to", "text", "attachments", "cut", "opened", "trouble", "confirms", "confirmed")
 
 
 class Mail:
@@ -32,13 +32,10 @@ def download(accounts, days, wanted):
     at = datetime.datetime.now(datetime.timezone.utc)
     since = at - datetime.timedelta(days=days)
     messages, remarks, complete = [], [], True
-    job_folders = [FILTERED, *Log().folders()]
     for account in accounts:
         try:
             with imap.connect(account) as mailbox:
-                there = {mailbox.named(folder) for folder in job_folders} - {None}
-                places = {INBOX: INBOX, TRASH: mailbox.trash, **{folder: folder for folder in sorted(there)}}
-                for place, folder in places.items():
+                for place, folder in places(mailbox).items():
                     for found in with_texts(mailbox, folder, since, wanted) if folder else ():
                         found.folder = place
                         messages.append(found)
@@ -48,6 +45,13 @@ def download(accounts, days, wanted):
             remarks.append(f"{account['name']}: {e}")
             complete = False
     return Mail(messages, at, remarks, complete)
+
+
+def places(mailbox):
+    """{what a message says it's in: the folder} of where new mail is by now: the inbox, the Trash, whose folder can be
+    None, and the folders that the job moved mail to."""
+    there = {mailbox.named(folder) for folder in (FILTERED, *Log().folders())} - {None}
+    return {INBOX: INBOX, TRASH: mailbox.trash, **{folder: folder for folder in sorted(there)}}
 
 
 def with_texts(mailbox, folder, since, wanted):
@@ -77,7 +81,7 @@ def origin(accounts):
     """What a copy depends on besides the days: the accounts, and the code that made these values of the mail."""
     with open(message.__file__, "rb") as f:
         reader = hashlib.sha256(f.read()).hexdigest()
-    return {"accounts": [[account[key] for key in ("name", "address", "host")] for account in accounts],
+    return {"accounts": [[account.get(key) for key in ("name", "address", "host", "confirms")] for account in accounts],
             "reader": reader}
 
 

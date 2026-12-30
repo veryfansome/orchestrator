@@ -191,9 +191,25 @@ class AttachmentTest(MailTest):
         output = self.inbox("try")
         self.assertIn(COPIED, output)
         self.assertEqual(subjects(group(output, FILTERED)), ["The menu"])
-        self.assertIn("\"an attachment wasn't read: the sender's address isn't in your notes\"",
-                      group(output, UNSURE)[0])
+        self.assertTrue(group(output, UNSURE)[0].endswith(
+            "  [Menus]  (0 of 1 files read: the address isn't in your notes or in the rule [Menus])"), output)
         self.assertEqual((self.server.commands, len(self.files())), ([], 3))
+
+    def test_a_copy_knows_whom_the_server_confirmed(self):
+        """So a file that stays closed isn't downloaded each time. With another name for the server, all is."""
+        self.write("rules.md", self.READING)
+        self.add("The menu", files=self.MENU)
+        self.add("A menu", files=self.MENU, lines="")
+        self.inbox("try")
+        self.server.commands.clear()
+        output = self.inbox("try")
+        self.assertIn(COPIED, output)
+        self.assertEqual((subjects(group(output, FILTERED)), subjects(group(output, UNSURE)), self.server.commands),
+                         (["The menu"], ["A menu"], []))
+        self.set_account(confirms="another.example")
+        output = self.inbox("try")
+        self.assertNotIn(COPIED, output)
+        self.assertEqual(subjects(group(output, UNSURE)), ["The menu", "A menu"])
 
     def test_a_file_that_is_there_is_not_given_once_the_sender_is_no_longer_known(self):
         self.write("rules.md", self.READING)
