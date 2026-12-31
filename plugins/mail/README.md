@@ -21,7 +21,7 @@ claude plugin install mail@orchestrator --scope local    # in this project
 |---|---|---|
 | Filtering in the background | The same | The same |
 | Changing and trying rules, applying them to older mail, single messages, asking why, undo | In any project | In that project, its subfolders and its worktrees. Elsewhere Claude doesn't know of the rules. If you have memory-extended there, it shows Claude a rule that [names a note](#rules) when that note changes |
-| Warnings that it stopped, word of [suspicious mail](#suspicious-mail), and rules that are [due for review](#review-dates) | In any session | In sessions of that project. They wait until there is one, and word of suspicious mail waits for up to 30 days, so it suits a project that is open most days |
+| Warnings that it stopped, word of [suspicious mail](#suspicious-mail) and of [addresses that aren't in your notes](#an-address-that-isnt-in-your-notes-yet), and rules that are [due for review](#review-dates) | In any session | In sessions of that project. They wait until there is one, and word of suspicious mail waits for up to 30 days, so it suits a project that is open most days |
 | Context | The skill's description is loaded in each session, and a small hook runs on each message | In that project alone |
 | Transcripts with senders and subjects | Spread over the projects where mail came up | Together in one project |
 
@@ -47,9 +47,9 @@ To correct a server, run `mail-init` again with the address and `--host`. For a 
 
 `inbox check` then says whether each account can be reached and what its server offers, whether Claude answers if a rule has a policy, and whether the rules can be read.
 
-It also says on how many of the newest 20 emails your mail server tells whether the sender is genuine, which [attachments](#attachments) depend on. It knows how iCloud and Gmail write that. For another server it looks for the name under which it does, and prints what to add to the account in `config.json`, such as `"confirms": "club.example"`. Add it when that name is your provider's. It's only for a server that writes its SPF result into `Authentication-Results`; [Limits](#limits) says why.
+It also says on how many of the newest 20 emails your mail server tells whether the sender is genuine. [Attachments](#attachments) depend on that, and so do [addresses that aren't in your notes yet](#an-address-that-isnt-in-your-notes-yet). It knows how iCloud and Gmail write that. For another server it looks for the name under which it does, and prints what to add to the account in `config.json`, such as `"confirms": "club.example"`. Add it when that name is your provider's. It's only for a server that writes its SPF result into `Authentication-Results`; [Limits](#limits) says why.
 
-And it names the folder that your provider marks for sent mail, or says that there is none or that it can't be read. [Attachments](#attachments) from someone you wrote to depend on that.
+And it names the folder that your provider marks for sent mail, or says that there is none or that it can't be read. Attachments from someone you wrote to depend on that, and so do addresses that aren't in your notes yet.
 
 When [trials](#try-them) show what you want, start the job, one account at a time if you like:
 
@@ -161,6 +161,36 @@ The notes are those of [memory-extended](../memory-extended/#people-and-orgs). W
 
 A change of a note counts for new mail, and `inbox apply` sorts [what is there already](#mail-that-is-already-there). When the note itself is gone, new mail stays in the inbox until the line is changed or the note is back.
 
+## An address that isn't in your notes yet
+
+Rules, files and Claude's judgement go by the addresses in your notes, and people write from others too. When the job finds one that may belong to someone there, a session tells you:
+
+```
+Mail: 1 address may belong to someone in your notes. Ask Claude about it.
+```
+
+Claude asks you whose it is, and saves it after your yes. The job itself writes nothing into your notes. `inbox status` has the rest:
+
+```
+May belong to someone in your notes (1)
+  "Dana Whitlock" <dana@lakeside-singers.example>  people/dana-whitlock.md has this name, which is the sender's word. By 2026-12-02 you had written to this address on 4 days.
+```
+
+An address is on that list once an email comes from it and these four hold:
+
+- **The sender has the name of a person or an org in your notes,** as in the heading of the note or in a line `- Name:`.
+- **Your mail server confirms the address,** as for [attachments](#attachments).
+- **You wrote to it on three days or more** in the two years before the email. Anyone can write under a name that you know, and a stranger can draw one answer.
+- **It's nowhere in your notes,** also not in a sentence.
+
+What happens then:
+
+- **You hear of each address once,** in the next session that you start or type in after the job has run. A session counts even when nobody looks, such as one that a script runs with `claude -p`. `inbox status` lists the address until it's in your notes.
+- **After a yes, mail from there counts as theirs:** for a rule that [names the note](#a-group-from-your-notes), for Claude, and for [attachments](#attachments). `inbox apply` sorts what such a rule now reaches. An email that Claude was already unsure about keeps that answer. Move or flag it [by itself](#one-message), or run `inbox try --fresh` and then `inbox apply`, which asks again about all judged mail of those days.
+- **After a no, Claude offers to write into the note that the address is someone else's.** What is in your notes isn't asked about again. When a saved address turns out to be someone else's, put such a sentence in place of its line `- Email:`. Without such a sentence the address stays in `inbox status`, or is back there with the next email.
+
+This needs the notes of [memory-extended](../memory-extended/#people-and-orgs), a started job, a mail server that confirms senders, and a folder marked for sent mail. `inbox check` says whether yours has both. [Limits](#limits) has what the list misses, and who can get onto it.
+
 ## Review dates
 
 A rule can hold something that ends or changes at a time you know, such as the studio where a choir rehearses this season. Write into the rule when to look at it again and what to do then, or tell Claude to:
@@ -231,7 +261,7 @@ With a changed copy it shows the lines that differ and the messages that would e
 
 A trial changes nothing, neither in a mailbox nor for the job. When you change a rule, mail that was handled before stays where it is until you [have the rules applied to it](#mail-that-is-already-there).
 
-Claude's answers are saved, so trying again asks only what it hasn't answered yet: about new messages, and where a rule's name, `Do`, `Folder` or policy changed, a message reaches it for the first time, or Claude gets the attachments for the first time. Whether attachments may be opened is asked again when you save the sender's address or change the note that has it. Otherwise, a note that you add on someone counts for mail that hasn't been judged yet, unless you use `--fresh`.
+Claude's answers are saved, so trying again asks only what it hasn't answered yet: about new messages, and where a rule's name, `Do`, `Folder` or policy changed, a message reaches it for the first time, or Claude gets the attachments for the first time. Whether attachments may be opened is asked again when you save the sender's address or change the note that has it. An email whose sender your mail server couldn't confirm is asked about again once its address is saved. Otherwise, a note that you add on someone counts for mail that hasn't been judged yet, unless you use `--fresh`.
 
 When you tell Claude to change a rule, it writes a draft, tries it, and shows you both before it changes `rules.md`.
 
@@ -242,11 +272,12 @@ When you tell Claude to change a rule, it writes a draft, tries it, and shows yo
 - **Moving is copying, looking for the copy, and then removing the original.** So when something is cut off, the message is in both folders at worst, and the next run finishes it. It keeps its date and stays unread.
 - **Nothing empties `Filtered` or `Suspicious`** but you.
 - **What can't be read, judged or moved stays in the inbox.** After three tries the job leaves it alone. When Claude can't be reached or there is more than a minute of judging to do, the rest waits for the next run.
+- **At the end it looks for [addresses that aren't in your notes yet](#an-address-that-isnt-in-your-notes-yet).** When a new email has a name from your notes and a confirmed address that isn't there, it reads your folder for sent mail. No mail waits for that, and when the folder can't be read, the next email from there is another chance.
 
 To put a message back, drag it to the inbox in your mail app. The job leaves it there. For more than a few, and to see what was done:
 
 ```
-inbox status                                     # 30 days: by rule or command, what is suspicious or unsure, what waits, what you put back
+inbox status                                     # 30 days: by rule or command, what is suspicious or unsure, what waits, what you put back, and addresses that may belong to someone in your notes
 inbox log                                        # each message with its number, what was done and why
 inbox log --outcome suspicious                   # what went to Suspicious, and what was found
 inbox log 214                                    # all that happened to one
@@ -334,7 +365,7 @@ Counted 2027-01-09 06:10 in "icloud", from the mail since 2026-10-11. What came 
 
 If an account hasn't been checked for six hours, if messages have waited that long for Claude, if three were given up in a day, or if the job runs an older version than your clone has on `main`, Claude Code says so in the next session that you start or type in, once a day in each. Ask Claude to fix it, or run `inbox status` and `inbox check`.
 
-The same goes for a mail server that has said nothing about the sender of the last 20 new emails, not counting those from your own domain or your provider's, while a rule reads [attachments](#attachments). Most of these stay closed then, and the rest goes on as before. `inbox check` looks for the name that the server uses now.
+The same goes for a mail server that has said nothing about the sender of the last 20 new emails, not counting those from your own domain or your provider's, while a rule reads [attachments](#attachments). Most of these stay closed then, and no new address is brought up. Mail is sorted as before. `inbox check` looks for the name that the server uses now.
 
 After a refused password, the job tries again once an hour. With a new password in the keychain, `mail-init --start` has it go on at once.
 
@@ -342,7 +373,7 @@ A session that nobody types in shows nothing. To hear of it there, leave a loop 
 
 ## What Claude gets
 
-If no rule has a policy, nothing goes to Claude. Otherwise, for each message that reaches a rule with one, `inbox try`, `inbox apply` and the job start `claude -p`, without tools, with that rule, the message, and your notes on people and orgs if you use [memory-extended](../memory-extended/). Of the message it gets the sender, the recipients, the date, the subject, the names of attachments and the first 15,000 characters of the text. What is in images and attachments stays out, unless a rule has [`Attachments: read`](#attachments). Before it gets any, Claude is asked about the email by itself, with what makes the address known, such as the day on which you last wrote to it, the note that has the address, and the days, subjects and names of attachments of up to five earlier emails from there. Claude can only pick one of the rule's own answers, or say that the rule isn't about the message, that it's unsure, or that the message has [prompt injection](#suspicious-mail). About attachments it can say that they may be opened, or that they stay closed.
+If no rule has a policy, nothing goes to Claude. Otherwise, for each message that reaches a rule with one, `inbox try`, `inbox apply` and the job start `claude -p`, without tools, with that rule, the message, and your notes on people and orgs if you use [memory-extended](../memory-extended/). Of the message it gets the sender, the recipients, the date, the subject, the names of attachments and the first 15,000 characters of the text. What is in images and attachments stays out, unless a rule has [`Attachments: read`](#attachments). Before it gets any, Claude is asked about the email by itself, with what makes the address known, such as the day on which you last wrote to it, the note that has the address, and the days, subjects and names of attachments of up to five earlier emails from there. When the sender's address is saved in a note and your mail server couldn't confirm that the email is from there, Claude is told so, and takes it for one of which only the name is in your notes. When the server says nothing on that, Claude isn't told. Claude can only pick one of the rule's own answers, or say that the rule isn't about the message, that it's unsure, or that the message has [prompt injection](#suspicious-mail). About attachments it can say that they may be opened, or that they stay closed.
 
 This counts towards your plan's usage, at less than a cent per message without attachments at list price when the notes are short. The model is a line in `config.json`.
 
@@ -360,7 +391,7 @@ To send less, put plain rules above the policies, and leave out the last rule wi
 ├── answers.jsonl   what Claude answered and why, by a hash of the question; can be deleted
 ├── apply.json      what `inbox apply` listed last, until it's done
 ├── log.jsonl       what was done with each message and why
-├── state.json      when each account was last checked, what is wrong, for how many emails its server said nothing on the sender, and what went to Suspicious
+├── state.json      when each account was last checked, what is wrong, for how many emails its server said nothing on the sender, what went to Suspicious, and which addresses may belong to someone in your notes
 ├── noticed.json    which session was told of what
 ├── job.err         what the last run printed when something was wrong
 ├── lock            so that a run, an undo and other commands don't meet
@@ -368,14 +399,14 @@ To send less, put plain rules above the policies, and leave out the last rule wi
 ~/Library/LaunchAgents/io.github.veryfansome.orchestrator.mail.plist
 ```
 
-The passwords are in the login keychain, under `orchestrator-mail`. `mail.json` has the senders, recipients, subjects, texts and names of attachments of the days you last tried rules on, in plain text that only your user account can read, and for a rule with [`Attachments: read`](#attachments) the PDFs and images from addresses that you know, also those that Claude left closed. Where such a rule needed to know it, it also has the days on which you wrote to the sender. It stays until the next download replaces it or you delete it, and backups such as Time Machine include it. `senders.json` has for each email of 90 days its sender, time, folder and rule, and whether you read, answered, flagged or moved it, without its subject and text. What it has of an account that you took out goes with the next count. Delete the file when another address takes over the name of an account. `log.jsonl` keeps the sender and the subject of each message, what became of its files for a rule that reads them, with what Claude said of them, and for new mail from a confirmed sender the names of up to ten attachments. It doesn't keep the text. Undo and `inbox status` go by it, so what you delete there can't be undone, unless [history](../history/) has an earlier version. `apply.json` has the subjects of what was listed. Claude's reasons in these files can mention what a message was about, and what `inbox` prints in a conversation is in that session's transcript.
+The passwords are in the login keychain, under `orchestrator-mail`. `mail.json` has the senders, recipients, subjects, texts and names of attachments of the days you last tried rules on, in plain text that only your user account can read, and for a rule with [`Attachments: read`](#attachments) the PDFs and images from addresses that you know, also those that Claude left closed. Where such a rule needed to know it, it also has the days on which you wrote to the sender. It stays until the next download replaces it or you delete it, and backups such as Time Machine include it. `senders.json` has for each email of 90 days its sender, time, folder and rule, and whether you read, answered, flagged or moved it, without its subject and text. What it has of an account that you took out goes with the next count. Delete the file when another address takes over the name of an account. `log.jsonl` keeps the sender and the subject of each message, what became of its files for a rule that reads them, with what Claude said of them, and for new mail from a confirmed sender the names of up to ten attachments. It doesn't keep the text. Undo and `inbox status` go by it, so what you delete there can't be undone, unless [history](../history/) has an earlier version. `state.json` has the addresses that may belong to someone in your notes, each with the sender's name, on how many days you had written to it and when last, until they're in your notes. `noticed.json` has those that you were told of. `apply.json` has the subjects of what was listed. Claude's reasons in these files can mention what a message was about, and what `inbox` prints in a conversation is in that session's transcript.
 
 With [history](../history/), earlier versions of `rules.md`, drafts, `config.json` and `log.jsonl` are kept, also of what you delete, and can be put back. The texts of mail aren't.
 
 ## Limits
 
 - Whatever runs as you can read the passwords from the keychain and the mail in `mail.json`, Claude's sessions included. The skill tells Claude not to open that file, and no code enforces it. An app-specific password can be revoked and isn't the one of your account.
-- That Claude waits for your yes before it changes `rules.md`, applies rules to mail that is there, moves or flags a message, or undoes many things at once is an instruction to it. No code enforces it. `inbox apply --yes` needs the number of a list, but Claude sees that as soon as it's printed.
+- That Claude waits for your yes before it changes `rules.md`, saves an address that the job found, applies rules to mail that is there, moves or flags a message, or undoes many things at once is an instruction to it. No code enforces it. `inbox apply --yes` needs the number of a list, but Claude sees that as soon as it's printed.
 - What is due for [review](#review-dates) is shown with the rule's name and what you wrote, also when others see your screen.
 - Outside auto mode, Claude Code asks before a draft is written or tried. To stop that for trials, add `Bash(inbox try *)` under `/permissions`. `Bash(inbox find *)`, `Bash(inbox senders *)`, `Bash(inbox log *)` and `Bash(inbox status)` change nothing either. `inbox apply`, `move`, `flag`, `undo` and `run` change mailboxes, so leave them out.
 - The job runs while you're logged in. When the Mac was off or asleep for more than six hours, a session that opens before the first run says so once.
@@ -393,10 +424,11 @@ With [history](../history/), earlier versions of `rules.md`, drafts, `config.jso
 - `inbox status` doesn't know of a message that you put back and deleted before you ran it.
 - The log knows an account by its name in `config.json`. With another name, mail since its start would be handled again.
 - A policy is about one message. "Until a newer one arrives" can't be judged.
-- Senders can be forged, so a flag means "look at this" and not "this is genuine". Before an [attachment](#attachments) is opened, the sender is checked, by what your mail server says. That is about the domain of the address and not about the person: someone else who can send from that domain passes, and so does whoever has got into the mail account of someone you know. Claude can notice that when it looks at the email first, and it can miss it. It has no tools when it gets a file, so their file can sway how that message is sorted and what the reason says.
+- Senders can be forged, so a flag means "look at this" and not "this is genuine". When your mail server couldn't confirm an address that is saved in your notes, Claude is told so, and before an [attachment](#attachments) is opened, the sender is checked, by what your mail server says. That is about the domain of the address and not about the person: someone else who can send from that domain passes, and so does whoever has got into the mail account of someone you know. Claude can notice that when it looks at the email first, and it can miss it. It has no tools when it gets a file, so their file can sway how that message is sorted and what the reason says.
 - Whom you wrote to is known from the folder for sent mail of the account that an email came to. What you sent from another account, or with an app that keeps it elsewhere, isn't seen. What is in there without your doing counts too, such as an automatic reply or the answer to an invitation. And someone you answered once is known for two years. Claude is told that it was on one day.
-- Where the mail server writes nothing on senders into the emails, attachments stay closed. `confirms` is only for a server that writes its SPF result into `Authentication-Results`. With another one, a sender can add the missing line and pass for someone else, unless the server deletes such lines.
-- Mail that comes through a mailing list, such as a Google Group, often isn't confirmed, since the list sends it on under its own name. Its attachments stay closed then.
+- [An address that may belong to someone in your notes](#an-address-that-isnt-in-your-notes-yet) is noticed when the sender's name has the same words as a name in the note, whatever their case and accents. "Whitlock, Dana" and "Dana W." are missed, unless the note has that in a line `- Name:`. An address with other letters than a to z is left out, since some look the same. The question whose it is can also be about a stranger: about one who keeps up a pretence until you have written to them on three days, or about someone you write to who takes the name of another. After a yes, their mail counts as that person's, for rules, notes and files. So does mail from an address that several people use, such as an office or a support desk. Save such an address in the note on the org, or not at all.
+- Where the mail server writes nothing on senders into the emails, attachments stay closed, and no address is brought up. `confirms` is only for a server that writes its SPF result into `Authentication-Results`. With another one, a sender can add the missing line and pass for someone else, unless the server deletes such lines.
+- Mail that comes through a mailing list, such as a Google Group, often isn't confirmed, since the list sends it on under its own name. Its attachments stay closed then. And when the answer depends on who wrote it, Claude can be unsure about a friend's email that comes that way, though their address is saved.
 - Mail between iCloud accounts comes without that line, and counts as confirmed when your account is there too. iCloud refuses to send with an address that isn't the sender's own, which was tried with one made-up address. It also rests on iCloud writing its lines on each email from outside: if it leaves them out, a forged iCloud address passes too.
 - Phrases are found between spaces and punctuation, so not inside a Chinese or Japanese sentence.
 - Rules leave Junk alone, and `inbox senders` counts senders and dates there. Where no folder is marked as the Trash, `inbox check` says so and trials go without it.

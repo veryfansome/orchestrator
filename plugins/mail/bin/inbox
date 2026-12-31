@@ -10,15 +10,17 @@ and try changes on recent mail.
   inbox senders [<sender>...]                    what became of the mail of senders, or which are worth a look
   inbox move <message>... --to <folder>          move messages to a folder that is there, to `inbox` or to `trash`
   inbox flag <message>... [--off]                set the flag of messages, or take it off
-  inbox status                                   what was done in 30 days, what waits and what is wrong
+  inbox status                                   what was done in 30 days, what waits and what is wrong, and which
+                                                 addresses may belong to someone in your notes
   inbox log [<id>] [--rule <name>] [--outcome <outcome>] [--days <n>]
                                                  what was done with each message and why
   inbox undo <id>...                             take back what was done last with messages
   inbox undo --since <date> [--rule <name>]      take back what the rules did since then
   inbox undo --list <list> [--rule <name>]       take back what `inbox apply` did for a list
   inbox run                                      apply the rules to new mail now, as the job does every ten minutes
-  inbox notice                                   what is wrong, what went to "Suspicious", and which rules are due for
-                                                 review; with --hook, as Claude Code's hooks want it
+  inbox notice                                   what is wrong, what went to "Suspicious", which rules are due for
+                                                 review, and how many addresses may belong to someone in your notes;
+                                                 with --hook, as Claude Code's hooks want it
 
 `mail-init --start` starts the job. The first trial downloads the mail, and later ones run on that copy. With
 --download it's downloaded again, and with --fresh Claude is asked again. A <message> is the number that the log has
@@ -142,7 +144,8 @@ def confirms(mailbox, account):
         if known and not newest:
             return f"no email of the last {DAYS} days to tell by"
         number, of = sum(message.confirmed is not None for message in newest), counted(len(newest), "email")
-        said = f"on {number} of the newest {of}" if known else "not known of this server, so attachments stay closed"
+        said = (f"on {number} of the newest {of}" if known else
+                "not known of this server, so attachments stay closed and no address is brought up")
         if known and 2 * number >= len(newest):
             return said
         if len(newest) < notice.UNSAID or len({message.domain for message in newest}) < 5:
@@ -431,7 +434,8 @@ def main():
     flagging = commands.add_parser("flag", help="set the flag of messages, or take it off")
     flagging.add_argument("messages", nargs="+", type=a_message, metavar="message", help="its number or name")
     flagging.add_argument("--off", action="store_true", help="take it off")
-    commands.add_parser("status", help="what was done in 30 days, what waits and what is wrong")
+    commands.add_parser("status", help="what was done in 30 days, what waits and what is wrong, and which addresses "
+                        "may belong to someone in your notes")
     reading = commands.add_parser("log", help="what was done with each message and why")
     reading.add_argument("id", nargs="?", type=int, help="a message, by its number: each thing that happened to it")
     reading.add_argument("--rule", help="the messages that this rule decided")
@@ -446,8 +450,9 @@ def main():
     undoing.add_argument("--rule", help="with --since or --list, what this rule decided")
     undoing.add_argument("--yes", action="store_true", help="with --since or --list, do it")
     commands.add_parser("run", help="apply the rules to new mail now, as the job does every ten minutes")
-    noticing = commands.add_parser("notice", help='what is wrong, what went to "Suspicious", and which rules are due '
-                                   "for review, as sessions in Claude Code are told")
+    noticing = commands.add_parser("notice", help='what is wrong, what went to "Suspicious", which rules are due for '
+                                   "review, and how many addresses may belong to someone in your notes, as sessions in "
+                                   "Claude Code are told")
     noticing.add_argument("--hook", action="store_true", help="for the hooks, which give the session on stdin")
     args = parser.parse_args()
     if args.command == "undo" and bool(args.ids) + bool(args.since) + bool(args.list) != 1:

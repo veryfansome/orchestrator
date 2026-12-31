@@ -1,5 +1,6 @@
-"""The user's notes on people and orgs, as memory-extended keeps them: their text for Claude, the addresses in them, and
-which of these a mail rule means that names a note. Without that plugin there are none."""
+"""The user's notes on people and orgs, as memory-extended keeps them: their text for Claude, the addresses in them,
+which of these a mail rule means that names a note, and whose an address may be that isn't in them. Without that plugin
+there are none."""
 import collections
 import glob
 import os
@@ -56,7 +57,7 @@ def is_former(labels):
 
 
 def compared(name):
-    """The name of an org as it is compared: its words, without case, accents and what is between them."""
+    """The name of a person or an org as it is compared: its words, without case, accents and what is between them."""
     name = unicodedata.normalize("NFKD", name.replace("\u2019", "'"))
     name = "".join(c for c in name if unicodedata.category(c)[0] != "M")
     return " ".join(ENDING.sub("", word).lower() for word in WORD.findall(name))
@@ -69,6 +70,15 @@ def names_and_orgs(text):
     for org, name, labels in CALLED.findall(above_notes(text)):
         (names if not org else left if is_former(labels) else orgs).add(compared(name))
     return names - {""}, orgs - left
+
+
+def whose(notes, name, address):
+    """The notes on whoever has this name, when the address is nowhere in the notes, also not in a sentence. One that is
+    there was settled before, as someone's or as not theirs."""
+    there = re.compile(rf"(?<![\w.+-]){re.escape(address)}(?![\w-]|\.\w)", re.I)
+    if any(there.search(text) for text in notes.values()):
+        return []
+    return [file for file, text in notes.items() if compared(name) in names_and_orgs(text)[0]]
 
 
 def stands_for(notes, file, own=()):

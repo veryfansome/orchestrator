@@ -4,6 +4,8 @@ import json
 import re
 import time
 import types
+import unittest
+from unittest import mock
 
 from fake_imap import ICLOUD, server_lines
 from home import NEVER, PASSWORD, PDF, MailTest, ago, email
@@ -1042,3 +1044,134 @@ class SuspiciousTest(RunTest):
         self.write("log.jsonl", "".join(json.dumps(line) + "\n" for line in lines))
         self.apply()
         self.assertEqual(self.listed(), [f"{id} {moved[id]}" for id in (ids[0], ids[2])])
+
+
+class UnsavedTest(unittest.TestCase):
+    """Which addresses may belong to someone in the notes, by new mail and by what is listed already."""
+    ADDRESS, OLD = "dana@lakeside-singers.example", "dana@old.example"
+    NOTES = {"people/dana-whitlock.md": f"# Dana Whitlock\n\n- Email: {OLD} (former)\n"}
+    DAYS = ["2026-11-03", "2026-11-20", "2026-12-02"]
+    LISTED = {"address": ADDRESS, "name": "Dana Whitlock", "days": 3, "last": "2026-12-02"}
+
+    def check(self, *addresses, days=(), name="Dana Whitlock", confirmed=True):
+        """The check of an account to which these addresses wrote, and what its Sent folder says of each."""
+        return types.SimpleNamespace(past=mock.Mock(**{"wrote.return_value": days}), came=[
+            types.SimpleNamespace(sender=address, name=name, confirmed=confirmed) for address in addresses])
+
+    def test_what_has_to_hold(self):
+        """Sent is read when the rest does, since that can take a while."""
+        for address, days, more, listed, looks in [
+                (self.ADDRESS, self.DAYS, {}, True, 1), (self.ADDRESS, self.DAYS, {"confirmed": "iCloud"}, True, 1),
+                (self.ADDRESS, self.DAYS, {"confirmed": False}, False, 0),
+                (self.ADDRESS, self.DAYS, {"confirmed": None}, False, 0),
+                (self.ADDRESS, self.DAYS[1:], {}, False, 1), (self.ADDRESS, [], {}, False, 1),
+                (self.ADDRESS, None, {}, False, 1),  # it can't be read
+                ("you@example.com", self.DAYS, {}, False, 0),
+                ("d\u0430na@lakeside-singers.example", self.DAYS, {}, False, 0),  # a Cyrillic letter
+                (self.ADDRESS, self.DAYS, {"name": "Dana"}, False, 0), (self.OLD, self.DAYS, {}, False, 0)]:
+            check = self.check(address, days=days, **more)
+            with self.subTest(address, days=days, **more):
+                self.assertEqual(run.unsaved([], [check], self.NOTES, ["you@example.com"]), [self.LISTED] * listed)
+                self.assertEqual(check.past.wrote.call_args_list, [mock.call(*check.came)] * looks)
+
+    def test_what_is_listed_is_not_looked_up_again(self):
+        """It keeps its numbers, and stays until the notes say whose it is or have nobody with that name."""
+        before = {**self.LISTED, "days": 7, "last": "2026-12-20"}
+        check = self.check(self.ADDRESS, self.ADDRESS, days=self.DAYS)
+        self.assertEqual(run.unsaved([before], [check], self.NOTES, []), [before])
+        self.assertEqual(check.past.wrote.call_count, 0)
+        self.assertEqual(run.unsaved([], [check], self.NOTES, []), [self.LISTED])
+        self.assertEqual(check.past.wrote.call_count, 1)
+        text = self.NOTES["people/dana-whitlock.md"]
+        for notes in ({"people/dana-whitlock.md": f"{text}- Email: {self.ADDRESS}\n"}, {}, {
+                **self.NOTES, "people/tobias-lind.md": f"# Tobias Lind\n\n## Notes\n- {self.ADDRESS} is his\n"}):
+            self.assertEqual(run.unsaved([before], [check], notes, []), [])
+
+    def test_each_account_has_its_own_sent_folder(self):
+        first, second = self.check("a@example.org", days=self.DAYS), self.check("b@example.org", days=["2026-12-02"])
+        self.assertEqual([one["address"] for one in run.unsaved([], [first, second], self.NOTES, [])], ["a@example.org"])
+        self.assertEqual([one["address"] for one in run.unsaved([], [second, first], self.NOTES, [])], ["a@example.org"])
+
+
+class OfferTest(RunTest):
+    """The same in a run, for mail from someone to whom the user wrote on three days."""
+    DANA = "Dana Whitlock <dana@lakeside-singers.example>"
+
+    def setUp(self):
+        super().setUp()
+        self.server.lay_out(ICLOUD)
+        self.note("people/dana-whitlock.md", "- Name: Dana Whitlock")
+        for days in (30, 20, 10):
+            self.server.send(self.DANA, ago(24 * days))
+        self.listed = {"address": "dana@lakeside-singers.example", "name": "Dana Whitlock", "days": 3,
+                       "last": f"{ago(240):%Y-%m-%d}"}
+
+    def written(self):
+        return json.loads((self.store / "state.json").read_text())
+
+    def opened(self):
+        """The folders that were opened to read, in order."""
+        return [command.partition(" ")[2].strip('"') for command in self.commands("EXAMINE")]
+
+    def test_sent_is_opened_after_the_mail_of_each_account(self):
+        self.serve("work", "you").lay_out(ICLOUD)
+        self.start()
+        for days in (30, 20, 10):
+            self.server.send(self.DANA, ago(24 * days))
+        self.add("Hello", sender=self.DANA)
+        self.apply()
+        self.assertEqual(self.written()["addresses"], [self.listed])
+        self.assertEqual(self.opened()[-1], "Sent Messages")
+        self.assertEqual((self.opened().count("Sent Messages"), self.opened().count("INBOX") > 1), (1, True))
+        self.add("Hello again", sender=self.DANA, hours=0)
+        self.apply()
+        self.assertEqual((self.written()["addresses"], self.opened().count("Sent Messages")), ([self.listed], 1))
+
+    def test_sent_is_not_opened_when_there_is_nobody_to_ask_about(self):
+        """Each sender is saved, or there are no notes."""
+        note = self.note("people/dana-whitlock.md", "- Name: Dana Whitlock", "- Email: dana@lakeside-singers.example")
+        for subject in ("Hello", "Hello again"):
+            self.add(subject, sender=self.DANA, hours=0)
+            self.apply()
+            self.assertEqual((self.last(subject)["outcome"], self.written()["addresses"], self.opened().count(
+                "Sent Messages")), ("keep", [], 0))
+            note.unlink(missing_ok=True)
+
+    def test_an_address_of_an_account_that_is_not_started_is_the_users(self):
+        self.serve("work", "you").lay_out(ICLOUD)
+        self.start("you")
+        self.set_account(address="Work@Example.com")
+        for days in (30, 20, 10):
+            self.server.send("work@example.com", ago(24 * days))
+        self.add("Hello", sender="Dana Whitlock <work@example.com>")
+        self.apply()
+        self.assertEqual((self.written()["addresses"], self.last("Hello")["outcome"]), ([], "keep"))
+
+    def test_when_sent_cannot_be_read(self):
+        """No mail waits for it, and the next email of that sender is another chance."""
+        self.server.happens["EXAMINE"] = lambda folder: "NO not now" if "Sent" in folder else None
+        self.add("Winter sale", sender=self.DANA)
+        self.apply()
+        state = self.state()
+        self.assertEqual((self.there("Filtered"), state["error"], state["checked"]), (["Winter sale"], None, state["tried"]))
+        self.assertEqual((self.written()["addresses"], self.opened().count("Sent Messages")), ([], 1))
+        self.server.happens.clear()
+        self.apply()
+        self.assertEqual((self.written()["addresses"], self.opened().count("Sent Messages")), ([], 1))
+        self.add("Hello", sender=self.DANA, hours=0)
+        self.apply()
+        self.assertEqual(self.written()["addresses"], [self.listed])
+
+    def test_a_run_that_ends_there_has_saved_the_rest(self):
+        """The email went to "Suspicious", which says nothing on whose the address is."""
+        self.write("rules.md", FLAGS_NEWS)
+        self.claude(["", "suspicious"])
+        self.add("Good news", sender=self.DANA)
+        self.killed_at("EXAMINE", "run", after='EXAMINE "Sent Messages"')
+        state = self.written()
+        self.assertEqual((len(state["suspicious"]), state["addresses"]), (1, []))
+        self.assertEqual((self.there("Suspicious"), "checked" in self.state()), (["Good news"], True))
+        self.add("More news", sender=self.DANA, hours=0)
+        self.apply()
+        state = self.written()
+        self.assertEqual((len(state["suspicious"]), state["addresses"]), (2, [self.listed]))

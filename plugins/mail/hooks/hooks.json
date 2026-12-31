@@ -1,5 +1,5 @@
 {
-  "description": "Says in a session that a rule is due for review, and once an account is started, that emails went to Suspicious and that mail isn't handled as it should be.",
+  "description": "Says in a session that a rule is due for review, and once an account is started, that emails went to Suspicious, that an address may belong to someone in the user's notes, and that mail isn't handled as it should be.",
   "hooks": {
     "SessionStart": [
       {

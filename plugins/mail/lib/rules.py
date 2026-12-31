@@ -87,7 +87,7 @@ def read(path, name):
 
 def saved_notes():
     """What `parse` and `read_field` need for a line that names a note: the notes, and the addresses of the accounts, by
-    which the user's own note is known."""
+    which the user's own note is known. The job goes by them too."""
     return notes.read(), [account["address"].casefold() for account in store.config()["accounts"]]
 
 

@@ -327,7 +327,7 @@ class ServerTest(MailTest):
 
 class ConfirmsTest(MailTest):
     """What `inbox check` says on how the server confirms senders, by its newest 20 emails."""
-    UNKNOWN = "not known of this server, so attachments stay closed. "
+    UNKNOWN = "not known of this server, so attachments stay closed and no address is brought up. "
     TOO_FEW = "No name says it on nine in ten of {}, so look again after more mail"
 
     def setUp(self):
