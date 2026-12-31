@@ -3,6 +3,7 @@ import contextlib
 import datetime
 import re
 
+import notes
 import store
 from message import ADDRESS, in_brackets, normal, within
 
@@ -15,7 +16,7 @@ SUSPECTS = "Suspicious"  # the folder for mail in which Claude found prompt inje
 HEADING = re.compile(r"##(?:\s+(.*))?")
 FIELD = re.compile(r"\s*-\s*(\w+)\s*:\s*(.*)")
 DOMAIN = re.compile(r"[\w-]+(?:\.[\w-]+)*\.[^\W\d_]{2,}")
-NOTE = re.compile(r"(?:people|orgs)/\S+\.md", re.I)
+NOTE = re.compile(r"\b(?:people|orgs)/.*\.md\b", re.I)  # a From or To with this is meant to be a note, not a name
 QUOTED = re.compile(r'^["“]([^"“”]*)["”]$')
 AFTER = re.compile(r"([1-9]\d{0,2}) (hour|day)s?", re.I)
 DATED = re.compile(r"[\s*-]*review(?:\s+date)?[\s*]*:?[\s*]*(\d{4}[-/.].*)", re.I)  # also without the dash, or in bold
@@ -25,13 +26,13 @@ FOLDER = re.compile(r"[\w -]+", re.A)  # IMAP writes other letters in a code of 
 
 class Rule:
     """`matches` has the values of each kind of match line, `do` the actions, `after` a time such as "1 day", `folder`
-    the one for what the rule keeps, `attachments` whether Claude is to read them, and `reviews` pairs as `read_review`
-    gives them."""
+    the one for what the rule keeps, `attachments` whether Claude is to read them, `reviews` pairs as `read_review`
+    gives them, and `notes` what `notes.stands_for` gives by the file of each note that the rule names."""
 
     def __init__(self, name, line):
         self.name, self.line = name, line
         self.matches, self.do, self.after, self.folder, self.policy = {}, (), None, None, ""
-        self.attachments, self.reviews = False, []
+        self.attachments, self.reviews, self.notes = False, [], {}
 
     def fits(self, message):
         return all(any(fits(kind, value, message) for value in values) for kind, values in self.matches.items())
@@ -80,8 +81,14 @@ def read(path, name):
     except (OSError, ValueError) as e:
         reason = e.strerror if isinstance(e, OSError) else "it isn't UTF-8 text"
         return None, [], [f"{name} can't be read: {reason} ({path})"]
-    found, errors = parse(text)
+    found, errors = parse(text, *saved_notes())
     return text, found, [f"{name}, line {line}: {error}" for line, error in errors]
+
+
+def saved_notes():
+    """What `parse` and `read_field` need for a line that names a note: the notes, and the addresses of the accounts, by
+    which the user's own note is known."""
+    return notes.read(), [account["address"].casefold() for account in store.config()["accounts"]]
 
 
 def current():
@@ -91,9 +98,10 @@ def current():
     return text, found, problems or ([] if found else ["rules.md has no rule"])
 
 
-def parse(text):
+def parse(text, saved=None, own=()):
     """(rules, errors), where an error is (line number, what is wrong). With an error there are no rules,
-    because a rule left out could be the exception that protects something."""
+    because a rule left out could be the exception that protects something. Without the `saved` notes, a line that names
+    one is an error."""
     rules, errors, policies = [], [], []
     for number, line in enumerate(text.split("\n"), 1):
         heading, field, dated = (kind.fullmatch(line.rstrip()) for kind in (HEADING, FIELD, DATED))
@@ -115,7 +123,8 @@ def parse(text):
         elif field and not policies[-1] and field[1].lower() == "review":
             rules[-1].reviews.append(read_review(field[2]))
         elif field and not policies[-1]:
-            errors += [(number, error) for error in read_field(rules[-1], field[1].lower(), field[2].strip())]
+            errors += [(number, error)
+                       for error in read_field(rules[-1], field[1].lower(), field[2].strip(), saved, own)]
         else:
             if field and field[1].lower() in FIELDS:
                 errors.append((number, f'"{field[1]}" is below the policy; move it up to the other fields'))
@@ -126,7 +135,7 @@ def parse(text):
     return ([] if errors else rules), sorted(errors)
 
 
-def read_field(rule, word, value):
+def read_field(rule, word, value, saved=None, own=()):
     """Put a field into the rule, and yield what is wrong with it."""
     if word in MATCHES or word == "folder":
         value = QUOTED.sub(r"\1", value).strip()
@@ -161,18 +170,38 @@ def read_field(rule, word, value):
         rule.attachments = value.lower() == "read"
         if not rule.attachments:
             yield f'"Attachments" can\'t be "{value}"; write "Attachments: read", or leave the line out'
+    elif word in ("from", "to") and NOTE.search(value):
+        # The kind of line is there whatever the note has, or a rule with a Subject too would fit mail from anyone.
+        meant, file = rule.matches.setdefault(word, []), note(value, saved)
+        if file:
+            rule.notes[file] = notes.stands_for(saved, file, own)
+            meant += rule.notes[file][0]
+        else:
+            yield (f'there is no note "{value}"; name one that is there, or write the addresses, each on a line of its '
+                   "own")
     elif word in MATCHES:
         if word in ("from", "to"):
             if DOMAIN.fullmatch(value):
                 yield f'for everyone at a domain, write "@{value}"'
             elif "@" in value and ("*" in value or not ADDRESS.fullmatch("x" * value.startswith("@") + value)):
                 yield f'"{value}" is neither an address, nor "@" and a domain, nor a name'
-            elif NOTE.fullmatch(value):
-                yield (f'a rule can\'t name a note here; write the addresses that are saved in "{value}", a line for '
-                       "each")
+            elif note(value + ".md", saved):
+                yield f'for the addresses in that note, write "{value}.md"'
         if word == "list" and "*" in value:
             yield f'"{value}" has a "*"; the end of an id is enough, such as "club.example" for "news.club.example"'
         rule.matches.setdefault(word, []).append(normal(value))
+
+
+def note(value, saved):
+    """The file of the saved note that a value names, or None."""
+    return next((file for file in saved or () if normal(file) == normal(value)), None)
+
+
+def covers(found):
+    """A line for each note that these rules name: how many addresses it stands for, and which members have none."""
+    return [f"[{rule.name}] " * bool(rule.name) + f"{file}: {len(meant):,} address{'es' * (len(meant) != 1)}"
+            + f", none in {', '.join(without)}" * bool(without)
+            for rule in found for file, (meant, without) in rule.notes.items()]
 
 
 def read_review(text):

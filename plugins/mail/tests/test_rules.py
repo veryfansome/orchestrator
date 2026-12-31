@@ -3,7 +3,7 @@ import unittest
 
 from home import UTC, email
 from message import Message
-from rules import parse
+from rules import covers, parse
 
 EXAMPLE = """# My rules
 
@@ -46,6 +46,16 @@ A personal message that only mentions the gym doesn't count.
 A person writing to me who expects an answer, or anything I'd be sorry to see a week late.
 """
 
+# Whose notes a rule can name. The last one is the user's.
+SAVED = {
+    "orgs/corner-books.md": "# Corner Books\n\n- Phone: 1207\n",
+    "orgs/lakeside-singers.md": "# Lakeside Singers\n\n- Email: info@club.example\n",
+    "people/dana-whitlock.md": "# Dana Whitlock\n\n- Email: Dana@Example.org\n- Org: Lakeside Singers (leader)\n",
+    "people/priya-natarajan.md": "# Priya Natarajan\n\n- Email: priya@example.org\n",
+    "people/tobias-lind.md": "# Tobias Lind\n\n- Org: Lakeside Singers\n",
+    "people/you.md": "# You\n\n- Email: you@example.com\n- Org: Lakeside Singers\n"}
+OWN = ["you@example.com"]
+
 
 def message(subject="Hello", text="", **parts):
     raw = email(subject, body=text, **parts)
@@ -56,7 +66,7 @@ def message(subject="Hello", text="", **parts):
 
 def fits(lines, made):
     """Whether a rule with these match lines fits."""
-    found, errors = parse(f"## A rule\n{lines}\n- Do: filter\n")
+    found, errors = parse(f"## A rule\n{lines}\n- Do: filter\n", SAVED, OWN)
     assert not errors, errors
     return found[0].fits(made)
 
@@ -117,20 +127,46 @@ class ParseTest(unittest.TestCase):
                 ("## A\n- From: Ann <ann@example.com>\n- Do: filter", 6, "neither an address"),
                 ("## A\n- From: *@example.com\n- Do: filter", 6, "neither an address"),
                 ("## A\n- List: *.club.example\n- Do: filter", 6, 'has a "*"'),
-                *((f"## A\n- {field}: {note}\n- Do: filter", 6,
-                   f'a rule can\'t name a note here; write the addresses that are saved in "{note}", a line for each')
-                  for field in ("From", "To") for note in ("orgs/lakeside-singers.md", "People/Dana-Whitlock.MD")),
+                *((f"## A\n- {field}: {note}\n- Do: filter", 6, f'there is no note "{note}"; name one that is there, or '
+                   "write the addresses, each on a line of its own") for field in ("From", "To")
+                  for note in ("orgs/youth-choir.md", "people/dana-whitlock.md, orgs/lakeside-singers.md",
+                               "orgs/lakeside-singers.md (the choir)", "`orgs/lakeside-singers.md`",
+                               "the choir in orgs/lakeside-singers.md")),
+                *((f"## A\n- {field}: Orgs/lakeside-singers\n- Do: filter", 6,
+                   'for the addresses in that note, write "Orgs/lakeside-singers.md"') for field in ("From", "To")),
                 ("## \n- From: ann@example.com\n- Do: filter", 5, "needs a name")]:
             with self.subTest(broken):
-                rules, errors = parse(fine + broken + last)
+                rules, errors = parse(fine + broken + last, SAVED, OWN)
                 self.assertEqual(rules, [])
                 self.assertEqual([number for number, _ in errors], [line], errors)
                 self.assertIn(error, errors[0][1])
 
     def test_a_name_that_looks_like_a_note_is_a_name(self):
-        for name in ("Orgs/Culture", "orgs/culture.media", "Friends of orgs/culture.md"):
-            (rule,), errors = parse(f"## A\n- From: {name}\n- Do: filter\n")
-            self.assertEqual((errors, rule.fits(message(sender=f'"{name}" <a@example.org>'))), ([], True))
+        for name in ("People/Culture", "orgs/culture.media", "Workpeople/readme.md"):
+            self.assertTrue(fits(f"- From: {name}", message(sender=f'"{name}" <a@example.org>')), name)
+
+    def test_without_the_notes_a_line_that_names_one_is_an_error(self):
+        rules, errors = parse("## A\n- From: orgs/lakeside-singers.md\n- Do: filter\n")
+        self.assertEqual((rules, [number for number, _ in errors]), ([], [2]))
+
+    def test_what_is_said_of_a_rule_that_names_notes(self):
+        rules, errors = parse("""## Choir
+- From: orgs/lakeside-singers.md
+- To: Orgs/Lakeside-Singers.md
+- From: people/dana-whitlock.md
+- Do: keep
+
+## Books
+- From: orgs/corner-books.md
+- Do: keep
+
+## Tobias
+- From: tobias@example.org
+- Do: keep
+""", SAVED, OWN)
+        self.assertEqual((covers(rules), errors), ([
+            "[Choir] orgs/lakeside-singers.md: 2 addresses, none in people/tobias-lind.md",
+            "[Choir] people/dana-whitlock.md: 1 address", "[Books] orgs/corner-books.md: 0 addresses"], []))
 
     def test_a_mistyped_first_heading_is_an_error(self):
         for heading in ("##Dana", "# Dana", "### Dana", " ## Dana", "Dana"):
@@ -250,6 +286,24 @@ class MatchTest(unittest.TestCase):
         self.assertTrue(fits("- To: rowing club", made))
         self.assertTrue(fits("- To: you@example.com", made))
         self.assertFalse(fits("- To: ann@example.com", made))
+
+    def test_a_note_is_the_addresses_that_it_stands_for(self):
+        dana, club, priya, shop, me = (message(sender=f"Dana Whitlock <{address}>") for address in (
+            "dana@example.org", "info@club.example", "priya@example.org", "dana@shop.example", "you@example.com"))
+        for lines, expected in [
+                ("- From: orgs/lakeside-singers.md", [dana, club]),
+                ('- From: "Orgs/Lakeside-Singers.MD"', [dana, club]),
+                ("- From: people/dana-whitlock.md", [dana]), ("- From: people/you.md", [me]),
+                ("- From: people/dana-whitlock.md\n- From: @shop.example\n- From: people/priya-natarajan.md",
+                 [dana, priya, shop])]:
+            self.assertEqual([made for made in (dana, club, priya, shop, me) if fits(lines, made)], expected, lines)
+        to_me, to_dana = message(), message(more="Cc: Dana Whitlock <dana@example.org>\r\n")
+        self.assertEqual([fits("- To: orgs/lakeside-singers.md", made) for made in (to_me, to_dana)], [False, True])
+
+    def test_a_note_without_an_address_fits_nobody(self):
+        for lines in ("- From: orgs/corner-books.md", "- To: people/tobias-lind.md"):
+            for more in ("", "\n- Subject: hello"):
+                self.assertFalse(fits(lines + more, message(sender="Corner Books <news@shop.example>")), lines + more)
 
     def test_a_list_fits_by_the_end_of_its_id(self):
         made = message(more="List-Id: Club news <news.club.example>\r\n")

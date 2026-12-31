@@ -510,6 +510,28 @@ class ScopeTest(RunTest):
         self.assertEqual((self.last("Winter sale")["outcome"], self.there("Filtered")), ("filter", ["Winter sale"]))
 
 
+class NoteTest(RunTest):
+    def test_a_rule_follows_the_notes_that_it_goes_by(self):
+        """rules.md stays as it is when someone joins or leaves. The user is a member too, and their own mail stays,
+        also with capitals in the address of the account."""
+        self.set_account(address="You@Example.com")
+        self.server.passwords = {"You@Example.com": PASSWORD}
+        self.keychain(items=self.server.passwords)
+        self.write("rules.md", "## Choir\n- From: orgs/lakeside-singers.md\n- Do: keep\n- Folder: Choir\n")
+        self.note("orgs/lakeside-singers.md", "- Name: Lakeside Singers")
+        self.note("people/me.md", "- Email: you@example.com", "- Org: Lakeside Singers")
+        for number, (dana, tobias, gone) in enumerate([
+                ("Lakeside Singers (leader)", "Corner Books", ["dana@example.org 0"]),
+                ("Lakeside Singers (leader, former)", "Corner Books", []),
+                ("Lakeside Singers (leader, former)", "Lakeside Singers", ["tobias@example.org 2"])]):
+            self.note("people/dana-whitlock.md", "- Email: dana@example.org", f"- Org: {dana}")
+            self.note("people/tobias-lind.md", "- Email: tobias@example.org", f"- Org: {tobias}")
+            for address in ("dana@example.org", "tobias@example.org", "you@example.com"):
+                self.add(f"{address} {number}", sender=address, hours=0.05)
+            self.apply()
+            self.assertEqual([subject for subject in self.there("Choir") if subject.endswith(str(number))], gone)
+
+
 class FailureTest(RunTest):
     def test_after_a_refused_password_it_waits_for_an_hour(self):
         self.server.passwords["you@example.com"] = "another"
@@ -561,7 +583,9 @@ class FailureTest(RunTest):
 
     def test_without_rules_that_can_be_read_nothing_happens(self):
         self.add("Winter sale")
+        choir = "## Choir\n- From: orgs/lakeside-singers.md\n- Do: keep\n\n"
         for rules, problem in ((SALE + "\n## Ann\n- From: ann@example.org\n", 'line 5: "Ann" has no "Do"'),
+                               (choir + SALE, 'line 2: there is no note "orgs/lakeside-singers.md"'),
                                ("# My rules\n", "rules.md has no rule"), (None, "rules.md can't be read")):
             self.write("rules.md", rules or "")
             if rules is None:

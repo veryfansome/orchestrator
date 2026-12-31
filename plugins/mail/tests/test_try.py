@@ -234,6 +234,20 @@ Newsletters.
         self.assertIn('\n\nReviews: "Sale" on 2027-08-20, "Choir" on 2027-09-01.\nThere are no accounts, ',
                       self.inbox("try", draft))
 
+    def test_whom_a_rule_means_that_names_a_note(self):
+        """For a draft its own. Without such a rule there is no such line, as the test of the file alone has it."""
+        self.note("orgs/lakeside-singers.md", "- Name: Lakeside Singers")
+        self.note("people/dana-whitlock.md", "- Email: dana@example.org", "- Org: Lakeside Singers")
+        self.note("people/tobias-lind.md", "- Org: Lakeside Singers")
+        rules = SALE + "\n## Choir\n- From: orgs/lakeside-singers.md\n- Do: keep\n"
+        self.write("rules.md", rules)
+        said = "[Choir] orgs/lakeside-singers.md: 1 address, none in people/tobias-lind.md\n"
+        self.assertTrue(self.inbox("try").startswith(f"{said}There are no accounts, "))
+        self.assertTrue(self.inbox("check").endswith(f"\nRules: 2, 0 of them with a policy\n  {said}{NOTHING_APPLIES}"))
+        draft = self.write("draft.md", rules.replace("orgs/lakeside-singers", "people/dana-whitlock"))
+        self.assertIn("\n\n[Choir] people/dana-whitlock.md: 1 address\nThere are no accounts, ",
+                      self.inbox("try", draft))
+
 
 class ServerTest(MailTest):
     def test_a_server_that_puts_the_uid_last_and_news_between(self):

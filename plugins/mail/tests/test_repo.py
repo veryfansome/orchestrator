@@ -77,6 +77,11 @@ class ReadmeTest(MailTest):
         self.assertEqual([review for rule in rules for review in rule.reviews],
                          [(datetime.date(2027, 9, 1), "ask whether Dana Whitlock still leads the choir")])
 
+    def test_its_example_that_names_a_note_has_no_error(self):
+        example = next(block for block in blocks() if "- From: orgs/" in block)
+        rules, errors = parse(example, {"orgs/lakeside-singers.md": "# Lakeside Singers\n"})
+        self.assertEqual((len(rules), errors), (1, []))
+
     def test_the_commands_in_it_exist(self):
         commands = [line.partition("#")[0].split() for block in blocks() for line in block.splitlines()
                     if line.startswith(("inbox ", "mail-init "))]

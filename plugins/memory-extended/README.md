@@ -120,7 +120,7 @@ The file has a line per value, and then the notes. Parentheses at the end of a v
 
 `--name` adds another name, such as a short one. When someone's name changes, edit the heading and keep the old name as `- Name: Priya Natarajan (former)`.
 
-`--org` says which org a person or a smaller org belongs to, with their role as the label: `--org "Storage team (lead)"`. It is saved only there, and that org doesn't need a file of its own.
+`--org` says which org a person or a smaller org belongs to, with their role as the label: `--org "Storage team (lead)"`. It is saved only there, and that org doesn't need a file of its own. For someone who left, `--org "Storage team (former)"` adds that to the label.
 
 ### What matches
 
@@ -157,6 +157,8 @@ A [mail rule](../mail/#rules) or a shared memory can repeat something from a not
 ```
 
 Claude then gets the lines of the note that went and came, together with the rule or memory. If it no longer fits, Claude suggests the edit and makes it after your yes. If the change doesn't matter to it, Claude shouldn't mention it. Both are instructions to Claude, and no code enforces them.
+
+A mail rule can also [go by the addresses in a note](../mail/#a-group-from-your-notes), and names it in a line `- From:` or `- To:` then. Such a line counts like `- Note:`. The rule follows a change by itself, and Claude tells you when the note is gone, since no mail is sorted until that is fixed.
 
 - **It's told in the session that made the change.** A change by hand, or one whose session has ended, is noticed when the next session starts, and the next message you send in any session then brings it up. A subagent isn't told, since it can't ask you.
 - **The text of the rule and the changed lines of the note get into that conversation,** whatever project it's in.
@@ -224,7 +226,7 @@ Nothing runs between sessions, so this isn't an alarm.
 
 `/memory-extended:browse` opens a page in your browser with the shared memories, people and orgs, and the current project's memories, todos and session pointers. You can search and filter it, read each record, and copy its file's path to edit it. An org also shows who and what belongs to it, and people and orgs show the open todos about them. Memories of other projects are left out, and so are todos that can't come up in this one.
 
-Under **Problems** it lists memories that `MEMORY.md` doesn't list, which Claude may not find, lines in `MEMORY.md` whose file is gone, lines `- Note:` in mail rules and shared memories whose [note](#when-a-note-changes) isn't there, and memories and notes that mention a date that has passed since they were last changed.
+Under **Problems** it lists memories that `MEMORY.md` doesn't list, which Claude may not find, lines in `MEMORY.md` whose file is gone, lines in mail rules and shared memories that name a [note](#when-a-note-changes) that isn't there, and memories and notes that mention a date that has passed since they were last changed.
 
 The page is a snapshot, so run it again after a change. Only you can read the file, and it loads nothing from elsewhere.
 
@@ -244,7 +246,7 @@ Setup leaves the starter memories of a store you already have alone, and adds no
 
 ## Turn off or uninstall
 
-To turn off people, orgs and todos but keep what you saved, move their folders out of the store and delete the "Notes on people and orgs" and "Todos" lines from `MEMORY.md`. Without those folders their hooks do nothing.
+To turn off people, orgs and todos but keep what you saved, move their folders out of the store and delete the "Notes on people and orgs" and "Todos" lines from `MEMORY.md`. Without those folders their hooks do nothing. When a mail rule [names a note](../mail/#a-group-from-your-notes) in `From` or `To`, put the addresses there first, or no mail is sorted.
 
 To uninstall, ask Claude to run `memory-extended-init --uninstall`, then:
 

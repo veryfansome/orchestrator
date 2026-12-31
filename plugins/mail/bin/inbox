@@ -109,6 +109,8 @@ def check(addresses):
     else:
         print("Judge: not asked, since " + ("the rules can't be read" if problems else "no rule has a policy"))
     print("\n".join(problems) if problems else f"Rules: {len(found)}, {len(policies)} of them with a policy")
+    for said in rules.covers(found):
+        print(f"  {said}")
     if not problems and not addresses:  # --start names them, and it's about to change what this says
         print(job.applied(config["accounts"]))
     return 0 if fine and not problems else 1
@@ -205,6 +207,8 @@ def try_rules(draft, days, fresh, again):
              for rule in rule_sets[-1] for date, what in rule.reviews]
     if dates:
         print(f"Reviews: {', '.join(dates)}.")
+    for said in rules.covers(rule_sets[-1]):
+        print(said)
 
     config = store.config()
     if not config["accounts"]:
@@ -407,8 +411,8 @@ def main():
     finding.add_argument("words", nargs="*", metavar="word", help="part of the sender or the subject; each has to fit")
     finding.add_argument("--days", type=days_of_a_mailbox, default=30, help="how far back to look (30)")
     asking = commands.add_parser("senders", help="what became of the mail of senders, or which are worth a look")
-    asking.add_argument("names", nargs="*", metavar="sender", help="as in a From: line: an address, @ and a domain, or "
-                        "a phrase in the name")
+    asking.add_argument("names", nargs="*", metavar="sender", help="as in a From: line: an address, @ and a domain, a "
+                        "phrase in the name, or the file of a note, such as orgs/lakeside-singers.md")
     moving = commands.add_parser("move", help="move messages to a folder")
     moving.add_argument("messages", nargs="+", type=a_message, metavar="message", help="its number or name")
     moving.add_argument("--to", required=True, metavar="folder", help="a folder that is there, `inbox` or `trash`")
