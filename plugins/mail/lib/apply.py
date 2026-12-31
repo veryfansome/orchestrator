@@ -26,7 +26,7 @@ from status import what_happened
 from store import Trouble
 from sweep import FILTER, FLAG, GONE, KEEP, NOT_JUDGED, PUT_BACK, SUSPICIOUS, UNDONE, UNSURE
 from words import (
-    STRANGERS, called, clean, clean_reason, counted, files, line, marks, show, show_files, show_others, shown)
+    STRANGERS, called, clean, clean_reason, counted, line, marks, remarks, show, show_files, show_others, shown)
 
 FILE = "apply.json"
 SECONDS = 3  # about how long a message takes
@@ -55,10 +55,11 @@ def list_mail(days, name):
         raise Trouble("there are no accounts yet; mail-init <address> adds one")
 
     asked = judge.Judge(config["model"], notes.read(), store.answers(), store.save_answer, earlier=Log().files_from)
-    messages, fine = [], True
+    since, messages, fine = store.now() - datetime.timedelta(days=days), [], True
+    asked.pasts = {name: Past(account, since) for name, account in accounts.items()}
     for account in accounts.values():
         try:
-            messages += in_inbox(account, found, days, sweep.wants_attachments([found], asked))
+            messages += in_inbox(asked.pasts[account["name"]], found, sweep.wants_attachments([found], asked))
         except Trouble as e:
             print(f"{account['name']}: {clean_reason(e)}. So this is without its mail.")
             fine = False
@@ -97,14 +98,13 @@ def list_mail(days, name):
     return 0 if fine else 1
 
 
-def in_inbox(account, found, days, wanted):
-    """The messages in the inbox of an account with their texts, and the attachments that are `wanted`. Of two copies of
-    a message it's one."""
-    since = store.now() - datetime.timedelta(days=days)
-    with imap.connect(account) as mailbox:
+def in_inbox(past, found, wanted):
+    """The messages in the inbox of an account since the start of its Past, with their texts and the attachments that
+    are `wanted`. Of two copies of a message it's one."""
+    with imap.connect(past.account) as mailbox:
         mailbox.allow({folder for rule in found for folder in rule.targets()})
         there = {}
-        for message in with_texts(mailbox, INBOX, since, wanted, Past(account, since)):
+        for message in with_texts(mailbox, INBOX, past.since, wanted, past):
             if not message.deleted:
                 there.setdefault(message.key, message)
         return list(there.values())
@@ -150,7 +150,7 @@ def print_list(listed, others, log):
             message, f"[{clean(decision.rule.name)}]", shown(decision.why) if decision.why else "",
             f'→ "{decision.folder}"' if decision.outcome == KEEP else "", *marks(message),
             "(taken back before)" if entry and entry.outcome == UNDONE else "",
-            f"({files(decision.files)})" if decision.files else "", name=log.name(message)))
+            *remarks(decision.files, decision.looked), name=log.name(message)))
     if listed or others:
         print(f"\n{STRANGERS}")
     for title, lines in groups.items():
@@ -163,7 +163,7 @@ def keep(would, text):
     found = {"at": store.written(store.now()), "rules": fingerprint(text), "messages": [
         {"account": message.account, "key": message.key, "received": store.written(message.received),
          "subject": message.subject, "rule": decision.rule.name, "outcome": decision.outcome, "why": decision.why,
-         "files": decision.files}
+         "files": decision.files, "looked": decision.looked}
         for message, decision in sorted(would, key=lambda both: both[0].received)]}
     id = fingerprint(json.dumps(found))[:6]
     store.replace(FILE, json.dumps({"id": id, **found}))
@@ -177,8 +177,8 @@ def kept():
             found = json.load(f)
         return types.SimpleNamespace(id=found["id"], rules=found["rules"], messages=[
             types.SimpleNamespace(**{
-                **values, "received": store.when(values["received"]),
-                "files": judge.Files(*values["files"]) if values.get("files") else None})  # 0.7.1 wrote none
+                "looked": None, **values, "received": store.when(values["received"]),
+                "files": judge.Files(*values["files"]) if values.get("files") else None})  # older ones lack both
             for values in found["messages"]])
     except (OSError, ValueError, KeyError, TypeError):
         return None
@@ -228,8 +228,8 @@ def do(id):
 
 
 class Listed(run.Check):
-    """The job's check of one account, with the decisions of a list in place of new ones. So the second look, the flag,
-    the lines in the log and the move are those of the job. `did` counts what became of each message."""
+    """The job's check of one account, with the decisions of a list in place of new ones. So the check right before a
+    move, the flag, the lines in the log and the move are those of the job. `did` counts what became of each message."""
 
     def __init__(self, account, found, log, id, did):
         super().__init__(account, found, None, log)
@@ -259,7 +259,7 @@ class Listed(run.Check):
         if entry and entry.by_command:
             return "left alone", "you dealt with it since"
         decision = sweep.Decision(one.outcome, next(rule for rule in self.rules if rule.name == one.rule), one.why,
-                                  files=one.files)
+                                  files=one.files, looked=one.looked)
         if entry and entry.moving:  # that was cut off. A new decision forgets the copy, so it goes, or it's what is due
             with run.moving(self.log, entry):
                 run.settle(self.mailbox, self.log, entry, back=entry.folder != decision.folder)

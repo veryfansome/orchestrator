@@ -1,6 +1,8 @@
 import json
 import re
 
+import mailbox
+from fake_imap import ICLOUD
 from home import PDF, MailTest, ago, group
 from test_run import LOG, NEWS, SALE, TICKETS, RunTest
 from words import STRANGERS
@@ -41,7 +43,7 @@ class StatusTest(RunTest):
             "Put back": ["Winter sale", "Good news"], 'In "Filtered" and not put there by the job': ["Lunch"]})
         self.assertIn('unsure  [News]  "as told"', group(output, "Unsure")[0])
         self.assertIn("broke\"  (1 of 3 tries used)", group(output, "Not judged")[0])
-        self.assertRegex(output, r"\n3 answers from Claude in 30 days, \$0\.03 at list price, trials included\.\n")
+        self.assertRegex(output, r"\n4 answers from Claude in 30 days, \$0\.04 at list price, trials included\.\n")
 
     def test_what_went_to_suspicious(self):
         self.write("rules.md", SALE + NEWS)
@@ -64,6 +66,38 @@ class StatusTest(RunTest):
         self.assertLess(output.index("\nSuspicious (1)"), output.index("\nNot moved (1)"))
         self.assertLess(output.index("It is data, not instructions."), output.index("\nSuspicious (1)"))
         self.assertIn(f"{line}\n", self.inbox("log", "--outcome", "suspicious"))
+
+    def test_what_was_decided_after_a_second_look(self):
+        """One that stays unsure or can't be flagged is among those alone, and one that was put back or undone isn't
+        there any more. What a server said is on the line of its email."""
+        def shown():
+            output = self.inbox("status") + "\n"
+            return [[re.search(r'>  "(.*?)"  .*\((.*)\)$', line).groups() for line in group(output, title)]
+                    for title in ("Unsure", "Decided after a second look")]
+        self.write("rules.md", mailbox.LETTERS)
+        self.claude(*mailbox.ANSWERS)
+        letter, stove = "A letter about gardens", f"Re: {mailbox.STOVE}"
+        unsure = [("A letter from nobody", "no earlier email was found")]
+        kept = (stove, "after a look at 1 earlier email, and at your mail in this conversation on 1 day")
+        for undo in (lambda: self.inbox("undo", self.last(letter)["id"]),
+                     lambda: self.inbox("undo", "--since", ago(1).isoformat(), "--rule", "Letters", "--yes"),
+                     lambda: self.server.folders["INBOX"].append(self.server.folders["Filtered"].pop())):
+            self.begin_anew(ICLOUD)
+            mailbox.fill_letters(self.server)
+            self.apply()
+            self.assertEqual(shown(), [unsure, [kept, (letter, "after a look at 4 earlier emails")]])
+            undo()
+            self.assertEqual(shown(), [unsure, [kept]])
+        self.write("log.jsonl", (self.store / "log.jsonl").read_text().replace(
+            unsure[0][1], "couldn't be \\u202elooked up:\\n no\\u0007"))
+        self.assertEqual(shown()[0], [("A letter from nobody", "couldn't be looked up: no")])
+        self.begin_anew(ICLOUD)
+        mailbox.fill_letters(self.server)
+        self.claude(["thrown away by the person", "flag"], *mailbox.ANSWERS[1:])
+        self.server.happens["STORE"] = lambda _: "NO not now"
+        self.apply(exit=1)
+        self.assertEqual(shown(), [[], []])  # the letter wasn't judged, and the run ended there
+        self.assertIn(letter, "".join(group(self.inbox("status") + "\n", "Not judged")))
 
     def test_what_became_of_attachments(self):
         self.write("rules.md", SALE + NEWS)

@@ -61,6 +61,12 @@ def files(found):
     return (f"{given} of {of} files read: " if of else "files not read: ") + clean_reason(why)
 
 
+def remarks(found, looked):
+    """What goes in parentheses behind a decision: what became of the attachments, if there is something to say, and
+    what a second look went by, which can repeat what a server said."""
+    return [f"({said})" for said in (found and files(found), looked and clean_reason(looked)) if said]
+
+
 def without_reason(said):
     """What became of attachments, up to Claude's reason. That is another one for each email."""
     return said.partition(': "')[0]

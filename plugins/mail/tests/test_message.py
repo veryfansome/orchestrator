@@ -199,6 +199,19 @@ class HeaderTest(unittest.TestCase):
             with self.subTest(line):
                 self.assertEqual(message(f"From: a@example.com\nSubject: {line}\n\nHi").subject, text)
 
+    def test_what_it_is_called_and_what_it_answers(self):
+        for head, called, thread in [
+                ("Message-ID: <1@example.com>\nReferences: <2@example.com>\n <3@example.com>\nIn-Reply-To: "
+                 "<3@example.com>", "<1@example.com>", {"<2@example.com>", "<3@example.com>"}),
+                ("MESSAGE-ID: <1@example.com> <4@example.com>\nIn-Reply-To: Your note <2@example.com> of today",
+                 "<1@example.com>", {"<2@example.com>"}),
+                ("References: <2@example.com><3@example.com>", "", {"<2@example.com>", "<3@example.com>"}),
+                ("Message-ID: 1@example.com\nReferences: <two words> <> 3", "", set()),
+                ("X-Id: <1@example.com>", "", set())]:
+            with self.subTest(head):
+                made = message(f"From: a@example.com\n{head}\n\nHi")
+                self.assertEqual((made.message_id, set(made.thread), made.trouble), (called, thread, None))
+
     def test_a_long_header_is_cut(self):
         made = message("From: a@example.com\nSubject: " + "x" * 50_000 + "\n\nHi")
         self.assertLess(len(made.subject), 10_001)
@@ -214,7 +227,8 @@ class KeyTest(unittest.TestCase):
 
     def test_it_is_the_same_each_time_and_differs_with_each_of_its_lines(self):
         self.assertRegex(self.key(), "^[0-9a-f]{32}$")
-        self.assertEqual(self.key(), self.key(To="ann@example.org", X_Seen="yes"))
+        self.assertEqual(self.key(), self.key(To="ann@example.org", X_Seen="yes", References="<2@example.com>",
+                                              In_Reply_To="<2@example.com>"))
         as_asked = "".join(f"{name.upper()}: {value}\n" for name, value in self.HEADERS.items())
         self.assertEqual(self.key(), message(as_asked + "\nHi").key)
         others = [self.key(**changed) for changed in (

@@ -2,6 +2,7 @@ import json
 import re
 
 from home import PASSWORD, MailTest
+from rules import parse
 
 
 class InitTest(MailTest):
@@ -36,7 +37,8 @@ class InitTest(MailTest):
 
     def test_running_it_again_keeps_what_is_there(self):
         self.init("you@gmail.com")
-        self.assertIn("## Marketing", (self.store / "rules.md").read_text())
+        rules, errors = parse((self.store / "rules.md").read_text())
+        self.assertEqual((errors, [(rule.name, rule.do) for rule in rules]), ([], [("Everything else", ("flag",))]))
         self.write("rules.md", "## Mine\n- From: @club.example\n- Do: keep\n")
         config = self.config()
         config["accounts"][0].update(name="post", started="2027-01-09")

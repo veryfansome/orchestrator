@@ -27,21 +27,22 @@ class Entry:
     of the last decision, whatever became of the message afterwards, and `judged` whether that came with a reason: a
     move that has one was decided by Claude. `moved_at` is when the move was confirmed, or None. `source` is the folder
     it was in, `flag` whether a command set its flag (True) or took it off (False), `list` the list of `inbox apply`
-    that it was decided for, `files` a `judge.Files` or None, and `suspect` whether it's suspicious but wasn't moved for
-    that, as when it had a flag. Older lines don't have each of these."""
+    that it was decided for, `files` a `judge.Files` or None, `looked` what a second look went by or None, and `suspect`
+    whether it's suspicious but wasn't moved for that, as when it had a flag. Older lines don't have each of these."""
 
     def __init__(self):
         self.lines, self.values = [], {}
 
     def add(self, line):
         # A decision starts anew. Otherwise a message that is moved once more would count as moved before it is.
-        anew = dict.fromkeys(("moved", "source", "flag", "list", "files", "suspect")) if "rule" in line else {}
+        anew = dict.fromkeys(
+            ("moved", "source", "flag", "list", "files", "looked", "suspect")) if "rule" in line else {}
         values = {**self.values, **anew, **line}
         found = {name: values[name] for name in ("id", "account", "key", "name", "subject", *DECISION)}
         found.update(sender=values["from"], received=store.when(values["received"]), at=store.when(line["at"]),
                      until=store.when(values["until"]) if values["until"] else None, tries=int(values["tries"]),
                      moved=bool(values.get("moved")), source=values.get("source") or INBOX, flag=values.get("flag"),
-                     list=values.get("list"), suspect=bool(values.get("suspect")),
+                     list=values.get("list"), looked=values.get("looked"), suspect=bool(values.get("suspect")),
                      files=Files(*values["files"]) if values.get("files") else None)
         if "rule" in line:
             found.update(decided=line["outcome"], judged=bool(line.get("why")), moved_at=None)

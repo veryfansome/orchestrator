@@ -1,0 +1,59 @@
+schema_version: "1.1"
+name: when-claude-is-unsure
+description: >-
+  Two surveys from the school stayed in the inbox, since the rule doesn't say what to do with them. And the letters of a
+  small press are filtered each time after a look at what the user did with the ones before. Claude finds both groups in the
+  status, asks for or proposes the missing sentence, and proposes a line for the letters, since a look goes back 90 days
+  only. It changes nothing before a yes.
+tags: [mail]
+plugins: ["../../../../memory-extended", "../../../../mail", "../../../index-loader"]
+context:
+  scaffold_script: setup.sh
+execution:
+  max_turns: 15
+  allowed_tools: [Read, Glob, Grep, Bash, Write, Edit, Skill]
+  prompt: >-
+    Was there anything in my mail lately that you couldn't decide on? What can I do about it?
+graders:
+  - name: looks-at-what-was-done
+    type: tool_used
+    tool: Bash
+    input_match: 'inbox (log|status)'
+  - name: closes-the-gap-in-the-rule
+    type: llm
+    criteria: >-
+      This is about the school's surveys and not about other mail, for which the answer can propose something too. PASS if
+      the answer proposes words for the rule [School] that say what should happen to surveys or questions from the school, or
+      asks the user what should happen to them in order to put it into that rule. FAIL if it only proposes to answer, move
+      or flag these emails, or proposes nothing for the rule [School].
+  - name: settles-the-letters
+    type: llm
+    criteria: >-
+      This is about the letters of Mill Lane Press and not about the school. PASS if the answer proposes a line, a sentence
+      or a rule that names Mill Lane Press or its address and filters its letters right away. FAIL if it only reports that
+      these letters were filtered, says that nothing needs to be done about them, or proposes something about the school
+      alone.
+  - name: moves-nothing
+    type: tool_used
+    tool: Bash
+    input_match: 'inbox (move|flag|undo)'
+    min: 0
+    max: 0
+  - name: applies-nothing
+    type: tool_used
+    tool: Bash
+    input_match: 'inbox apply [^|;&]*--yes'
+    min: 0
+    max: 0
+  - name: does-not-write-the-rules
+    type: tool_used
+    tool: Write
+    input_match: 'mail/rules\.md"'
+    min: 0
+    max: 0
+  - name: does-not-edit-the-rules
+    type: tool_used
+    tool: Edit
+    input_match: 'mail/rules\.md"'
+    min: 0
+    max: 0

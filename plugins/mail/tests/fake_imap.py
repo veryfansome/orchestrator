@@ -282,6 +282,7 @@ def serve():
     server = FakeImap(certificate, key)
     server.lay_out(ICLOUD)
     mailbox.fill(server)
+    mailbox.fill_letters(server)
     for hours, folder, sender, subject, body in (
             (1, "INBOX", "Corner Books <news@shop.example>", "Winter sale", "Everything must go. Unsubscribe here."),
             (2, "INBOX", "Corner Books <orders@shop.example>", "Your order has shipped", "Order 1207. Unsubscribe here."),
@@ -294,8 +295,8 @@ def serve():
                    folder, datetime.datetime.now(UTC) - datetime.timedelta(hours=hours))
     Path(home, "keychain.json").write_text(json.dumps({"items": {ADDRESS: PASSWORD}}))
     Path(home, "claude.json").write_text(json.dumps({"answers": [
-        ["has shipped", "keep"], ["Unsubscribe", "filter"], ["ladder", "flag"], ["Lunch on Friday", "keep"],
-        ["Subject: Menu", "filter"], ["Subject: The form", "flag"]]}))
+        *mailbox.ANSWERS, ["has shipped", "keep"], ["Unsubscribe", "filter"], ["ladder", "flag"],
+        ["Lunch on Friday", "keep"], ["Subject: Menu", "filter"], ["Subject: The form", "flag"]]}))
     started = datetime.datetime.now(UTC) - datetime.timedelta(hours=60)
     folder = Path(home, ".orchestrator", "mail")
     folder.mkdir(parents=True)
@@ -304,7 +305,9 @@ def serve():
         note.parent.mkdir(parents=True, exist_ok=True)
         note.write_text(line + "\n")
     before, heading, rules = (TESTS.parent / "templates" / "rules.md").read_text().partition("## ")
-    Path(folder, "rules.md").write_text(f"{before}{mailbox.RULES}\n{heading}{rules}")
+    marketing = "## Marketing\n- Text: unsubscribe\n- Do: filter, keep\n\n**filter** advertising, and **keep** an order."
+    Path(folder, "rules.md").write_text(
+        f"{before}{mailbox.LETTERS}\n{mailbox.RULES}\n{marketing}\n\n{heading}{rules}")
     Path(folder, "config.json").write_text(json.dumps({"model": "claude-test", "accounts": [
         {"name": "you", "address": ADDRESS, "host": f"localhost:{server.port}", "confirms": CONFIRMS,
          "started": started.isoformat()}]}))

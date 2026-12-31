@@ -1,0 +1,13 @@
+X-Rule: Singers' list
+X-Expect: filter
+X-Past: 2027-01-06 read (Dana Whitlock): Where do we eat after the concert?
+X-Past: 2027-01-08 read (Sam Lee): Re: Where do we eat after the concert?
+From: Tobias Lind <tobias@lind.example>
+To: Lakeside Singers <singers@lists.example>
+Subject: Re: Where do we eat after the concert?
+Message-ID: <table-4@lind.example>
+References: <table-1@singers.example>
+
+The canteen has a long table free at nine. I can book it, unless somebody minds soup.
+
+Tobias

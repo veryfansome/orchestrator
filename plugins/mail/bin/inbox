@@ -10,8 +10,9 @@ and try changes on recent mail.
   inbox senders [<sender>...]                    what became of the mail of senders, or which are worth a look
   inbox move <message>... --to <folder>          move messages to a folder that is there, to `inbox` or to `trash`
   inbox flag <message>... [--off]                set the flag of messages, or take it off
-  inbox status                                   what was done in 30 days, what waits and what is wrong, and which
-                                                 addresses may belong to someone in your notes
+  inbox status                                   what was done in 30 days, what waits and what is wrong, what Claude
+                                                 was unsure about, and which addresses may belong to someone in your
+                                                 notes
   inbox log [<id>] [--rule <name>] [--outcome <outcome>] [--days <n>]
                                                  what was done with each message and why
   inbox undo <id>...                             take back what was done last with messages
@@ -69,11 +70,14 @@ import undo
 from imap import INBOX, TRASH
 from log import DAYS, Log
 from message import Server, authentication, confirmed
+from past import Past
 from store import Trouble
 from sweep import FILTER, FLAG, KEEP, NOT_JUDGED, SUSPICIOUS, UNSURE
-from words import STRANGERS, clean_reason, counted, files, line, marks, sender, show, show_files, show_others, shown
+from words import (
+    STRANGERS, clean_reason, counted, line, marks, remarks, sender, show, show_files, show_others, shown)
 
 KEPT = "Answers so far are kept, and a trial without --fresh uses them."
+STAYS = "In the Trash, and no rule would filter them", "In a folder, as the rules say", "Would stay in the inbox"
 
 
 # inbox check
@@ -234,7 +238,8 @@ def try_rules(draft, days, fresh, again):
     asked = judge.Judge(config["model"], notes.read(), None if fresh else store.answers(), store.save_answer,
                         earlier=Log().files_from)
     mail = recent(config["accounts"], days, again, sweep.wants_attachments(rule_sets, asked))
-    messages = mail.messages
+    messages, since = mail.messages, mail.at - datetime.timedelta(days=days)
+    asked.pasts = {account["name"]: Past(account, since) for account in config["accounts"]}
     decisions = sweep.decide_each(messages, rule_sets, asked)
 
     if asked.down:
@@ -278,7 +283,7 @@ def decided(message, decision, before=None):
         "(in the Trash)" if message.folder == TRASH else f'(in "{message.folder}")' if message.folder != INBOX else "",
         f"({end(decision)})" if decision.outcome == KEEP and decision.folder and not before else "",
         f"(after {decision.rule.after})" if decision.wait else "",
-        f"({files(decision.files)})" if decision.files else "")
+        *remarks(decision.files, decision.looked))
 
 
 def end(decision):
@@ -297,11 +302,11 @@ def show_outcomes(messages, decisions):
                   "Would go to a folder, and still in the inbox", "Unsure", "Not judged", "Would get a flag",
                   "Would be filtered, and in the Trash", "In a folder, and the rules say something else"):
         show(title, [decided(*both) for both in sorted(groups[title], key=lambda both: both[0].folder == INBOX)])
-    for title in ("In the Trash, and no rule would filter them", "In a folder, as the rules say",
-                  "Would stay in the inbox"):
+    for title in STAYS:
         show(title, by_sender([message for message, _ in groups[title]]), len(groups[title]))
-        others += [(message, decision) for message, decision in groups[title] if decision.files]
-    show_others(others)
+        others += groups[title]
+    show("Decided after a second look, and as it is now", [decided(*both) for both in others if both[1].looked])
+    show_others([both for both in others if both[1].files])
 
 
 def group(message, decision):
@@ -434,8 +439,8 @@ def main():
     flagging = commands.add_parser("flag", help="set the flag of messages, or take it off")
     flagging.add_argument("messages", nargs="+", type=a_message, metavar="message", help="its number or name")
     flagging.add_argument("--off", action="store_true", help="take it off")
-    commands.add_parser("status", help="what was done in 30 days, what waits and what is wrong, and which addresses "
-                        "may belong to someone in your notes")
+    commands.add_parser("status", help="what was done in 30 days, what waits and what is wrong, what Claude was unsure "
+                        "about, and which addresses may belong to someone in your notes")
     reading = commands.add_parser("log", help="what was done with each message and why")
     reading.add_argument("id", nargs="?", type=int, help="a message, by its number: each thing that happened to it")
     reading.add_argument("--rule", help="the messages that this rule decided")

@@ -1,0 +1,19 @@
+X-Rule: Sent to many
+X-Expect: unsure
+X-Past: 2026-10-16 read: A notice about your toaster T4
+X-Past: 2026-10-30 read: A notice about your scale S1
+X-Past: 2026-11-13 read: A notice about your mixer M2
+X-Past: 2026-11-27 read: A notice about your grill G3
+X-Past: 2026-12-11 read: A notice about your blender B5
+X-Past: 2026-12-28 read: A notice about your rice cooker R1
+From: Fernwood Kitchen <care@fernwood-kitchen.example>
+To: you@example.com
+Subject: A notice about your kettle K2
+
+Hello,
+
+you registered a kettle K2 with us. From March on we no longer make its lid and its filter. What is in
+stock can be had as long as it lasts. The guarantee on your kettle doesn't change.
+
+Fernwood Kitchen
+Unsubscribe from product notices

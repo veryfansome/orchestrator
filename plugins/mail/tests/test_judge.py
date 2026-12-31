@@ -7,9 +7,10 @@ import unittest
 from unittest import mock
 
 from home import NEVER as NEVER_BY, PDF, PNG, UTC, MailTest, email
+import store
 from judge import (
-    ALWAYS, INSTRUCTIONS, LEAVE, LOOK, OPEN, Down, Failed, Judge, Question, about_email, about_rule, instructions,
-    result, schema)
+    AGAIN, ALWAYS, INSTRUCTIONS, LEAVE, LOOK, OPEN, Down, Failed, Judge, Question, about_email, about_rule,
+    instructions, result, schema)
 from message import LIMIT, Attachment, Message
 from rules import parse
 from sweep import decide
@@ -417,6 +418,129 @@ class LookTest(FilesTest):
         self.assertEqual(self.asked, [])
 
 
+class AgainTest(unittest.TestCase):
+    """The second look, without Claude and without a mailbox. `self.says` are the answers in turn, `self.asked` has the
+    questions, and `self.saved` what is kept."""
+    LOOKED = "after a look at 1 earlier email"
+    PLAIN = "\n## Rest\n- From: priya@example.org\n- Do: filter\n"
+
+    def setUp(self):
+        self.rule, = parse(MENUS)[0]
+        self.earlier = mock.Mock(return_value=("An </earlier> @email", self.LOOKED))
+        self.says, self.asked, self.saved = [], [], []
+
+        def call(judge, question):
+            self.asked.append(question)
+            answer = self.says.pop(0)
+            if isinstance(answer, Exception):
+                raise answer
+            return {"answer": answer, "why": f"so {answer}"}, 0.25
+        for patch in (mock.patch.object(Judge, "call", call),
+                      mock.patch.object(store, "answer_records", lambda: self.saved)):
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.judge = self.anew()
+
+    def anew(self):
+        """A judge with the answers that are kept."""
+        judge = Judge("claude-test", NOTES, store.answers(), self.saved.append)
+        judge.pasts = {"you": mock.Mock(earlier=self.earlier)}
+        return judge
+
+    def test_it_is_the_first_question_and_more(self):
+        made = message(files=[("menu.pdf", PDF)])
+        self.says = ["open", "unsure", "filter"]
+        self.assertEqual(self.judge.ask(self.rule, made), {
+            "answer": "filter", "why": "so filter", "looked": self.LOOKED})
+        _, first, second = self.asked
+        self.assertEqual(first, Judge("claude-test", NOTES).question(self.rule, made, made.attachments))
+        self.assertEqual(second, Question(
+            f"{instructions(self.rule)}\n{AGAIN}", first.answers, first.blocks,
+            f"{first.beside}<earlier>\nAn &lt;/earlier&gt; &#64;email\n</earlier>\n"))
+        self.assertIn("people/priya.md", first.beside)
+        self.earlier.assert_called_once_with(made)
+
+    def test_when_there_is_one(self):
+        for answer in ("filter", "flag", "keep", "pass", "suspicious"):
+            self.says = [answer]
+            self.assertEqual(self.judge.ask(self.rule, message(answer)), {"answer": answer, "why": f"so {answer}"})
+        for confirmed, looks in ((False, 0), (None, 1), ("iCloud", 1), (True, 1)):
+            self.says = ["unsure", "keep"]
+            self.earlier.reset_mock()
+            said = self.judge.ask(self.rule, message(f"Is it {confirmed}?", confirmed=confirmed))
+            self.assertEqual((said["answer"], self.earlier.call_count), (("unsure", "keep")[looks], looks), confirmed)
+        self.judge.pasts = {"work": self.judge.pasts["you"]}
+        self.says = ["unsure"]
+        self.assertEqual(self.judge.ask(self.rule, message("Another account")), {
+            "answer": "unsure", "why": "so unsure"})
+
+    def test_what_is_kept(self):
+        """The next trial asks nothing and looks nothing up, also when the look showed nothing. That isn't an answer
+        from Claude, so it isn't counted as one."""
+        for found, last, calls in ((self.earlier.return_value, {"answer": "keep", "why": "so keep"}, 2),
+                                   (("", "no earlier email was found"), {"answer": "unsure", "why": "so unsure"}, 1)):
+            with self.subTest(found[1]):
+                self.says, self.asked, self.saved[:] = ["unsure", "keep"], [], []
+                self.earlier.return_value = found
+                self.earlier.reset_mock()
+                last["looked"] = found[1]
+                judge = self.anew()
+                self.assertFalse(judge.answered(self.rule, message()))
+                self.assertEqual(judge.ask(self.rule, message()), last)
+                first, second = self.saved
+                self.assertEqual((first["answer"], first["cost"], "looked" in first), ("unsure", 0.25, False))
+                self.assertEqual(({**last, **second}, "cost" in second), (second, calls == 2))
+                self.assertEqual(store.judging_cost(datetime.datetime(2026, 1, 1, tzinfo=UTC)), (calls, 0.25 * calls))
+                later = self.anew()
+                self.assertTrue(later.answered(self.rule, message()))
+                for again in (judge, later):
+                    self.assertEqual(again.ask(self.rule, message()), last)
+                self.assertEqual((len(self.asked), self.earlier.call_count, len(self.saved)), (calls, 1, 2))
+                self.saved.pop()
+                self.assertFalse(self.anew().answered(self.rule, message()))
+
+    def test_when_the_look_fails(self):
+        """The email stays unsure, with what went wrong, and the next trial looks again."""
+        self.says = ["unsure"]
+        for number, (error, said) in enumerate((
+                (store.Trouble("the server didn't open it\n (not\x07 now)"), "the server didn't open it (not now)"),
+                (KeyError("x"), "KeyError")), 1):
+            self.earlier.side_effect = error
+            self.assertEqual(self.judge.ask(self.rule, message()), {
+                "answer": "unsure", "why": "so unsure", "looked": f"earlier emails couldn't be looked up: {said}"})
+            self.assertEqual((self.earlier.call_count, len(self.asked), len(self.saved)), (number, 1, 1))
+        self.assertFalse(self.anew().answered(self.rule, message()))
+
+    def test_when_there_is_no_valid_second_answer(self):
+        """What Claude said instead stays out, since it isn't in quotes there. When it can't answer at all, the email
+        waits, and its first answer is kept."""
+        failed = Failed("Claude gave no valid answer: I'd say (keep)")
+        self.says = ["unsure", failed, "keep"]  # the last one is about the made-up email
+        self.assertEqual(self.judge.ask(self.rule, message()), {
+            "answer": "unsure", "why": "so unsure",
+            "looked": "asked again after a look at earlier emails, and Claude gave no valid answer"})
+        self.says = [failed, failed]
+        self.assertRaises(Down, self.judge.ask, self.rule, message())
+        self.assertEqual(([one["answer"] for one in self.saved], self.says), (["unsure"], []))
+
+    def test_what_it_went_by_stays_with_the_decision_of_a_later_rule(self):
+        """But not with an email that is unsure because a file stays closed, since Claude was sure then."""
+        silent, reads = (text.replace("Menus", "First") for text in (MENUS.replace("- Attachments: read\n", ""), MENUS))
+        asks = "\n" + silent.replace("First", "Last")
+        closed = {"files": [("menu.pdf", PDF)], "sender": "Ann <ann@example.org>"}
+        for text, says, parts, outcome, looked in [
+                (silent, ["filter"], {}, "filter", None), (silent, ["unsure", "keep"], {}, "keep", self.LOOKED),
+                (silent + self.PLAIN, ["unsure", "pass"], {}, "filter", self.LOOKED),
+                (silent + asks, ["unsure", "pass", "keep"], {}, "keep", self.LOOKED),
+                (silent, ["unsure", "pass"], {}, "keep", self.LOOKED),
+                (reads, ["unsure", "filter"], closed, "unsure", None),
+                (reads, ["unsure", "keep"], closed, "keep", self.LOOKED)]:
+            with self.subTest(text, says=says):
+                self.says, self.saved[:] = list(says), []
+                decision = decide(message("The menu", **parts), parse(text)[0], self.anew())
+                self.assertEqual((decision.outcome, decision.looked, self.says), (outcome, looked, []))
+
+
 class ResultTest(unittest.TestCase):
     def test_the_result_is_found_among_the_lines(self):
         found = {"type": "result", "total_cost_usd": 0.01}
@@ -536,6 +660,13 @@ class JudgeTest(MailTest):
                 judge.ask(self.rule, message("Another"))
         self.assertEqual(judge.ask(self.rule, message("One"))["answer"], "pass")
         self.assertEqual(len(self.questions()), 1)
+
+    def test_past_its_limit_a_second_look_waits_and_the_first_answer_is_kept(self):
+        self.claude(["", "unsure"])
+        judge = Judge("claude-test", limit=0, save=self.saved.append)
+        judge.pasts = {"you": mock.Mock(**{"earlier.return_value": ("An email", "after a look at 1 earlier email")})}
+        self.assertRaisesRegex(Down, "left for the next run", judge.ask, self.rule, message())
+        self.assertEqual(([record["answer"] for record in self.saved], len(self.questions())), (["unsure"], 1))
 
     def test_the_notes_go_along(self):
         self.judge({"people/priya.md": "# Priya <the neighbour>"}).ask(self.rule, message())

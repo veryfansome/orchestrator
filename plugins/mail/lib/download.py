@@ -1,5 +1,6 @@
 """The mail that trials run on: the inbox, the Trash and what the job moved. It's downloaded once and kept in
-mail.json, so that trying a changed rule doesn't ask the servers again and sees the same mail as before."""
+mail.json, so that trying a changed rule doesn't ask the servers again and sees the same mail as before. When Claude is
+unsure about an email for the first time, the servers are asked what came before it."""
 import datetime
 import hashlib
 import json
@@ -17,7 +18,7 @@ from store import Trouble
 FILE = "mail.json"
 VALUES = ("account", "folder", "uid", "size", "key", "flagged", "answered", "deleted", "seen", "sender", "name",
           "subject", "list_id", "to", "direct", "text", "attachments", "cut", "opened", "trouble", "confirms",
-          "confirmed", "wrote")
+          "confirmed", "wrote", "message_id", "thread")
 
 
 class Mail:

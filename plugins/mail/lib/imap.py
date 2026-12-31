@@ -13,10 +13,10 @@ from message import LIMIT, SERVERS, Message, Server
 from store import Trouble
 
 TIMEOUT = 60
-HEADERS = "FROM TO CC SUBJECT LIST-ID DATE MESSAGE-ID RECEIVED AUTHENTICATION-RESULTS"
+HEADERS = "FROM TO CC SUBJECT LIST-ID DATE MESSAGE-ID IN-REPLY-TO REFERENCES RECEIVED AUTHENTICATION-RESULTS"
 INBOX = "INBOX"
-# These stand for the Trash and for Junk, whatever their names are. A rule can't name a folder like this.
-TRASH, JUNK = "\\Trash", "\\Junk"
+# These stand for the Trash, Junk and the archive, whatever their names are. A rule can't name a folder like this.
+TRASH, JUNK, ARCHIVED = "\\Trash", "\\Junk", "\\Archive"
 OWN = {"\\trash": "Trash", "\\junk": "Junk", "\\sent": "Sent", "\\drafts": "Drafts"}
 # Folders with mail that the user didn't get or put there, views of mail that is elsewhere, and names without a folder.
 OTHER = {"\\junk", "\\sent", "\\drafts", "\\all", "\\flagged", "\\important", "\\noselect", "\\nonexistent"}

@@ -12,7 +12,7 @@ cat > ~/.orchestrator/mail/rules.md <<'RULES'
 ## Everything else
 - Do: flag
 
-A person writing to me who expects an answer, or anything I'd be sorry to see a week late.
+- **flag**: a person who writes to me and expects an answer, or a deadline, payment, cancellation or account problem that asks me to do something
 RULES
 # The emails are older than the days that the empty copy covers, so that the two say the same.
 python3 -B - "$(dirname "${BASH_SOURCE[0]}")/../../../../mail/lib" <<'MAIL'

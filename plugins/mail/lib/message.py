@@ -19,6 +19,7 @@ HEADER_LIMIT = 10_000
 KEY_HEADERS = (b"message-id", b"from", b"date", b"subject", b"received")
 
 ADDRESS = re.compile(r'[^\s@<>()",;:\\\x00-\x1f\x7f]+@[^\s@<>()",;:\\\x00-\x1f\x7f]+')
+ID = re.compile(r"<[^<>\s]+>")
 ENCODED_WORD = re.compile(r"=\?([^?*\s]+)(?:\*[^?\s]*)?\?([bq])\?([^?]*)\?=", re.I)
 
 HIDING_STYLE = re.compile(r"(?<![\w-])(?:display\s*:\s*none|max-height\s*:\s*0(?![\d.]))", re.I)
@@ -308,7 +309,8 @@ class Message:
     `confirmed` is whether the user's mail server says that it's from its address, or None when it doesn't say. For mail
     between two accounts of a provider that says nothing then, it's the provider, such as "iCloud". `confirms` is the
     name by which the server is known, or "". `wrote` has the days before it on which the user wrote to its address, as
-    `Past.wrote` gives them, or is None when nobody looked or could look."""
+    `Past.wrote` gives them, or is None when nobody looked or could look. `message_id` is what other emails call it, or
+    "", and `thread` has what it calls those that it answers. Both are the sender's word."""
 
     def __init__(self, account, folder, uid, received, headers, flags=(), size=0, server=Server()):
         self.account, self.folder, self.uid, self.received, self.size = account, folder, uid, received, size
@@ -318,6 +320,7 @@ class Message:
         self.sender, self.name, self.subject, self.list_id, self.to, self.direct = "", "", "", "", [], []
         self.text, self.attachments, self.cut, self.opened, self.trouble = "", [], False, False, None
         self.confirms, self.confirmed, self.wrote = server.name, None, None
+        self.message_id, self.thread = "", []
         try:
             self.read_headers(headers)
             if self.sender:
@@ -330,7 +333,10 @@ class Message:
         values = {name: value for name, value in reversed(lines)}  # the first of each
         self.subject = decoded(values.get("subject", ""))
         self.list_id = in_brackets(values.get("list-id", "")).casefold()
+        self.message_id = (ID.findall(values.get("message-id", "")) or [""])[0]
         for name, value in lines:
+            if name in ("references", "in-reply-to"):
+                self.thread += ID.findall(value)
             if name in ("to", "cc"):
                 self.to += recipients(value)
             if name == "to":

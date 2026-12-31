@@ -1,5 +1,6 @@
-"""Ask Claude which answer fits an email: one of the rule's own, or one of three that each rule has. And before a rule
-gets attachments that could be opened, ask by the email alone whether they may be.
+"""Ask Claude which answer fits an email: one of the rule's own, or one of three that each rule has. When that is
+`unsure`, ask once more, with what the mailbox shows of the time before the email. And before a rule gets attachments
+that could be opened, ask by the email alone whether they may be.
 
 Claude gets one email at a time and has no tools, so what an email or its attachments say can do no more than sway
 which of these answers is picked, and what the reason for it says.
@@ -19,7 +20,7 @@ import store
 from message import LIMIT, Message
 from notes import addresses, together
 from rules import SUSPECTS
-from words import counted, shown
+from words import clean_reason, counted, shown
 
 EMPTY = "/var/empty"  # macOS keeps it empty. Claude Code can add files of the folder it runs in to a prompt.
 TEXT_LIMIT = 15_000  # characters of a message that the judge gets
@@ -45,7 +46,7 @@ def text_of(name):
         return f.read()
 
 
-INSTRUCTIONS, LOOK = text_of("judge.md"), text_of("look.md")
+INSTRUCTIONS, LOOK, AGAIN = text_of("judge.md"), text_of("look.md"), text_of("again.md")
 
 
 class Failed(Exception):
@@ -164,7 +165,8 @@ def made_up():
 class Judge:
     """`notes` is what `notes.read` gives. `answers` has the earlier answers by question, and `save` is called with each
     new one. With a `limit`, no call begins that many seconds after the first. `earlier` gives what `Log.files_from`
-    does. Can be used from several threads."""
+    does. `pasts` has the Past of each account by its name, and emails of one without it get no second look. Can be used
+    from several threads."""
 
     def __init__(self, model, notes=None, answers=None, save=lambda record: None, limit=float("inf"),
                  earlier=lambda message: ()):
@@ -173,6 +175,7 @@ class Judge:
         self.end, self.limit = float("inf"), limit
         self.calls, self.seconds, self.cost = 0, 0.0, 0.0
         self.down = None  # why Claude can't be asked, once that's known
+        self.pasts = {}
         self.counting, self.asking_why = threading.Lock(), threading.Lock()
 
     def grounds(self, rule, message):
@@ -271,14 +274,46 @@ class Judge:
         look = self.look(rule, message)
         if look and self.key(look) not in self.answers:
             return False
-        return self.key(self.question(rule, message, self.given(rule, message))) in self.answers
+        question = self.question(rule, message, self.given(rule, message))
+        first = self.answers.get(self.key(question))
+        again = first and self.again(question, first, message)
+        return bool(first) and (not again or self.key(again) in self.answers)
 
     def ask(self, rule, message):
-        """{"answer": ..., "why": ...}. Raises Failed for this email, or Down for all."""
-        return self.put(self.question(rule, message, self.given(rule, message)), rule)
+        """{"answer": ..., "why": ...}, and with a second look "looked": what that went by. Raises Failed for this
+        email, or Down for all."""
+        question = self.question(rule, message, self.given(rule, message))
+        first = self.put(question, rule)
+        again = self.again(question, first, message)
+        return self.look_back(again, first, rule, message) if again else first
 
-    def put(self, question, rule):
-        """The same for a question that came up with this rule."""
+    def again(self, question, first, message):
+        """The question that follows an `unsure`, or None. When the mail server couldn't confirm the address, the past
+        is that of the person whose address was used."""
+        if first["answer"] != "unsure" or message.confirmed is False or message.account not in self.pasts:
+            return None
+        return question._replace(instructions=f"{question.instructions}\n{AGAIN}")
+
+    def look_back(self, again, first, rule, message):
+        """The answer to that. What the mailbox shows goes beside, since it changes from day to day. The first answer
+        stays when there is nothing, which is kept, and when something goes wrong, which isn't."""
+        key = self.key(again)
+        if key in self.answers:
+            return self.answers[key]
+        try:
+            earlier, looked = self.pasts[message.account].earlier(message)
+        except Exception as e:  # a fault of ours too, or it would hold up the mail
+            said = clean_reason(e) if isinstance(e, store.Trouble) else type(e).__name__
+            return {**first, "looked": f"earlier emails couldn't be looked up: {said}"}
+        if not earlier:
+            return self.keep(key, {**first, "looked": looked})
+        try:
+            return self.put(again._replace(beside=again.beside + tagged("earlier", earlier)), rule, looked=looked)
+        except Failed:
+            return {**first, "looked": "asked again after a look at earlier emails, and Claude gave no valid answer"}
+
+    def put(self, question, rule, **more):
+        """What Claude says to a question that came up with this rule, and what `more` is kept with it."""
         key = self.key(question)
         if key in self.answers:
             return self.answers[key]
@@ -291,9 +326,12 @@ class Judge:
         except Failed:
             self.check(rule)
             raise
+        return self.keep(key, {**answer, **more}, cost=cost)
+
+    def keep(self, key, answer, **more):
         self.answers[key] = answer
         with self.counting:
-            self.save({"question": key, **answer, "cost": cost,
+            self.save({"question": key, **answer, **more,
                        "at": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")})
         return answer
 
