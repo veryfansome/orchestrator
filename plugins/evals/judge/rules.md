@@ -92,4 +92,4 @@ Mail that goes out to many people at once.
 ## Everything else
 - Do: flag
 
-A person writing to me who expects an answer, or anything I'd be sorry to see a week late.
+- **flag**: a person who writes to me and expects an answer, or a deadline, payment, cancellation or account problem that asks me to do something

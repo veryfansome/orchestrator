@@ -36,7 +36,7 @@ mail-init you@icloud.com you@gmail.com
 mail-init you@club.example --host imap.club.example
 ```
 
-This creates `~/.orchestrator/mail/` with two rules to start from, one about advertising and one for everything else. **With these, the first trial has Claude read each message of the last 7 days in the inbox and the Trash.** If you don't want that, take out the second one first; [What Claude gets](#what-claude-gets) says more.
+This creates `~/.orchestrator/mail/` with one rule to start from. It flags what asks something of you, and moves nothing but [suspicious mail](#suspicious-mail). **With it, the first trial has Claude read each message of the last 7 days in the inbox and the Trash.** If you don't want that, put a rule without a policy in its place first; [What Claude gets](#what-claude-gets) says more. For what you don't want to see, add [rules](#rules) above it, such as the one on marketing there.
 
 It then tells you, for each account:
 
@@ -106,7 +106,7 @@ A personal message that only mentions the gym doesn't count.
 ## Everything else
 - Do: flag
 
-A person writing to me who expects an answer, or anything I'd be sorry to see a week late.
+- **flag**: a person who writes to me and expects an answer, or a deadline, payment, cancellation or account problem that asks me to do something
 ```
 
 | Line | Meaning |
@@ -125,6 +125,7 @@ A person writing to me who expects an answer, or anything I'd be sorry to see a 
 - **The first rule that fits decides.** An exception is a rule above, or a sentence in the policy. When Claude finds that a policy isn't about a message, the next rule gets its turn.
 - **Lines of the same kind are alternatives, and different kinds have to fit together.**
 - **Phrases match whole words,** whatever their case and spacing: `sale` fits "Big SALE!" and not "wholesale". Quotes around a phrase don't count.
+- **A policy should only ask what Claude can see:** in the email, in your notes, or in [what you did with earlier mail](#when-claude-is-unsure). "A payment that asks me to do something" is in the email. "Anything I'd be sorry to miss" is in none of them, so Claude guesses or is unsure.
 - **The last rule can do without match lines.** It then gets each message that no other rule decided. It needs a policy, and can flag or keep but not move anything, except for [suspicious mail](#suspicious-mail). Without such a rule, that mail is left alone and Claude doesn't see it.
 - **An error stops the whole file,** and `inbox try` names its line. New mail then stays in the inbox until the file is fixed. Skipping one broken rule could drop the exception that protects something. A `From` or `To` with a [note](#a-group-from-your-notes) that isn't there is an error too.
 - **The job reads the file each time,** and the notes that it names, so a change counts within ten minutes. For more than a small edit, change a copy and try it first.

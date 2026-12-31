@@ -305,7 +305,9 @@ def serve():
         note.parent.mkdir(parents=True, exist_ok=True)
         note.write_text(line + "\n")
     before, heading, rules = (TESTS.parent / "templates" / "rules.md").read_text().partition("## ")
-    Path(folder, "rules.md").write_text(f"{before}{mailbox.LETTERS}\n{mailbox.RULES}\n{heading}{rules}")
+    marketing = "## Marketing\n- Text: unsubscribe\n- Do: filter, keep\n\n**filter** advertising, and **keep** an order."
+    Path(folder, "rules.md").write_text(
+        f"{before}{mailbox.LETTERS}\n{mailbox.RULES}\n{marketing}\n\n{heading}{rules}")
     Path(folder, "config.json").write_text(json.dumps({"model": "claude-test", "accounts": [
         {"name": "you", "address": ADDRESS, "host": f"localhost:{server.port}", "confirms": CONFIRMS,
          "started": started.isoformat()}]}))
