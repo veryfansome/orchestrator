@@ -23,6 +23,8 @@ HOME=$T $P/memory-extended-init
   ```
 
   With `turns` in place of `add`, it lists the turns of this conversation. `add` with the times of two earlier ones as `--from` and `--to` should name these turns, and `read` should then print from the one to the other.
+
+  `session-pointers remind` is what the hooks run, with the event on stdin. With `"hook_event_name": "UserPromptSubmit"`, a `session_id` of your own and the `transcript_path` of a long session, it prints a reminder once. To see what Claude does with one, run `claude -p` with `--setting-sources project`, hooks in `--settings` that call a copy of the plugin with a small `REMIND`, and `HOME=$T` for that copy alone.
 - **`people recall`** is what the hooks run, with the event on stdin. It tells each match once per `session_id`.
 - **`todos`** depends on the project, which is the repo or folder it runs in. To see scopes work, run it in two folders under `$T`, with `todos cover <scope>` in one of them. `todos` also comes up through `people recall`, on `SessionStart` too, and what the user sees is in `systemMessage`. To let a week pass, move back the date in its `Due` line and the day on which it was last shown:
 

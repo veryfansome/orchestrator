@@ -4,7 +4,8 @@
 A pointer is a bookmark into a session's transcript: a time, and a line that names what was
 discussed or done. It is listed for 30 days, as long as Claude Code still has the transcript. Nothing is copied from
 the transcript, and pointers stay on this machine, in
-~/.orchestrator/memory-extended/session-pointers/. `read` notes there that a pointer was followed.
+~/.orchestrator/memory-extended/session-pointers/. `read` notes there that a pointer was followed,
+and `remind`, which hooks run, that Claude was reminded to set one.
 
 A pointer covers the conversation since the session's previous one. To mark an exact part, find
 its turns with `turns`, and give their times to `add --from` and `add --to`.
@@ -24,14 +25,20 @@ from project import project
 
 CLAUDE = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(os.path.expanduser("~"), ".claude")
 # One file per session, named after its ID, so sessions running at once don't share one. It has the pointers that
-# the session left, and a line for each time it followed one, its own or another's.
+# the session left, a line for each time it followed one, its own or another's, and one for each reminder.
 POINTERS = os.path.expanduser("~/.orchestrator/memory-extended/session-pointers")
+GUIDANCE = os.path.join(os.path.dirname(POINTERS), "prefer-session-pointer.md")
 
 MAX_AGE = timedelta(days=30)
 # Every session of the project starts with the list, so these keep it short. Its hook can add 10,000 characters.
 MAX_SHOWN = 30
 MAX_NOTE = 140
 MAX_LINE = 120  # of a turn or a note in the output of `turns`
+
+# How many tokens can come after the last pointer or reminder before Claude is reminded: with the user's next message,
+# since a piece of work often ends there, and at the latest while Claude works.
+REMIND, REMIND_AT_WORK = 60_000, 80_000
+TAIL = 256 * 1024  # bytes of a transcript to look through first, since it can have many megabytes
 
 # What --from and --to take, and how long the time lasts that it names.
 TIMES = {"%Y-%m-%d %H:%M:%S": timedelta(seconds=1), "%Y-%m-%d %H:%M": timedelta(minutes=1)}
@@ -77,6 +84,19 @@ def load(path):
                                              and datetime.fromisoformat(record["from"]).astimezone()})
 
 
+def stored(session):
+    """The pointers that a session left."""
+    path = os.path.join(POINTERS, session + ".jsonl")
+    return load(path) if os.path.exists(path) else []
+
+
+def counts(session):
+    """[(when, how many tokens the conversation had, "reminded" or "compacted", or None for a pointer)]"""
+    path = os.path.join(POINTERS, session + ".jsonl")
+    return parse(path, lambda record, time: (time, int(record["tokens"]), record.get("mark"))
+                 ) if os.path.exists(path) else []
+
+
 def follows():
     """{the ID of a pointer: [the last time that a session followed it, for each session that did]}"""
     found = collections.defaultdict(list)
@@ -116,7 +136,7 @@ def this_session():
 def span(option, text, found):
     """The first and last moment of the minute or second that an option names.
 
-    When the clocks go back, an hour comes twice. Then it's the one in which a turn began.
+    When the clocks go back, an hour comes twice. Then it's the one in which a turn began, or else the later one.
     """
     for form, length in TIMES.items():
         try:
@@ -125,7 +145,9 @@ def span(option, text, found):
             continue
         end = start + length - timedelta(microseconds=1)
         spans = [(start.replace(fold=fold).astimezone(), end.replace(fold=fold).astimezone()) for fold in (0, 1)]
-        return next(((a, b) for a, b in spans if any(began and a <= began <= b for began, _ in found)), spans[0])
+        past = [(a, b) for a, b in spans if a <= datetime.now().astimezone()]
+        return next(((a, b) for a, b in spans if any(began and a <= began <= b for began, _ in found)),
+                    max(past, default=spans[0]))
     fail(f"{option} takes a time such as \"2026-03-14 15:09\", with or without seconds, and not {text!r}")
 
 
@@ -165,6 +187,17 @@ def add(words, begin=None, end=None):
     }
     if begin:
         pointer["from"] = found[marks[0][1]][0].isoformat()
+    # How far the conversation has pointers now, for `remind`.
+    until = None
+    if marks:
+        this = {"time": time, "from": begin and found[marks[0][1]][0]}
+        # What came before a reminder or compaction is settled, with a pointer or without. Nobody asks about it again.
+        settled = [{"time": when, "from": None} for when, _, mark in counts(session) if mark]
+        first = max(1, uncovered([*stored(session), *settled, this], found, len(found)))
+        until = found[first][0] if first < len(found) else None
+    tokens = context(path, until)
+    if tokens:
+        pointer["tokens"] = tokens
     append(session, pointer)
     print(f"Left pointer {pointer['id']} for {pointer['project']}: {note}")
     for what, turn in marks:
@@ -257,9 +290,7 @@ def turn_line(turn):
 def show_turns():
     session, path = this_session()
     found = conversation(path)
-    stored = os.path.join(POINTERS, session + ".jsonl")
-    pointers = sorted(load(stored), key=lambda p: p["time"]) if os.path.exists(stored) else []
-    left = [(turn_at(found, p["time"]), p) for p in pointers]
+    left = [(turn_at(found, p["time"]), p) for p in sorted(stored(session), key=lambda p: p["time"])]
     for i, turn in enumerate(found):
         if turn[0]:
             print(turn_line(turn))
@@ -269,19 +300,37 @@ def show_turns():
                 print(f"    pointer {p['id']}{since}: {shorten(p['note'])}")
 
 
+def uncovered(pointers, found, end):
+    """The index of the first turn before `end` from which on the conversation has no pointer.
+
+    A pointer without "from" covers all that came before it. One that marks an exact part doesn't, so it only counts
+    when nothing lies between.
+    """
+    ends = [turn_at(found, p["time"]) for p in pointers if not p["from"]]
+    first = max((i + 1 for i in ends if i < end), default=0 if found[0][1] else 1)  # text before turn 1 is rare
+    for begin, last in sorted((turn_at(found, p["from"]), turn_at(found, p["time"])) for p in pointers if p["from"]):
+        if begin <= first <= last < end:
+            first = last + 1
+    return first
+
+
+def part(pointer, found):
+    """The index of the first and the last turn that a pointer covers."""
+    last = turn_at(found, pointer["time"])
+    if pointer["from"]:
+        return turn_at(found, pointer["from"]), last
+    pointers = stored(pointer["session"])
+    later = pointers[[p["id"] for p in pointers].index(pointer["id"]):]  # which can't cut short what this one covers
+    return uncovered([p for p in pointers if not (p["from"] and p in later)], found, last), last
+
+
 def read(pointer_id):
     pointer = next((p for p in recent() if p["id"] == pointer_id), None)
     if not pointer:
         fail(f"no recent pointer {pointer_id} in this project")
     path = transcript(pointer["session"])
     found = conversation(path)
-    # To the end of the pointer's turn, from where it says, or else from the turn after the session's previous pointer.
-    last = turn_at(found, pointer["time"])
-    if pointer["from"]:
-        first = turn_at(found, pointer["from"])
-    else:
-        earlier = [turn_at(found, p["time"]) for p in load(os.path.join(POINTERS, pointer["session"] + ".jsonl"))]
-        first = max((i + 1 for i in earlier if i < last), default=0)
+    first, last = part(pointer, found)
     texts = [text for _, texts in found[first:last + 1] for text in texts]
     if not texts:
         not_found(path)
@@ -294,6 +343,83 @@ def read(pointer_id):
     print(f"{pointer['time']:%Y-%m-%d %H:%M}, left in the last turn below: {pointer['note']}")
     print(f"Full transcript, tool calls included: {path}\n")
     print("\n\n".join(texts))
+
+
+def request(line, until=None):
+    """How many tokens the request had that a line of a transcript is about. 0 for another line, None for compaction."""
+    if b'"usage"' not in line and b'"compact_boundary"' not in line:
+        return 0
+    try:
+        entry = json.loads(line)
+        if entry.get("subtype") == "compact_boundary":
+            return None
+        if entry.get("type") != "assistant" or entry.get("isSidechain"):
+            return 0
+        if until and datetime.fromisoformat(entry["timestamp"].replace("Z", "+00:00")) >= until:
+            return 0
+        usage = entry["message"].get("usage") or {}
+        return sum(usage.get(kind) or 0 for kind in (
+            "input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"))
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return 0
+
+
+def context(path, until=None):
+    """How many tokens the last request had, or the last one before a time.
+
+    None when the transcript doesn't say, or when the conversation was compacted since then.
+    """
+    with open(path, "rb") as f:
+        end, length = f.seek(0, os.SEEK_END), TAIL
+        while True:
+            start = max(0, end - length)
+            f.seek(start)
+            # The first line can be cut, and is no JSON then.
+            for tokens in (request(line, until) for line in reversed(f.read(end - start).split(b"\n"))):
+                if tokens != 0:
+                    return tokens
+            if not start:
+                return None
+            length *= 4
+
+
+def remind():
+    """Tell Claude to set a pointer when much of the conversation has none.
+
+    A hook isn't told how full the context is, so this counts the tokens since the last pointer in the transcript.
+    """
+    event = json.load(sys.stdin.buffer)
+    if event.get("agent_id") or not os.path.exists(GUIDANCE):
+        return  # a subagent has a context of its own, and without the guidance the user doesn't want pointers
+    try:
+        tokens = context(event["transcript_path"])
+    except OSError:
+        return
+    if not tokens:
+        return
+    session = event["session_id"]
+    known = counts(session)
+    if known:
+        since = known[-1][1]  # up to where the conversation has pointers, or Claude was reminded
+    else:  # what the first request had is mostly not from the conversation
+        with open(event["transcript_path"], "rb") as f:
+            since = next(filter(None, map(request, f)))
+    now = datetime.now().astimezone()
+    if tokens < since:  # compacted meanwhile, so the count starts again
+        append(session, {"mark": "compacted", "time": now.isoformat(), "tokens": tokens})
+        return
+    new = tokens - since
+    message = event["hook_event_name"] == "UserPromptSubmit"
+    if new < (REMIND if message else REMIND_AT_WORK):
+        return
+    # With a message, what there is to point to ended before it.
+    earlier = f" --to \"{now - timedelta(seconds=5):%Y-%m-%d %H:%M:%S}\"" if message else ""
+    append(session, {"mark": "reminded", "time": now.isoformat(), "tokens": tokens})
+    print(json.dumps({"hookSpecificOutput": {"hookEventName": event["hook_event_name"], "additionalContext":
+          f"About {round(new, -4):,} tokens of this conversation came after the last session pointer or reminder. "
+          f"Before you {'answer' if message else 'go on'}, set a pointer for each subject in them that is worth "
+          f"finding again, with `session-pointers add{earlier} \"<subject>\"`. When nothing is, set none. "
+          "The user doesn't need to hear about this."}}))
 
 
 def main():
@@ -310,6 +436,7 @@ def main():
     commands.add_parser("turns", help="print when each turn of this session began, and where its pointers are")
     commands.add_parser("list", help="print this project's recent pointers")
     commands.add_parser("read", help="print the conversation behind a pointer").add_argument("id")
+    commands.add_parser("remind", help="what the hooks run, with an event on stdin: remind Claude to set a pointer")
     args = parser.parse_args()
     if args.command == "add":
         add(args.note, args.begin, args.end)
@@ -317,6 +444,8 @@ def main():
         show()
     elif args.command == "turns":
         show_turns()
+    elif args.command == "remind":
+        remind()
     else:
         read(args.id)
 

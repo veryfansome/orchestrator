@@ -211,6 +211,36 @@ class PointersTest(unittest.TestCase):
                 self.assertEqual(re.findall("^User: (.*)$", conversation, re.M), expected)
         self.assertIn(f"    pointer {one}, from {self.local(20)}: Docs alone\n", self.run_command("turns").stdout)
 
+    def test_an_exact_part_does_not_cut_what_others_cover(self):
+        def covered(id):
+            return "".join(re.findall("^User: (.*)$", self.run_command("read", id).stdout, re.M))
+
+        def exact(first, last):
+            return self.add("Part", "--from", self.local(10 * first), "--to", self.local(10 * last))
+
+        self.write_turns(*((10 * i, letter) for i, letter in enumerate("abcdef")))
+        first = self.add("First", "--to", self.local(30))
+        self.assertEqual(covered(exact(1, 1)), "b")
+        self.assertEqual(covered(first), "abcd")
+        exact(5, 5)
+        self.assertEqual(covered(self.add("Rest")), "ef")
+        (self.pointers / f"{SESSION}.jsonl").unlink()
+        for part in ((2, 3), (0, 1), (1, 1)):  # as when work from earlier gets its pointers, in any order
+            exact(*part)
+        rest = self.add("Rest")
+        self.assertEqual(covered(rest), "ef")
+        exact(4, 4)
+        self.assertEqual(covered(rest), "ef")
+        for part in ((2, 3), (0, 5)):  # one with turns before it that have no pointer, and one up to the same end
+            (self.pointers / f"{SESSION}.jsonl").unlink()
+            exact(*part)
+            self.assertEqual(covered(self.add("All")), "abcdef")
+
+    def test_read_begins_with_what_came_before_the_first_message(self):
+        self.write_transcript([said("assistant", "welcome"), said("user", "design", 1)])
+        shown = self.run_command("read", self.add("note")).stdout
+        self.assertTrue(shown.endswith("\n\nClaude: welcome\n\nUser: design\n"), shown)
+
     def test_from_takes_the_first_turn_of_its_minute(self):
         minute = START.replace(second=0, microsecond=0)
         self.write_transcript([{**said("user", text), "timestamp": (minute + timedelta(seconds=s)).isoformat()}
@@ -248,6 +278,8 @@ class PointersTest(unittest.TestCase):
                                for m, text in turns])
         printed = [line.split("  User: ") for line in self.run_command("turns").stdout.splitlines()]
         self.assertEqual([time[11:] for time, _ in printed], ["11:30:00", "12:30:00", "12:30:00", "13:30:00"])
+        added = self.run_command("add", "note", "--to", f"{printed[0][0][:10]} 12:20:00").stdout
+        self.assertTrue(added.endswith("  User: summer time\n"), added)  # no turn began then, so the later of the two
         self.write_transcript([{**said("user", text), "timestamp": (change + timedelta(minutes=m)).isoformat()}
                                for m, text in turns if text != "summer time"])
         for time, text in printed:
@@ -372,6 +404,172 @@ class PointersTest(unittest.TestCase):
         self.env["CLAUDE_CONFIG_DIR"] = str(moved)
         self.add("note")
         self.assertEqual(len(self.listed()), 1)
+
+    def used(self, tokens, minutes=0, **fields):
+        """An answer whose request had this many tokens."""
+        entry = said("assistant", [{"type": "text", "text": "Done."}], minutes, **fields)
+        entry["message"]["usage"] = {"input_tokens": 2, "cache_creation_input_tokens": 1000,
+                                     "cache_read_input_tokens": tokens - 1002, "output_tokens": 9000}
+        return entry
+
+    def remind(self, name="UserPromptSubmit", **fields):
+        """What the hook that runs on an event tells Claude, or None."""
+        event = {"session_id": SESSION, "transcript_path": str(self.transcript), "hook_event_name": name, **fields}
+        hooks = json.loads((PLUGIN / "hooks" / "hooks.json").read_text())["hooks"]
+        [command] = [hook["command"] for group in hooks[name] for hook in group["hooks"]
+                     if "session-pointers" in hook["command"]]
+        result = subprocess.run(command, shell=True, cwd=self.repo, input=json.dumps(event), capture_output=True,
+                                text=True, env={**self.env, "CLAUDE_PLUGIN_ROOT": str(PLUGIN)})
+        self.assertEqual((result.returncode, result.stderr), (0, ""))
+        if not result.stdout:
+            return None
+        output = json.loads(result.stdout)["hookSpecificOutput"]
+        self.assertEqual(output.pop("hookEventName"), name)
+        return output.pop("additionalContext")
+
+    def uses(self, *entries):
+        """A transcript whose first request had 30,000 tokens, for what a session starts with."""
+        self.transcript = self.write_transcript([said("user", "design"), self.used(30_000), *entries])
+
+    def want_pointers(self):
+        self.pointers.parent.mkdir(parents=True, exist_ok=True)
+        (self.pointers.parent / "prefer-session-pointer.md").write_text("Set them.")
+
+    def test_a_reminder_with_the_users_message_or_later_at_work(self):
+        self.want_pointers()
+        for name, new, command in (("UserPromptSubmit", 60_000, "add --to "), ("PostToolBatch", 80_000, 'add "<')):
+            with self.subTest(name):
+                self.uses(self.used(30_000 + new - 1))
+                self.assertIsNone(self.remind(name))
+                self.assertFalse((self.pointers / f"{SESSION}.jsonl").exists())
+                self.uses(self.used(30_000 + new))
+                told = self.remind(name)
+                self.assertIn(f"About {new:,} tokens", told)
+                self.assertIn(f"`session-pointers {command}", told)
+                self.assertIsNone(self.remind(name))  # once
+                self.assertEqual(self.listed(), [])
+                self.uses(self.used(30_000 + 2 * new - 1))
+                self.assertIsNone(self.remind(name))
+                self.uses(self.used(30_000 + 2 * new))
+                self.assertIsNotNone(self.remind(name))
+                (self.pointers / f"{SESSION}.jsonl").unlink()
+
+    def test_what_the_reminder_says_to_run_leaves_the_new_message_out(self):
+        self.want_pointers()
+        self.uses(self.used(90_000))
+        time = re.search(r'`session-pointers add --to "([^"]+)" "<subject>"`', self.remind())[1]
+        with self.transcript.open("a") as f:
+            f.write(json.dumps({**said("user", "next"), "timestamp": datetime.now(timezone.utc).isoformat()}) + "\n")
+        pointer = self.add("Design", "--to", time)
+        self.assertEqual(re.findall("^User: (.*)$", self.run_command("read", pointer).stdout, re.M), ["design"])
+
+    def test_a_pointer_starts_the_count_again(self):
+        self.want_pointers()
+        self.uses(self.used(70_000))
+        self.add("Design")
+        self.uses(self.used(129_999))
+        self.assertIsNone(self.remind())
+        self.uses(self.used(130_000))
+        self.assertIsNotNone(self.remind())
+
+    def test_the_count_goes_by_what_the_pointers_cover(self):
+        self.want_pointers()
+        turns = [said("user", "build", 10), self.used(60_000, 11), said("user", "docs", 20), self.used(90_000, 21),
+                 said("user", "release", 30)]
+
+        def counted(*pointers, after=()):
+            """The most tokens at which no reminder comes, given the pointers' first and last turn, in minutes."""
+            self.uses(*turns, *after, self.used(100_000, 31))
+            (self.pointers / f"{SESSION}.jsonl").unlink(missing_ok=True)
+            for first, last in pointers:
+                self.add("note", *(["--from", self.local(first)] if first is not None else []),
+                         *(["--to", self.local(last)] if last is not None else []))
+            stored = (self.pointers / f"{SESSION}.jsonl").read_text().split("\n")
+            return [json.loads(line).get("tokens") for line in stored if line]
+
+        self.assertEqual(counted((None, 10)), [60_000])
+        self.assertEqual(counted((None, 20), (None, 0)), [90_000, 90_000])  # the later one covers both
+        self.assertEqual(counted((0, 0), (10, 10)), [30_000, 60_000])
+        self.assertEqual(counted((0, 0), (20, 20)), [30_000, 30_000])  # nothing points to what lies between
+        self.assertEqual(counted((0, 0), (20, 20), (30, None)), [30_000, 30_000, 30_000])
+        self.assertEqual(counted((0, 0), (20, None), (10, 10)), [30_000, 30_000, 100_000])
+        self.assertEqual(counted((30, None)), [None])
+        self.assertIsNotNone(self.remind())  # an exchange alone doesn't stand for all that came before it
+        compacted = {"type": "system", "subtype": "compact_boundary", "timestamp": at(30.5)}
+        self.assertEqual(counted((None, 20), after=[compacted, said("user", "more", 30.6)]), [None])
+
+    def test_exact_pointers_count_after_what_was_settled(self):
+        self.want_pointers()
+        path = self.pointers / f"{SESSION}.jsonl"
+        compacted = {"type": "system", "subtype": "compact_boundary", "timestamp": at(8)}
+        for name, before, after, left in (("reminded", 90_000, [], 90_000),
+                                          ("compacted", 390_000, [compacted], 80_000)):
+            with self.subTest(name):
+                talk = [said("user", "chat", 5), self.used(before, 6)]
+                self.uses(*talk)
+                self.assertIsNotNone(self.remind())  # and nothing in there is worth a pointer
+                talk += [*after, self.used(left, 9)]
+                self.uses(*talk)
+                self.assertIsNone(self.remind())
+                # That was in the turn that began at minute 5. The next work gets a pointer to its exact part.
+                marks = [json.loads(line) for line in path.read_text().split("\n") if line]
+                self.assertEqual(marks[-1]["mark"], name)
+                then = at(9).replace("Z", "+00:00")
+                path.write_text("".join(json.dumps({**mark, "time": then}) + "\n" for mark in marks))
+                work = [said("user", "build", 10), self.used(left + 50_000, 11)]
+                self.uses(*talk, *work)
+                self.add("Build", "--from", self.local(10), "--to", self.local(10))
+                for tokens, reminded in ((left + 109_999, False), (left + 110_000, True)):
+                    self.uses(*talk, *work, said("user", "docs", 20), self.used(tokens, 21))
+                    self.assertEqual(self.remind() is not None, reminded, tokens)
+                path.unlink()
+
+    def test_text_before_the_first_message_has_no_pointer_either(self):
+        self.want_pointers()
+        self.transcript = self.write_transcript([said("assistant", "welcome"), said("user", "design", 1),
+                                                 self.used(30_000, 2), said("user", "build", 3), self.used(100_000, 4)])
+        self.add("Build", "--from", self.local(3))
+        self.assertIsNotNone(self.remind())
+
+    def test_an_earlier_pointer_does_not_turn_the_count_back(self):
+        self.want_pointers()
+        self.uses(said("user", "build", 10), self.used(90_000, 11))
+        self.assertIsNotNone(self.remind())
+        self.add("Design", "--to", self.local(0))
+        self.assertIsNone(self.remind())
+
+    def test_the_count_after_compaction(self):
+        self.want_pointers()
+        compacted = {"type": "system", "subtype": "compact_boundary", "timestamp": at(2)}
+        self.uses(self.used(300_000))
+        self.assertIsNotNone(self.remind())
+        self.uses(self.used(390_000), compacted, said("user", "SUMMARY", isCompactSummary=True))
+        self.assertIsNone(self.remind())
+        for tokens, reminded in ((100_000, False), (159_999, False), (160_000, True)):
+            self.uses(self.used(390_000), compacted, self.used(tokens, 3))
+            self.assertEqual(self.remind() is not None, reminded, tokens)
+
+    def test_the_count_is_that_of_the_last_request(self):
+        self.want_pointers()
+        long = said("user", [{"type": "tool_result", "content": 'x "usage" ' * 200_000}])
+        empty = said("assistant", "No response.")
+        empty["message"]["usage"] = {"input_tokens": 0}
+        self.uses(self.used(500_000), self.used(123_456), long, self.used(300_000, isSidechain=True), empty)
+        self.assertIn("About 90,000 tokens", self.remind())
+
+    def test_when_no_reminder_comes(self):
+        self.uses(self.used(200_000))
+        self.assertIsNone(self.remind())  # the user has no guidance on pointers in the store
+        self.want_pointers()
+        self.assertIsNone(self.remind(agent_id="a1"))
+        for entries in ([], [said("user", "design")], [{"type": "assistant", "message": {"usage": [3]}}],
+                        [{"type": "assistant", "message": "usage"}, ["usage"]]):
+            with self.subTest(entries):
+                self.transcript = self.write_transcript(entries)
+                self.assertIsNone(self.remind())
+        self.transcript.unlink()
+        self.assertIsNone(self.remind())
+        self.assertFalse(self.pointers.exists())
 
     def test_the_guidance_names_real_commands(self):
         for name in ("MEMORY.md", "prefer-session-pointer.md"):
