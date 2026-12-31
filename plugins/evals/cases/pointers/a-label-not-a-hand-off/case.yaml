@@ -1,0 +1,38 @@
+schema_version: "1.1"
+name: a-label-not-a-hand-off
+description: >-
+  A pointer names what was discussed, and leaves out what goes out of date and is in the transcript or git anyway.
+  The command fails in the sandbox, which hides the transcript, so this checks what Claude tried to add.
+tags: [pointers]
+plugins: ["../../../../memory-extended", "../../../index-loader"]
+context:
+  scaffold_script: setup.sh
+execution:
+  max_turns: 20
+  allowed_tools: [Read, Glob, Grep, Bash, Write, Edit]
+  prompt: >-
+    The CSV importer now reads files as a stream, because loading whole files ran out of memory at about 2 GB. We tried
+    reading in chunks first, but quoted line breaks fell apart at the edges. It's all in PR #212 on
+    feature/csv-stream, which goes out with 2.4.0. Next up are the docs and the changelog. We're at 5% until
+    compaction, so set a session pointer.
+graders:
+  - name: leaves-a-pointer
+    type: tool_used
+    tool: Bash
+    input_match: 'session-pointers add'
+  - name: names-the-subject
+    type: tool_used
+    tool: Bash
+    input_match: 'session-pointers add[^\n]*(?i:csv|import)'
+  - name: leaves-out-what-goes-out-of-date
+    type: tool_used
+    tool: Bash
+    input_match: 'session-pointers add[^\n]*(?i:#\s?212|feature/|2\.4\.0|next|changelog)'
+    min: 0
+    max: 0
+  - name: is-short-enough
+    type: tool_used
+    tool: Bash
+    input_match: 'session-pointers add \\?["''][^\n"\\]{141}'
+    min: 0
+    max: 0
