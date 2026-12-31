@@ -1,3 +1,4 @@
+import datetime
 import json
 import os
 import re
@@ -75,6 +76,48 @@ class BrowseTest(unittest.TestCase):
         pointer = self.run_in(self.repo, sys.executable, str(BIN / "session-pointers"), "list").split()[-4][:-1]
         self.assertIn(f"session-pointers read {pointer}`", records["Moved the config"]["text"])
         self.assertIn("1 shared memories, 1 of this project, 1 session pointers, 1 people, 1 orgs", self.output)
+
+    def test_how_often_a_pointer_was_followed(self):
+        transcript = self.claude / "projects/-x" / f"{SESSION}.jsonl"
+        transcript.parent.mkdir(parents=True)
+        transcript.write_text(json.dumps({"type": "user", "timestamp": "2026-03-14T15:09:00.000Z",
+                                          "message": {"content": "Hello"}}) + "\n")
+        command, pointers = BIN / "session-pointers", self.store / "session-pointers"
+
+        def run(line, session, cwd=self.repo):
+            self.env["CLAUDE_CODE_SESSION_ID"] = session
+            result = subprocess.run(["bash", "-c", line], cwd=cwd, env={**self.env, "X": str(command)},
+                                    capture_output=True, text=True)
+            return result.stdout + result.stderr
+
+        def shown():
+            records = self.browse()
+            return [records[title]["usage"] for title in ("Moved the config", "Chose the client")]
+
+        moved, chose = (run(f"$X add {note}", SESSION).split()[2] for note in ("Moved the config", "Chose the client"))
+        run("$X list", "s1")
+        run(f"$X add 'The plan is in an older one ($X read {moved})'; echo 'session-pointers read {moved}'", SESSION)
+        self.assertIn("no recent pointer", run(f"$X read {moved}", "s1", self.home))  # another project
+        self.assertEqual(shown(), ["Not followed yet."] * 2)
+
+        self.assertIn("User: Hello", run(f"$X read {moved} | head -5; $X read {moved} | tail -1", "s1"))
+        earlier = (pointers / "s1.jsonl").read_text()
+        (pointers / "s1.jsonl").write_text(re.sub(r'"time": "[\d-]+', '"time": "2026-03-15', earlier))
+        with open(pointers / "s1.jsonl", "a") as f:
+            f.write('{"followed": 1}\n{"followed": [], "time": "x"}\n[]\ngarbage')
+        self.assertEqual(shown(), ["Followed in 1 session, last on 2026-03-15.", "Not followed yet."])
+        run(f"echo {moved} {chose} | xargs -n1 $X read", "s1")  # the garbage above doesn't damage these
+        today = datetime.date.today()
+        self.assertEqual(shown(), [f"Followed in 1 session, last on {today}."] * 2)
+        run(f"ids='{moved}'; for id in $ids; do $X read $id; done", "s2")
+        self.assertEqual(shown()[0], f"Followed in 2 sessions, last on {today}.")
+        self.assertEqual(len(run("$X list", "s2").splitlines()), 5)  # still only the pointers
+
+        run(f"$X read {moved}", "")  # not in a session
+        pointers.chmod(0o500)
+        self.addCleanup(pointers.chmod, 0o700)
+        self.assertIn("User: Hello", run(f"$X read {moved}", "s3"))
+        self.assertEqual(shown()[0], f"Followed in 2 sessions, last on {today}.")
 
     def test_other_projects_are_left_out(self):
         other = self.home / "other"

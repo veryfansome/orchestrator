@@ -1,7 +1,7 @@
 {
   "name": "memory-extended",
   "description": "Extends auto memory with shared memories, session pointers, notes on people and orgs, and todos, each of which comes up when it matters",
-  "version": "0.10.1",
+  "version": "0.11.0",
   "author": {
     "name": "veryfansome"
   },
