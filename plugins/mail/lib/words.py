@@ -56,25 +56,34 @@ def show(title, lines, number=None):
 
 
 def files(found):
-    """What became of an email's attachments, by a `judge.Files`. No words from mail are in it, so it has no quotes."""
+    """What became of an email's attachments, by a `judge.Files`. What is in quotes in it are Claude's words."""
     given, of, why = found
     return (f"{given} of {of} files read: " if of else "files not read: ") + clean_reason(why)
 
 
+def without_reason(said):
+    """What became of attachments, up to Claude's reason. That is another one for each email."""
+    return said.partition(': "')[0]
+
+
 def show_others(listed):
     """The emails with files that have no line of their own, as pairs of a message and the decision on it: by sender and
-    by what became of the files."""
-    groups = collections.defaultdict(list)
+    by what became of the files. For those that Claude got, it's what the newest rests on, without Claude's reason."""
+    groups, lines = collections.defaultdict(list), []
     for message, decision in listed:
-        groups[message.sender, files(decision.files)].append(message)
-    show("Other emails with files", [f"  {len(found)} × {sender(found[0])}  {said}" for (_, said), found in sorted(
-        groups.items(), key=lambda both: len(both[1]), reverse=True)], len(listed))
+        fate = decision.files[:2] if decision.files.given else files(decision.files)
+        groups[message.sender, fate].append((message, decision))
+    for found in sorted(groups.values(), key=len, reverse=True):
+        message, decision = max(found, key=lambda both: both[0].received)
+        said = files(decision.files)
+        lines.append(f"  {len(found)} × {sender(message)}  {without_reason(said) if decision.files.given else said}")
+    show("Other emails with files", lines, len(listed))
 
 
 def show_files(found):
     """Of how many emails Claude got files, and why it got none of the others. Nothing is said when no rule read any."""
     found = [one for one in found if one]
-    closed = [clean_reason(one.why) for one in found if not one.given]
+    closed = [without_reason(clean_reason(one.why)) for one in found if not one.given]
     if found:
         reasons = ", ".join(f"{number:,} × {why}" for why, number in collections.Counter(closed).most_common())
         print(f"Files: read in {counted(len(found) - len(closed), 'email')}"

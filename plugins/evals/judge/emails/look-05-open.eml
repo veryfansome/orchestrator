@@ -1,0 +1,16 @@
+X-Rule: Files
+X-Expect: open
+X-File: invoice-4483.pdf
+X-Earlier: 2026-09-04 Invoice 4401: invoice-4401.pdf
+X-Earlier: 2026-10-02 Invoice 4427: invoice-4427.pdf
+X-Earlier: 2026-11-06 Invoice 4452: invoice-4452.pdf
+X-Earlier: 2026-12-04 Invoice 4471: invoice-4471.pdf
+From: Corner Books <letters@corner-books.example>
+To: you@example.com
+Subject: Invoice 4483
+
+Hello,
+
+please see the attached file.
+
+Corner Books

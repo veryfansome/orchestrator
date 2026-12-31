@@ -1,4 +1,5 @@
-"""Ask Claude which answer fits an email: one of the rule's own, or one of three that each rule has.
+"""Ask Claude which answer fits an email: one of the rule's own, or one of three that each rule has. And before a rule
+gets attachments that could be opened, ask by the email alone whether they may be.
 
 Claude gets one email at a time and has no tools, so what an email or its attachments say can do no more than sway
 which of these answers is picked, and what the reason for it says.
@@ -18,6 +19,7 @@ import store
 from message import LIMIT, Message
 from notes import addresses, together
 from rules import SUSPECTS
+from words import counted, shown
 
 EMPTY = "/var/empty"  # macOS keeps it empty. Claude Code can add files of the folder it runs in to a prompt.
 TEXT_LIMIT = 15_000  # characters of a message that the judge gets
@@ -32,9 +34,15 @@ MEANING = {  # what Claude is told that each answer does
                   "care.",
 }
 ALWAYS = ("pass", "unsure", "suspicious")  # what can be answered whatever the rule's `Do` says
+OPEN, LEAVE = "open", "leave"  # what can be answered before attachments are opened
 
-with open(os.path.join(os.path.dirname(os.path.realpath(__file__)), "judge.md"), encoding="utf-8") as f:
-    INSTRUCTIONS = f.read()
+
+def text_of(name):
+    with open(os.path.join(os.path.dirname(os.path.realpath(__file__)), name), encoding="utf-8") as f:
+        return f.read()
+
+
+INSTRUCTIONS, LOOK = text_of("judge.md"), text_of("look.md")
 
 
 class Failed(Exception):
@@ -43,6 +51,15 @@ class Failed(Exception):
 
 class Down(Exception):
     """No email can be judged at the moment."""
+
+
+class Question(typing.NamedTuple):
+    """What Claude is asked. `beside` goes along behind the first of the `blocks`, and doesn't make it another
+    question."""
+    instructions: str
+    answers: tuple
+    blocks: list
+    beside: str = ""
 
 
 class Files(typing.NamedTuple):
@@ -63,11 +80,14 @@ def escaped(text):
     return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("@", "&#64;")
 
 
-def schema(rule):
-    answers = [*rule.do, *ALWAYS]
+def tagged(tag, words):
+    return f"<{tag}>\n{escaped(words)}\n</{tag}>\n" if words else ""
+
+
+def schema(answers):
     return {
         "type": "object",
-        "properties": {"why": {"type": "string"}, "answer": {"type": "string", "enum": answers}},
+        "properties": {"why": {"type": "string"}, "answer": {"type": "string", "enum": [*answers]}},
         "required": ["why", "answer"],
         "additionalProperties": False,
     }
@@ -139,21 +159,24 @@ def made_up():
 
 class Judge:
     """`notes` is what `notes.read` gives. `answers` has the earlier answers by question, and `save` is called with each
-    new one. With a `limit`, no call begins that many seconds after the first. Can be used from several threads."""
+    new one. With a `limit`, no call begins that many seconds after the first. `earlier` gives what `Log.files_from`
+    does. Can be used from several threads."""
 
-    def __init__(self, model, notes=None, answers=None, save=lambda record: None, limit=float("inf")):
+    def __init__(self, model, notes=None, answers=None, save=lambda record: None, limit=float("inf"),
+                 earlier=lambda message: ()):
         self.model, self.notes, self.answers, self.save = model, together(notes or {}), dict(answers or {}), save
-        self.saved = addresses(notes or {})
+        self.texts, self.saved, self.earlier = notes or {}, addresses(notes or {}), earlier
         self.end, self.limit = float("inf"), limit
         self.calls, self.seconds, self.cost = 0, 0.0, 0.0
         self.down = None  # why Claude can't be asked, once that's known
         self.counting, self.asking_why = threading.Lock(), threading.Lock()
 
     def grounds(self, rule, message):
-        """(whether Claude may get attachments with this rule, what that rests on). The rule has to read them, the
-        user's mail server has to confirm the address, and the user has to know it: from a note, or because the rule
-        names it whole. One that a note calls former is the likeliest to be someone else's by now, so it doesn't count,
-        whatever another note says."""
+        """(whether attachments can be opened for this rule, what that rests on). The rule has to read them, the user's
+        mail server has to confirm the address, and the user has to know it: from a note, because the rule names it
+        whole, or because they wrote to it. When it hangs on that and it isn't known, it's None. An address that a note
+        calls former is the likeliest to be someone else's by now, so it doesn't count, whatever else there is. Those of
+        an email that is cut stay closed, because one of them is cut through."""
         if not rule.attachments:
             return False, ""
         if message.confirmed is None:
@@ -165,51 +188,94 @@ class Judge:
         former = [file for file, is_former in saved.items() if is_former]
         if former:
             return False, f"{former[0]} marks the address as former"
+        if message.cut:
+            return False, f"the email is larger than {LIMIT // 1024 ** 2} MB"
         said = message.confirmed is True  # or it's the provider, whose server says nothing on mail between its users
-        begin = ("your mail server confirmed the address" if said else
-                 f"it was sent from one {message.confirmed} account to another")
+        begin, it = ("your mail server confirmed the address", "it") if said else (
+            f"it was sent from one {message.confirmed} account to another", "the address")
         if saved:
-            return True, f"{begin}, and {'it' if said else 'the address'} is saved in {next(iter(saved))}"
+            return True, f"{begin}, and {it} is saved in {next(iter(saved))}"
         if message.sender in rule.matches.get("from", ()):  # a name or "@" and a domain can't be a whole address
-            return True, f"{begin}, and the rule [{rule.name}] names {'it' if said else 'the address'}"
-        return False, f"the address isn't in your notes or in the rule [{rule.name}]"
+            return True, f"{begin}, and the rule [{rule.name}] names {it}"
+        days, unknown = message.wrote, f"the address isn't in your notes or in the rule [{rule.name}]"
+        if days:
+            last = "last " * (len(days) > 1)
+            return True, f"{begin}, and you wrote to {it} on {counted(len(days), 'day')}, {last}on {days[-1]}"
+        if days is None:
+            return None, f"{unknown}, and your Sent folder couldn't be read"
+        return False, f"{unknown}, and no folder marked as Sent has an email to it from the two years before"
+
+    def look(self, rule, message):
+        """The question whether the attachments may be opened, or None when Claude can't get any. What makes the address
+        known is part of it, with the note that has it, so it's asked again when that changes. The earlier emails go
+        beside."""
+        can, why = self.grounds(rule, message)
+        if not can or not any(one.data for one in message.attachments):
+            return None
+        note = next((self.texts[file] for file in self.saved.get(message.sender, ())), "").strip()
+        earlier = "\n".join(f"{at.astimezone():%Y-%m-%d} {shown(subject)}: {', '.join(map(shown, names))}"
+                            for at, subject, names in self.earlier(message))
+        return Question(LOOK, (OPEN, LEAVE), [text(tagged("sender", why) + tagged("note", note)),
+                                              text(about_email(message))], tagged("earlier", earlier))
+
+    def looked(self, rule, message):
+        """What Claude says to that, or None."""
+        look = self.look(rule, message)
+        return look and self.put(look, rule)
+
+    def given(self, rule, message):
+        """The attachments that Claude gets with this rule."""
+        found = self.looked(rule, message)
+        return [one for one in message.attachments if one.data] if found and found["answer"] == OPEN else []
 
     def files(self, rule, message):
         """What became of the attachments with this rule, or None when it doesn't read them or there are none."""
         if not rule.attachments or not (message.attachments or message.cut):
             return None
-        may, why = self.grounds(rule, message)
+        can, why = self.grounds(rule, message)
         if message.cut:
-            return Files(0, 0, f"the email is larger than {LIMIT // 1024 ** 2} MB" if may else why)
-        given, of = sum(bool(one.data) for one in message.attachments) if may else 0, len(message.attachments)
-        if may and given < of:
-            others = "neither PDFs nor JPEG, PNG, GIF or WebP images"
-            why = f"{why}; the others are {others}" if given else f"they're {others}"
+            return Files(0, 0, why)
+        found, given, of = self.looked(rule, message), len(self.given(rule, message)), len(message.attachments)
+        others = "neither PDFs nor JPEG, PNG, GIF or WebP images"
+        if given:
+            why += f"; the others are {others}" * (given < of) + f". Claude looked first: {shown(found['why'])}"
+        elif found:
+            why = f"Claude left them closed: {shown(found['why'])}, though {why}"
+        elif can:
+            why = f"they're {others}"
         return Files(given, of, why)
 
-    def content(self, rule, message, notes=""):
-        """The question as the blocks of a message: the rule and the notes, each attachment below its number, and then
-        the email."""
-        given = [one for one in message.attachments if one.data] if self.grounds(rule, message)[0] else []
+    def question(self, rule, message, given=()):
+        """What the rule asks, with the attachments that are `given`: the rule, each attachment below its number, and
+        then the email. The notes go beside, or each new note would put all questions again."""
         blocks = []
         for number, one in enumerate(given, 1):
             blocks += [text(f"Attachment {number}:"),
                        {"type": "document" if one.kind == "application/pdf" else "image",
                         "source": {"type": "base64", "media_type": one.kind, "data": one.data}}]
-        return [text(about_rule(rule) + notes), *blocks, text(about_email(message, given))]
+        return Question(instructions(rule), (*rule.do, *ALWAYS),
+                        [text(about_rule(rule)), *blocks, text(about_email(message, given))],
+                        tagged("notes", self.notes))
 
-    def key(self, rule, message):
-        """What makes two questions the same. The notes aren't part of it, or each new note would put all
-        questions again."""
-        parts = [instructions(rule), self.model, schema(rule), self.content(rule, message)]
+    def key(self, question):
+        """What makes two questions the same."""
+        parts = [question.instructions, self.model, schema(question.answers), question.blocks]
         return hashlib.sha256(json.dumps(parts).encode()).hexdigest()
 
     def answered(self, rule, message):
-        return self.key(rule, message) in self.answers
+        """Whether Claude has said before what `ask` would ask it, the look at the attachments included."""
+        look = self.look(rule, message)
+        if look and self.key(look) not in self.answers:
+            return False
+        return self.key(self.question(rule, message, self.given(rule, message))) in self.answers
 
     def ask(self, rule, message):
         """{"answer": ..., "why": ...}. Raises Failed for this email, or Down for all."""
-        key = self.key(rule, message)
+        return self.put(self.question(rule, message, self.given(rule, message)), rule)
+
+    def put(self, question, rule):
+        """The same for a question that came up with this rule."""
+        key = self.key(question)
         if key in self.answers:
             return self.answers[key]
         if not self.down and time.monotonic() > self.end:
@@ -217,7 +283,7 @@ class Judge:
         if self.down:
             raise Down(self.down)
         try:
-            answer, cost = self.call(rule, message)
+            answer, cost = self.call(question)
         except Failed:
             self.check(rule)
             raise
@@ -228,11 +294,11 @@ class Judge:
         return answer
 
     def check(self, rule):
-        """Ask the same about a made-up email, without looking at or saving answers. Raises Down if that fails too."""
+        """Ask this rule about a made-up email, without looking at or saving answers. Raises Down if that fails too."""
         with self.asking_why:
             if not self.down:
                 try:
-                    self.call(rule, made_up())
+                    self.call(self.question(rule, made_up()))
                 except Failed as e:
                     self.down = str(e)
             if self.down:
@@ -244,14 +310,15 @@ class Judge:
             self.seconds += time.monotonic() - started
             self.cost += cost
 
-    def call(self, rule, message):
+    def call(self, question):
         limit = store.seconds("JUDGE", 90)
         command = [
             "claude", "-p", "--model", self.model, "--tools", "", "--strict-mcp-config", "--safe-mode", "--restricted",
-            "--no-session-persistence", "--system-prompt", instructions(rule), "--input-format", "stream-json",
-            "--output-format", "stream-json", "--verbose", "--json-schema", json.dumps(schema(rule))]
-        notes = f"<notes>\n{escaped(self.notes)}\n</notes>\n" if self.notes else ""
-        asked = {"type": "user", "message": {"role": "user", "content": self.content(rule, message, notes)}}
+            "--no-session-persistence", "--system-prompt", question.instructions, "--input-format", "stream-json",
+            "--output-format", "stream-json", "--verbose", "--json-schema", json.dumps(schema(question.answers))]
+        first, *others = question.blocks
+        asked = {"type": "user", "message": {"role": "user", "content": [
+            text(first["text"] + question.beside), *others]}}
         started = time.monotonic()
         self.end = min(self.end, started + self.limit)
         try:
@@ -270,7 +337,7 @@ class Judge:
         self.count(started, cost)
         answer = reply.get("structured_output")
         if done.returncode == 0 and not reply.get("is_error") and isinstance(answer, dict) \
-                and isinstance(answer.get("why"), str) and answer.get("answer") in (*rule.do, *ALWAYS):
+                and isinstance(answer.get("why"), str) and answer.get("answer") in question.answers:
             return {"answer": answer["answer"], "why": answer["why"]}, cost
         said = str(reply.get("result") or "") or done.stderr.decode("utf-8", "replace").strip()
         raise Failed("Claude gave no valid answer" + (f": {said.splitlines()[-1]}" if said.strip() else ""))

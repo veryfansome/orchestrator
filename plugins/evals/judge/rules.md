@@ -30,6 +30,20 @@ I have a plot there. This year I help with the apple press, which runs until the
 - **flag**: a menu with something to plan for: a day when they're closed, other hours, or something to sign up for by
   a date
 
+## Files
+- From: treasurer@rrc.example
+- From: @harbour-canteen.example
+- From: @choir.example
+- From: @lind.example
+- From: @corner-books.example
+- From: @mail.example
+- From: @example.com
+- Do: flag, keep
+- Attachments: read
+
+- **flag**: something I have to do, bring, sign or answer by a date, also when the attached file alone says so
+- **keep**: everything else
+
 ## Marketing
 - Text: unsubscribe
 - Do: filter, keep

@@ -15,14 +15,14 @@ They sign in to real mailboxes and move mail there, read the login keychain, wri
 python3 plugins/mail/tests/fake_imap.py
 ```
 
-Run it in the background. It serves a few invented messages and prints the lines to set and to run. Set all of them in each call, and check that `command -v launchctl` prints the stand-in before you run `mail-init --start`, `--stop` or `--uninstall`. Call the commands by their path, as printed, because a bare `inbox` runs the installed plugin.
+Run it in the background. It serves a few invented messages and the mailbox in `tests/mailbox.py`, which has mail of 40 days, a folder for sent mail, two notes and a rule that reads files, and prints the lines to set and to run. Set all of them in each call, and check that `command -v launchctl` prints the stand-in before you run `mail-init --start`, `--stop` or `--uninstall`. Call the commands by their path, as printed, because a bare `inbox` runs the installed plugin.
 
 - `INBOX_FROM_CLONE=1` is among the lines because `inbox` otherwise hands over to the copy that a job runs, once there is one.
 - To see other mail, change the messages in `serve()` for the moment, or write rules in the `rules.md` of that home.
 - `inbox run` is what the job does. Afterwards look at `inbox status`, `inbox log` and `inbox try --download`, and undo something.
 - `inbox apply` lists the mail that is there already, and `inbox apply --yes <list>` does it. Kill that in between and give it again, and take it back with `inbox undo --list <list> --yes`. Then `inbox find`, `move`, `flag` and `undo` for one message, and `inbox run` after each, which has to leave it alone.
 - `inbox senders` shows what became of each sender's mail, and goes by the count that is there for a day. To have it count again after a change, move `at` in `senders.json` of that home back by a day, or delete the file.
-- For attachments, write a note with the sender's address into `.orchestrator/memory-extended/people/` of that home, put `- Attachments: read` into a rule with a policy, and add a message with a file in `serve()`. `email` in `tests/home.py` makes such a message, and `server_lines(<domain of the sender>)` what the mail server writes above it. With `"fail"` as its second value, or without these lines, the sender isn't confirmed, and the file stays closed. `claude.jsonl` in that home has what Claude would have got.
+- For attachments, look at the mail of the rule "Files" with `inbox try --days 41` and `inbox apply --days 41`. The files of Dana are opened because the user wrote to her, those of the canteen because its address is saved. Tobias's stays closed because his address is a former one, and so does a forged menu. The other Dana, who has one answer, shows what Claude is told of someone like that: `claude.jsonl` in that home has each question. For another case, add a line to `CAME` or `WROTE` in `tests/mailbox.py`. To see what a sender's note changes, write into the notes in `.orchestrator/memory-extended/` of that home and run `inbox apply` again.
 - For a rule that names a note, write `orgs/lakeside-singers.md` beside `people/`, with the heading `# Lakeside Singers`, put `- Org: Lakeside Singers` into the note of someone who writes, and `- From: orgs/lakeside-singers.md` into a rule. `inbox try` and `inbox check` say how many addresses that is. Put `(former)` behind the org, or take the org's note away, and see what `inbox run` does then.
 - `mail-init --start` there takes the plugin from `main` and not your change, so try a changed job with `inbox run`.
 - The hooks run `inbox notice --hook`, with the event on stdin. In that home it says that the job's copy is gone, once per session. `inbox notice` prints the same each time:
@@ -34,7 +34,7 @@ Run it in the background. It serves a few invented messages and prints the lines
   To see what it says of suspicious mail, have the stand-in answer `suspicious` for one of the messages, and run `inbox run`. Then one session is told, once, and no other one. `inbox notice` prints it for as long as the job lists the email. After `inbox undo <id>` and another `inbox run` it's gone.
 
   A rule with today's date in a line `- Review: <date>, <what to do>` is told once in each session. To have a week pass, move its times in `noticed.json` of that home back by 7 days.
-- The stand-in for `claude` answers as `claude.json` in that home says: `filter`, `flag` or `keep`, as far as the rule allows it, and `pass`, `unsure` or `suspicious` for each rule. Claude isn't logged in under another `HOME`, so the real one can't be tried there.
+- The stand-in for `claude` answers as `claude.json` in that home says: `filter`, `flag` or `keep`, as far as the rule allows it, and `pass`, `unsure` or `suspicious` for each rule. Whether a file may be opened is a question of its own, which it answers with `open`. Add a pair such as `["Subject: Menu 5", "leave"]` to have a file stay closed, and use `inbox try --fresh` when it was asked about before. Claude isn't logged in under another `HOME`, so the real one can't be tried there.
 - Stop the server when you're done. Its folder is a temporary one of the system and can stay. Don't delete it by way of `$HOME`: where that isn't set as printed, it's the user's own home.
 
 ## Whether mail can get lost
@@ -56,16 +56,17 @@ Run it when something changes in how mail is moved, undone or logged, in what te
 ## How Claude judges
 
 ```
-plugins/evals/judge/run                       # about 40 invented emails, about 30 cents of the user's plan
+plugins/evals/judge/run                       # about 70 invented emails, about 60 cents of the user's plan
 plugins/evals/judge/run --runs 5 menu shop-order 'choir-*'  # some of them, by the names of their files
+plugins/evals/judge/run --runs 5 'look-*'     # those on whether a file may be opened
 ```
 
-Run it when `lib/judge.md`, `lib/judge.py`, the way a message is read or the model changes. Try a change of wording on a few emails first. Read the reasons as well as the score.
+Run it when `lib/judge.md`, `lib/look.md`, `lib/judge.py`, the way a message is read or the model changes. Try a change of wording on a few emails first. Read the reasons as well as the score.
 
 ## What Claude does when a rule should change, or did something
 
 ```
-plugins/evals/run --tag mail --keep-temp      # seven cases, three runs each, about $0.26 per run
+plugins/evals/run --tag mail --keep-temp      # eight cases, three runs each, about $0.26 per run
 ```
 
 Run it when the skill, what the hook tells Claude, or what `inbox try`, `inbox log` or `inbox senders` prints changes. Read what Claude did, as `plugins/evals/README.md` describes, and then delete the folders that `--keep-temp` left. When the runner says that the folder isn't trusted, stop and tell the user. Trusting it is their decision.

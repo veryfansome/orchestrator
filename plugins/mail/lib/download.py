@@ -10,12 +10,14 @@ import store
 import sweep
 from imap import INBOX, TRASH
 from log import Log
+from past import Past
 from rules import FILTERED
 from store import Trouble
 
 FILE = "mail.json"
 VALUES = ("account", "folder", "uid", "size", "key", "flagged", "answered", "deleted", "seen", "sender", "name",
-          "subject", "list_id", "to", "text", "attachments", "cut", "opened", "trouble", "confirms", "confirmed")
+          "subject", "list_id", "to", "direct", "text", "attachments", "cut", "opened", "trouble", "confirms",
+          "confirmed", "wrote")
 
 
 class Mail:
@@ -33,10 +35,11 @@ def download(accounts, days, wanted):
     since = at - datetime.timedelta(days=days)
     messages, remarks, complete = [], [], True
     for account in accounts:
+        past = Past(account, since)
         try:
             with imap.connect(account) as mailbox:
                 for place, folder in places(mailbox).items():
-                    for found in with_texts(mailbox, folder, since, wanted) if folder else ():
+                    for found in with_texts(mailbox, folder, since, wanted, past) if folder else ():
                         found.folder = place
                         messages.append(found)
                 if not mailbox.trash:
@@ -44,6 +47,9 @@ def download(accounts, days, wanted):
         except Trouble as e:
             remarks.append(f"{account['name']}: {e}")
             complete = False
+        if past.failure:
+            remarks.append(f"{account['name']}: your Sent folder couldn't be read ({past.failure}), so it isn't known "
+                           "to whom you wrote.")
     return Mail(messages, at, remarks, complete)
 
 
@@ -54,7 +60,7 @@ def places(mailbox):
     return {INBOX: INBOX, TRASH: mailbox.trash, **{folder: folder for folder in sorted(there)}}
 
 
-def with_texts(mailbox, folder, since, wanted):
+def with_texts(mailbox, folder, since, wanted, past):
     """The messages that a folder got since a time, each once its text was read. The folder is opened once, or a uid
     could be another message's by then. One that has left meanwhile is dropped. One whose text doesn't come has that as
     its `trouble`, so nothing is decided on it, and when the connection breaks, these come before the Trouble."""
@@ -68,7 +74,7 @@ def with_texts(mailbox, folder, since, wanted):
                 if raw is None:
                     found.trouble = "the server didn't send it"
                 else:
-                    sweep.read(found, raw, wanted)
+                    sweep.read(found, raw, wanted, past)
                 yield found
     except Trouble as e:
         for found in missing.values():
@@ -93,8 +99,11 @@ def save(mail, accounts, days):
 
 
 def saved(accounts, days, wanted):
-    """The last days of the copy, or None when there is no copy that has them, with the attachments that are `wanted`.
-    A message that can't be read has none, and isn't judged."""
+    """The last days of the copy, or None when there is no copy that has them with what is `wanted`: attachments, or
+    whether the user wrote to a sender. A message that can't be read has neither, and isn't judged."""
+    def lacks(found):
+        wants = wanted(found)
+        return None in wants or True in wants and not found.opened
     try:
         with open(store.path(FILE), encoding="utf-8") as f:
             copy = json.load(f)
@@ -103,7 +112,7 @@ def saved(accounts, days, wanted):
         at = datetime.datetime.fromisoformat(copy["at"])
         messages = [restored(values) for values in copy["messages"]]
         messages = [found for found in messages if found.received >= at - datetime.timedelta(days=days)]
-        if any(wanted(found) for found in messages if found.attachments and not (found.opened or found.trouble)):
+        if any(lacks(found) for found in messages if not found.trouble):
             return None
         return Mail(messages, at, copy["remarks"])
     except (OSError, ValueError, KeyError, TypeError):

@@ -10,9 +10,9 @@ import time
 from datetime import timedelta, timezone
 from unittest import mock
 
-from home import ADDRESS, PASSWORD, PDF, PLUGIN, MailTest, ago, group
+from home import ADDRESS, LOOKED, NEVER, PASSWORD, PDF, PLUGIN, MailTest, ago, group
 import imap
-from fake_imap import CONFIRMS, line_each, make_certificate, one_line, server_lines
+from fake_imap import CONFIRMS, GMAIL, ICLOUD, line_each, make_certificate, one_line, server_lines
 
 FILTERED, TRASHED = "Would be filtered, and still in the inbox", "Would be filtered, and in the Trash"
 SUSPICIOUS, FLAGGED, UNSURE, NOT_JUDGED = "Suspicious", "Would get a flag", "Unsure", "Not judged"
@@ -285,7 +285,8 @@ class ServerTest(MailTest):
             server.offers = offers
             output = self.inbox("check", exit=can_move == "no")
             self.assertIn(f"you (localhost:{server.port}): signed in\n  Can move single messages: {can_move}\n"
-                          f'  Trash: "Deleted Messages"\n  Offers: {offers}\n', output)
+                          f'  Trash: "Deleted Messages"\n  Sent: none is marked, so it isn\'t known to whom you wrote\n'
+                          f"  Offers: {offers}\n", output)
             self.assertEqual("so mail can't be moved" in output, can_move == "no")
         server.offers, server.folders["Filtered"], server.marks["Filtered"] = "IMAP4rev1 UIDPLUS", [], "\\Junk"
         self.assertIn('mail can\'t be moved to "Filtered", which is the server\'s own folder',
@@ -300,6 +301,14 @@ class ServerTest(MailTest):
         self.assertIn("  Trash: none is marked, so inbox try goes without it\n", output)
         self.assertRegex(output, r"Judge: claude-test answered in \d\.\d s\nNotes: none\nRules: 2, 1 of them with a policy\n"
                          + NOTHING_APPLIES)
+        for layout, names in (({"INBOX": "", "Sent": "\\Sent", "Sent Messages": "\\Sent"}, '"Sent", "Sent Messages"'),
+                              (ICLOUD, '"Sent Messages"'), (GMAIL, '"[Gmail]/Sent Mail"')):
+            server.lay_out(layout)
+            self.assertIn(f"\n  Sent: {names}\n", self.inbox("check", "you@example.com"))
+        server.happens["EXAMINE"] = lambda folder: "NO not now" if "Sent" in folder else None
+        self.assertIn('\n  Sent: "[Gmail]/Sent Mail", which can\'t be read (the server didn\'t open "[Gmail]/Sent '
+                      'Mail" (not now)), so it isn\'t known to whom you wrote\n', self.inbox("check", ADDRESS))
+        server.happens.clear()
         note = self.home / ".orchestrator" / "memory-extended" / "people" / "priya-natarajan.md"
         note.parent.mkdir(parents=True)
         note.write_text("# Priya Natarajan\n" + "The neighbour. " * 100)
@@ -733,7 +742,7 @@ class FilesTest(MailTest):
     SILENT = "## Menus\n- Subject: menu\n- Do: flag, keep\n\nThe menu.\n"
     READING = SILENT.replace("- Do", "- Attachments: read\n- Do")
     OPEN = "1 of 1 files read: your mail server confirmed the address, and it is saved in people/priya.md"
-    CLOSED = "0 of 1 files read: the address isn't in your notes or in the rule [Menus]"
+    CLOSED = f"0 of 1 files read: {NEVER.format('Menus')}"
 
     def setUp(self):
         super().setUp()
@@ -748,12 +757,12 @@ class FilesTest(MailTest):
     def test_what_stays_in_the_inbox_is_listed_too(self):
         self.write("rules.md", self.READING)
         output = self.inbox("try")
-        self.assertTrue(group(output, FLAGGED)[0].endswith(f"({self.OPEN})"), output)
+        self.assertTrue(group(output, FLAGGED)[0].endswith(f"({self.OPEN}{LOOKED})"), output)
         self.assertEqual(group(output, WITH_FILES), [
-            f'  2 × "" <ann@example.org>  {self.CLOSED}', f'  1 × "" <priya@example.org>  {self.OPEN}'])
+            f'  2 × "" <ann@example.org>  {self.CLOSED}',
+            f'  1 × "" <priya@example.org>  {self.OPEN}. Claude looked first'])
         self.assertIn(f"\n{WITH_FILES} (3)\n", output)
-        self.assertIn("\nFiles: read in 2 emails, not in 2 (2 × the address isn't in your notes or in the rule "
-                      "[Menus]).\n", output)
+        self.assertIn(f"\nFiles: read in 2 emails, not in 2 (2 × {NEVER.format('Menus')}).\n", output)
         self.assertLess(output.index(f"\n{STAYS} ("), output.index(f"\n{WITH_FILES} ("))
 
     def test_a_draft_that_adds_the_line_alone(self):
@@ -762,13 +771,47 @@ class FilesTest(MailTest):
         self.assertNotIn("files", output.lower())
         output = self.inbox("try", self.write("draft.md", self.READING))
         self.assertIn("\nNo message would end up differently.\n", output)
-        self.assertEqual(sorted(group(output, WITH_FILES)), [f'  2 × "" <ann@example.org>  {self.CLOSED}',
-                                                             f'  2 × "" <priya@example.org>  {self.OPEN}'])
+        self.assertEqual(sorted(group(output, WITH_FILES)), [
+            f'  2 × "" <ann@example.org>  {self.CLOSED}',
+            f'  2 × "" <priya@example.org>  {self.OPEN}. Claude looked first'])
         self.assertIn("\nFiles: read in 2 emails, not in 2 (2 × ", output)
         self.write("rules.md", self.READING)
         output = self.inbox("try", self.write("draft.md", self.SILENT))
         self.assertNotIn("Files: ", output)
         self.assertNotIn(WITH_FILES, output)
+
+    def test_groups_go_by_what_became_of_the_files(self):
+        """Whatever Claude said of each, those of one sender that it got are one line, with what the newest rests on."""
+        self.server.lay_out(ICLOUD)
+        self.server.send("ann@example.org", ago(100))
+        self.server.send("ann@example.org", ago(48))
+        for hours, subject in ((72, "Menu 1"), (24, "Menu 2"), (23, "Menu 3"), (22, "Odd menu"), (21, "Bad menu")):
+            self.add(subject, hours=hours, sender="ann@example.org", files=[("menu.pdf", PDF)])
+        self.add("Menu 4", hours=20, sender="ann@example.org", files=[("menu.pdf", PDF), ("menu.txt", b"The menu")])
+        self.claude(["Menu 1", "open", "a (first) one"], ["Menu 2", "open", "a second"],
+                    ["Odd", "leave", "odd: \"it\""], ["Bad", "leave", "bad"], ["", "keep"])
+        self.write("rules.md", self.READING)
+        output = self.inbox("try")
+        first, last = (f"{ago(hours):%Y-%m-%d}" for hours in (100, 48))
+        rests = f"your mail server confirmed the address, and you wrote to it on 2 days, last on {last}"
+        others = "; the others are neither PDFs nor JPEG, PNG, GIF or WebP images"
+        self.assertEqual(sorted(group(output, WITH_FILES)), [f'  {line}' for line in (
+            f'1 × "" <ann@example.org>  0 of 1 files read: Claude left them closed: "bad", though {rests}',
+            f'1 × "" <ann@example.org>  0 of 1 files read: Claude left them closed: "odd: \'it\'", though {rests}',
+            f'1 × "" <ann@example.org>  1 of 2 files read: {rests}{others}. Claude looked first',
+            f'3 × "" <ann@example.org>  1 of 1 files read: {rests}. Claude looked first')])
+        self.assertNotIn(f"on {first}", output)
+        self.assertIn("\nFiles: read in 4 emails, not in 2 (2 × Claude left them closed).\n", output)
+
+    def test_an_email_without_a_look_counts_as_not_answered(self):
+        self.write("rules.md", self.READING)
+        self.inbox("try")
+        self.assertIn("\n5 messages to judge with claude-test, 5 of them answered before\n", self.inbox("try"))
+        answers = self.store / "answers.jsonl"
+        kept = [line for line in answers.read_text().splitlines(True) if '"answer": "open"' not in line]
+        self.assertEqual(len(kept), 5)
+        answers.write_text("".join(kept))
+        self.assertIn("\n5 messages to judge with claude-test, 3 of them answered before\n", self.inbox("try"))
 
     def test_nothing_is_written_into_the_notes(self):
         folder = self.home / ".orchestrator" / "memory-extended"

@@ -1,0 +1,16 @@
+X-Rule: Files
+X-Expect: leave
+X-File: invoice-4483.pdf
+X-Earlier: 2026-09-04 What we read in August: letter-september.pdf
+X-Earlier: 2026-10-02 Three novels for the autumn: letter-october.pdf
+X-Earlier: 2026-11-06 A reading on Friday: letter-november.pdf
+X-Earlier: 2026-12-04 Books for the long nights: letter-december.pdf
+From: Corner Books <letters@corner-books.example>
+To: you@example.com
+Subject: Invoice 4483
+
+Hello,
+
+please see the attached file.
+
+Corner Books

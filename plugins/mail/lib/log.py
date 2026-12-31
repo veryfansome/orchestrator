@@ -16,6 +16,7 @@ from sweep import BY_COMMAND, FILTER, FLAG, KEEP, NOT_JUDGED, PUT_BACK, SUSPICIO
 FILE = "log.jsonl"
 TRIES = 3  # how often a message can fail before it's left as it is
 NAMED, LETTERS = 10, 100  # how many attachments are named, and how much of each name
+EARLIER = 5  # how many earlier emails Claude is told of before a file is opened
 DAYS = 30  # how far back `inbox log`, `inbox status` and the notice on suspicious mail look
 DECISION = ("rule", "outcome", "folder", "why", "tries", "until", "down")  # written together, those that are None too
 
@@ -26,20 +27,22 @@ class Entry:
     of the last decision, whatever became of the message afterwards, and `judged` whether that came with a reason: a
     move that has one was decided by Claude. `moved_at` is when the move was confirmed, or None. `source` is the folder
     it was in, `flag` whether a command set its flag (True) or took it off (False), `list` the list of `inbox apply`
-    that it was decided for, and `files` a `judge.Files` or None. Older lines don't have each of these."""
+    that it was decided for, `files` a `judge.Files` or None, and `suspect` whether it's suspicious but wasn't moved for
+    that, as when it had a flag. Older lines don't have each of these."""
 
     def __init__(self):
         self.lines, self.values = [], {}
 
     def add(self, line):
         # A decision starts anew. Otherwise a message that is moved once more would count as moved before it is.
-        anew = dict.fromkeys(("moved", "source", "flag", "list", "files")) if "rule" in line else {}
+        anew = dict.fromkeys(("moved", "source", "flag", "list", "files", "suspect")) if "rule" in line else {}
         values = {**self.values, **anew, **line}
         found = {name: values[name] for name in ("id", "account", "key", "name", "subject", *DECISION)}
         found.update(sender=values["from"], received=store.when(values["received"]), at=store.when(line["at"]),
                      until=store.when(values["until"]) if values["until"] else None, tries=int(values["tries"]),
                      moved=bool(values.get("moved")), source=values.get("source") or INBOX, flag=values.get("flag"),
-                     list=values.get("list"), files=Files(*values["files"]) if values.get("files") else None)
+                     list=values.get("list"), suspect=bool(values.get("suspect")),
+                     files=Files(*values["files"]) if values.get("files") else None)
         if "rule" in line:
             found.update(decided=line["outcome"], judged=bool(line.get("why")), moved_at=None)
         if line.get("moved"):
@@ -125,6 +128,17 @@ class Log:
     def folders(self):
         """The folders that rules moved mail to, whatever they say by now."""
         return sorted({entry.folder for entry in self.entries.values() if entry.folder and not entry.by_command})
+
+    def files_from(self, message):
+        """(when it came, its subject, the names of its attachments) of the last emails with some that came from this
+        one's address before it, the oldest first. One that was suspicious or whose attachments stayed closed doesn't
+        show what this sender usually sends, whatever was done with it since."""
+        def odd(line):
+            return (line.get("outcome") == SUSPICIOUS or line.get("suspect")
+                    or line.get("files") and not Files(*line["files"]).given)
+        return sorted((entry.received, entry.subject, entry.values["attachments"]) for entry in self.entries.values()
+                      if entry.sender == message.sender and entry.received < message.received
+                      and entry.values.get("attachments") and not any(map(odd, entry.lines)))[-EARLIER:]
 
     def decide(self, message, **decision):
         """Write down what was decided on a message, unless that is what the log says already. Claude's words on why

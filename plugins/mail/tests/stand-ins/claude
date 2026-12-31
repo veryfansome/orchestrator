@@ -6,7 +6,9 @@ by ~/claude.json:
   {"answers": [["text to look for in the question", "answer"], ...], "down_after": 5}
 
 The first text that is found counts, and without one the answer is `pass`. "another" gives the rule's next
-answer each time. "exit", "error", "no json" and "silence" are ways to fail; `down_after` calls, all fail.
+answer each time. "exit", "error", "no json" and "silence" are ways to fail; `down_after` calls, all fail. When the
+question is whether attachments may be opened, `open` and `leave` are the answers that count, and it's `open` without
+one. A third text after the answer is its reason, in place of `why` for each.
 """
 import fcntl
 import json
@@ -35,7 +37,9 @@ try:
         settings = json.load(f)
 except FileNotFoundError:
     settings = {}
-answer = next((answer for text, answer in settings.get("answers", []) if text in question), "pass")
+look, fails = "open" in allowed, ("exit", "error", "no json", "silence")
+answer, *why = next(((answer, *why) for text, answer, *why in settings.get("answers", []) if text in question
+                     and (answer in fails or (answer in ("open", "leave")) == look)), ("open" if look else "pass",))
 if len(earlier) >= settings.get("down_after", float("inf")):
     answer = "exit"
 if answer == "another":
@@ -51,6 +55,6 @@ if answer == "no json":
 elif answer == "error":
     print(json.dumps({"type": "result", "is_error": True, "result": "You've hit your limit", "total_cost_usd": 0}))
 else:
-    why = settings.get("why", "as the stand-in was told")
+    why = why[0] if why else settings.get("why", "as the stand-in was told")
     print(json.dumps({"type": "result", "is_error": False, "result": "", "total_cost_usd": 0.01,
                       "structured_output": {"why": why, "answer": answer}}))

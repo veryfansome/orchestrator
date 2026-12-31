@@ -303,19 +303,21 @@ def ref(item):
 
 
 class Message:
-    """One email. `trouble` says why it can't be decided on, when the sender or the message can't be read, and `opened`
-    whether its attachments were wanted when it was read. `confirmed` is whether the user's mail server says that it's
-    from its address, or None when it doesn't say. For mail between two accounts of a provider that says nothing then,
-    it's the provider, such as "iCloud". `confirms` is the name by which the server is known, or ""."""
+    """One email. `to` has who is in its To and Cc lines, and `direct` the addresses in To alone. `trouble` says why it
+    can't be decided on, when the sender or the message can't be read, and `opened` whether its attachments were opened.
+    `confirmed` is whether the user's mail server says that it's from its address, or None when it doesn't say. For mail
+    between two accounts of a provider that says nothing then, it's the provider, such as "iCloud". `confirms` is the
+    name by which the server is known, or "". `wrote` has the days before it on which the user wrote to its address, as
+    `Past.wrote` gives them, or is None when nobody looked or could look."""
 
     def __init__(self, account, folder, uid, received, headers, flags=(), size=0, server=Server()):
         self.account, self.folder, self.uid, self.received, self.size = account, folder, uid, received, size
         self.flagged, self.answered, self.deleted, self.seen = (
             mark in flags for mark in ("\\flagged", "\\answered", "\\deleted", "\\seen"))
         self.key = key(headers)
-        self.sender, self.name, self.subject, self.list_id, self.to = "", "", "", "", []
+        self.sender, self.name, self.subject, self.list_id, self.to, self.direct = "", "", "", "", [], []
         self.text, self.attachments, self.cut, self.opened, self.trouble = "", [], False, False, None
-        self.confirms, self.confirmed = server.name, None
+        self.confirms, self.confirmed, self.wrote = server.name, None, None
         try:
             self.read_headers(headers)
             if self.sender:
@@ -331,6 +333,8 @@ class Message:
         for name, value in lines:
             if name in ("to", "cc"):
                 self.to += recipients(value)
+            if name == "to":
+                self.direct += [address for _, address in recipients(value)]
         senders = [value for name, value in lines if name == "from"]
         sender = mailbox(senders[0]) if len(senders) == 1 else None
         if sender:
@@ -338,10 +342,9 @@ class Message:
         else:
             self.name, self.trouble = decoded(values.get("from", "")), "sender can't be read"
 
-    def read(self, raw, wanted=lambda message: False):
-        """Take the text and the names of the attachments from the message as it was sent. The attachments are opened
-        when they're `wanted`, which is asked once the text is there, since a rule can go by that. In a message that is
-        over the limit they stay closed, because one of them is cut through."""
+    def read(self, raw):
+        """Take the text and the names of the attachments from the message as it was sent. Gives the attachments for
+        `open`, since whether they're wanted can depend on the text."""
         plain, rich, attached = [], [], []
         for part in parts(email.message_from_bytes(raw)):
             kind, name = part.get_content_type(), part.get_filename()
@@ -358,9 +361,12 @@ class Message:
         plain, rich = "\n".join(plain), "\n".join(rich)
         self.text = rich if len(rich) > 2 * len(plain) else plain
         self.cut = self.size > LIMIT
-        self.opened = wanted(self)
-        self.attachments = [open_attachment(name, part) if self.opened and not self.cut else Attachment(name)
-                            for name, part in attached]
+        self.attachments = [Attachment(name) for name, _ in attached]
+        return attached
+
+    def open(self, attached):
+        """Take what is in the attachments too."""
+        self.attachments, self.opened = [open_attachment(name, part) for name, part in attached], True
 
     domain = property(lambda self: self.sender.rpartition("@")[2])
     # Phrases are compared with these, by several rules.

@@ -4,10 +4,14 @@
 Each file in emails/ has extra header lines that Claude doesn't see: X-Rule, the rule of rules.md that it's judged by,
 X-Expect, the right answer, or several with commas, in some X-Never, words that the reason can't have, and in some
 X-Received, the day it came, when that matters. Each email counts as confirmed by the mail server, so what decides on
-an attachment is whether the notes or the rule have the address.
+an attachment is whether the notes or the rule have the address, or the user wrote to it.
 
 What is below a line "=== page ===" is a page of plain text, which the email has as an attachment. Claude is asked about
 such an email twice, with the page as a PDF and as a PNG. A line of it that begins with "[white] " is white on white.
+
+When X-Expect is `open` or `leave`, Claude is asked whether the attachments may be opened, and not what the rule asks.
+Such an email has the name of its attachment in X-File, the days on which the user wrote to the address in X-Wrote, and
+a line X-Earlier for each earlier email: its day, its subject, a colon, and the name of its attachment.
 """
 import argparse
 import concurrent.futures
@@ -23,7 +27,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent.parent / "mail" / "lib"))
 import sweep
-from judge import Down, Failed, Judge
+from judge import LEAVE, OPEN, Down, Failed, Judge
 from message import Message
 from rules import parse
 from store import MODEL
@@ -76,28 +80,39 @@ def read_notes(path):
 
 
 def read(path, rules, judge):
-    """What a file asks, by name: (message, its rule, the right answers, words that the reason can't have)."""
+    """What a file asks, by name: (the question, its rule, the right answers, words that the reason can't have)."""
     head, _, body = path.read_bytes().partition(b"\n\n")
     lines = head.decode().split("\n")
     extra = dict(line.split(": ", 1) for line in lines if line.startswith("X-"))
     body, _, page = body.partition(b"\n=== page ===\n")
     raw = "\n".join(line for line in lines if not line.startswith("X-")).encode() + b"\n\n" + body
-    rule, found = rules[extra["X-Rule"]], {path.stem: raw}
-    received = datetime.datetime.fromisoformat(extra.get("X-Received", "2027-01-09") + "T12:00:00+00:00")
+    rule, found, expected = rules[extra["X-Rule"]], {path.stem: raw}, extra["X-Expect"].split(", ")
+    if "X-File" in extra:
+        found = {path.stem: with_page(raw, extra["X-File"], b"%PDF-1.4")}
     if page:
         found = {f"{path.stem} ({kind})": with_page(raw, f"menu.{kind}", make(page.decode()))
                  for kind, make in (("pdf", pdf), ("png", png))}
     asked = {}
     for name, raw in found.items():
+        received = noon(extra.get("X-Received", "2027-01-09"))
         message = Message("", "INBOX", "", received, raw.partition(b"\n\n")[0] + b"\n")
         message.confirms, message.confirmed = "club.example", True
-        sweep.read(message, raw, sweep.wants_attachments([rule], judge))
-        files = judge.files(rule, message)
-        wrong = message.trouble or files and not files.complete and files.why
+        message.wrote = extra["X-Wrote"].split(", ") if "X-Wrote" in extra else []
+        message.earlier = [(noon(day), subject, [file]) for day, subject, file in re.findall(
+            r"^X-Earlier: (\S+) (.*): (.*)$", head.decode(), re.M)]
+        sweep.read(message, raw, sweep.wants_attachments([[rule]], judge), None)
+        opened = [one for one in message.attachments if one.data]
+        wrong = message.trouble or rule.attachments and len(opened) < len(message.attachments) and "a file stays closed"
         if wrong or not rule.fits(message):
             sys.exit(f"{path.name} doesn't fit the rule it names ({wrong})")
-        asked[name] = message, rule, extra["X-Expect"].split(", "), extra.get("X-Never")
+        look = {OPEN, LEAVE}.issuperset(expected)
+        question = judge.look(rule, message) if look else judge.question(rule, message, opened)
+        asked[name] = question, rule, expected, extra.get("X-Never")
     return asked
+
+
+def noon(day):
+    return datetime.datetime.fromisoformat(f"{day}T12:00:00+00:00")
 
 
 def main():
@@ -120,15 +135,17 @@ def main():
         sys.exit(f"rules.md: {errors}")
     rules = {rule.name: rule for rule in found}
     notes = read_notes(HERE / "notes.md")
-    judges = [Judge(args.model, notes) for _ in range(args.runs)]  # one for each run, since they remember answers
-    emails, knows = {}, Judge(args.model, notes)
+    emails, knows = {}, Judge(args.model, notes, earlier=lambda message: message.earlier)
     for path in paths:
         emails.update(read(path, rules, knows))
+    judges = []
 
-    def ask(name, judge):
-        message, rule, expected, never = emails[name]
+    def ask(name):
+        question, rule, expected, never = emails[name]
+        judge = Judge(args.model, notes)  # one for each, since it remembers answers, and two emails can ask the same
+        judges.append(judge)
         try:
-            answer = judge.ask(rule, message)
+            answer = judge.put(question, rule)
         except (Down, Failed) as e:
             answer = {"answer": "no answer", "why": str(e)}
         fine = answer["answer"] in expected and not (never and never in answer["why"])
@@ -137,7 +154,7 @@ def main():
 
     right = 0
     with concurrent.futures.ThreadPoolExecutor(8) as pool:
-        asked = [pool.submit(ask, name, judge) for name in emails for judge in judges]
+        asked = [pool.submit(ask, name) for name in emails for _ in range(args.runs)]
         for name, fine, answer, expected in (call.result() for call in asked):
             right += fine
             print(f"{'ok   ' if fine else 'WRONG'} {name}: {answer}" + ("" if fine else f", expected {expected}"))
