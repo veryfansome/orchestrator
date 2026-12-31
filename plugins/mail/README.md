@@ -109,7 +109,7 @@ A person writing to me who expects an answer, or anything I'd be sorry to see a 
 
 | Line | Meaning |
 |---|---|
-| `From`, `To` | `ann@example.com` is that address, and `@example.com` that domain with its subdomains. Anything else is a phrase in the name next to the address. `To` covers Cc |
+| `From`, `To` | `ann@example.com` is that address, and `@example.com` that domain with its subdomains. The file of a note, such as `orgs/lakeside-singers.md`, stands for [the addresses of that group or person](#a-group-from-your-notes). Anything else is a phrase in the name next to the address. `To` covers Cc |
 | `List` | The mailing list's id (its List-Id header), or the end of it |
 | `Subject`, `Text` | Contains this phrase. `Text` looks at the subject and the text |
 | `Do` | `filter`, `flag` or `keep`: moved to `Filtered`, marked with your mail app's flag, or left alone. With a policy, several: the ones it may choose from |
@@ -124,8 +124,40 @@ A person writing to me who expects an answer, or anything I'd be sorry to see a 
 - **Lines of the same kind are alternatives, and different kinds have to fit together.**
 - **Phrases match whole words,** whatever their case and spacing: `sale` fits "Big SALE!" and not "wholesale". Quotes around a phrase don't count.
 - **The last rule can do without match lines.** It then gets each message that no other rule decided. It needs a policy, and can flag or keep but not move anything, except for [suspicious mail](#suspicious-mail). Without such a rule, that mail is left alone and Claude doesn't see it.
-- **An error stops the whole file,** and `inbox try` names its line. New mail then stays in the inbox until the file is fixed. Skipping one broken rule could drop the exception that protects something.
-- **The job reads the file each time,** so a change counts within ten minutes. For more than a small edit, change a copy and try it first.
+- **An error stops the whole file,** and `inbox try` names its line. New mail then stays in the inbox until the file is fixed. Skipping one broken rule could drop the exception that protects something. A `From` or `To` with a [note](#a-group-from-your-notes) that isn't there is an error too.
+- **The job reads the file each time,** and the notes that it names, so a change counts within ten minutes. For more than a small edit, change a copy and try it first.
+
+## A group from your notes
+
+A rule about a club, a board or a person can name their note in place of the addresses. When someone joins or leaves, you change that in their own note, and the rule follows:
+
+```
+## Lakeside Singers
+- From: orgs/lakeside-singers.md
+- Do: flag, keep
+- Attachments: read
+
+- **flag**: something I have to do, bring, sign or answer by a date, also when the attached file alone says so
+- **keep**: everything else
+```
+
+The notes are those of [memory-extended](../memory-extended/#people-and-orgs). Without it, list the addresses.
+
+- **A person's note stands for the addresses in it.** Each has a line of its own, such as `- Email: dana@example.org`, above the part `## Notes`.
+- **An org's note stands for its own addresses and those of its members.** A member is a person or an org with a line such as `- Org: Lakeside Singers (leader)` in their note. Someone without that line is missed. Members of a smaller org don't count, so give that org a line with its own note.
+- **`(former)` takes someone out,** as in `- Org: Lakeside Singers (former)`, and an old address too. Put it behind the org's name as their note has it. `(former treasurer)` is still a member.
+- **When the org gets a new name, keep the old one** as a line `- Name:` in its note. Members whose notes still have the old name would be missed otherwise.
+- **`To` with an org also fits private mail to a member.** The addresses of your accounts don't count for an org, or `To` would fit whatever is addressed to you. A person's note with one of them is taken for yours and isn't a member's. Other addresses of yours, such as an alias, aren't known: put your account's address into the note on you as well, and leave the alias out of the org's. A rule can still name your note itself.
+- **For a company or a shop, use its `@domain`.** Whoever works there can have it in their note, and a rule that filters its mail would filter theirs too.
+- **Claude adds to notes by itself,** so someone can come into a rule that way.
+
+`inbox try` and `inbox check` say how many addresses a note stands for now, and which members have none:
+
+```
+[Lakeside Singers] orgs/lakeside-singers.md: 5 addresses, none in people/tobias-lind.md
+```
+
+A change of a note counts for new mail, and `inbox apply` sorts [what is there already](#mail-that-is-already-there). When the note itself is gone, new mail stays in the inbox until the line is changed or the note is back.
 
 ## Review dates
 
@@ -148,7 +180,7 @@ Claude gets the names of attachments and not what is in them, unless the rule sa
 PDFs and images (JPEG, PNG, GIF, WebP) then go to Claude with the question, when both of these hold. Other attachments stay unopened.
 
 - **Your mail server confirms the address.** It checks where an email comes from and writes the result above it. What a sender writes there stands below that and doesn't count. When the server says no, or nothing, the files stay closed. Mail from one iCloud account to another is the exception: iCloud writes nothing on it and [it counts](#limits), and the reason says so.
-- **You know the address.** It's in your notes on people and orgs, in a line of its own such as `- Email: priya@example.com (work)`, or the rule has it as a whole in a `From:` line. A name isn't enough, `@` and a domain isn't either, and an address that a note mentions in a sentence doesn't count. Nor does one that a note marks as former, as in `(work, former)`, whatever the rule or another note says.
+- **You know the address.** It's in your notes on people and orgs, in a line of its own such as `- Email: priya@example.com (work)`, or the rule has it as a whole in a `From:` line. A name isn't enough, `@` and a domain isn't either, and an address that a note mentions in a sentence or below `## Notes` doesn't count. Nor does one that a note marks as former, as in `(work, former)`, whatever the rule or another note says.
 
 Once you save an address, it counts for new mail, and `inbox apply` sorts what is there already, except for what has [a flag](#mail-that-is-already-there). The notes are those of [memory-extended](../memory-extended/). Claude also adds to them by itself, so look there to see whose attachments can be opened.
 
@@ -226,7 +258,7 @@ inbox apply --days 30 --rule Parcels            # of those, what this rule decid
 inbox apply --yes 4c1f9a                        # does what that list says
 ```
 
-The first two change nothing. `--yes` takes the number that is printed under a list. It does what is in that list and nothing else, and leaves alone what has left the inbox since, or was flagged or answered. When `rules.md` has changed, a newer list was made, or something was taken back with `inbox undo --list` or `--since`, it does nothing.
+The first two change nothing. `--yes` takes the number that is printed under a list. It does what is in that list and nothing else, and leaves alone what has left the inbox since, or was flagged or answered. When `rules.md` has changed, a note that a `From` or `To` names is gone, a newer list was made, or something was taken back with `inbox undo --list` or `--since`, it does nothing.
 
 These stay in the inbox, and the list says how many they are:
 
@@ -266,6 +298,7 @@ To decide on a rule about a sender, or to find the senders that could use one, a
 ```
 inbox senders @lakeshore.example                # by address, what a From: line like this catches
 inbox senders "Corner Books" news@shop.example  # several at once, each as in a From: line
+inbox senders orgs/lakeside-singers.md          # whom a rule means that names this note
 inbox senders                                   # the senders that are worth a look
 ```
 

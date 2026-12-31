@@ -302,6 +302,11 @@ class ReviewTest(HookTest):
         (self.store / "rules.md").unlink()
         self.assertIsNone(self.hook("d"))
 
+    def test_a_rule_that_names_a_note_is_no_error(self):
+        self.note("orgs/lakeside-singers.md")
+        self.write("rules.md", "## Choir\n- From: orgs/lakeside-singers.md\n- Do: keep\n\n" + rule(day(0)))
+        self.assertIn("is due for review", self.hook()["systemMessage"])
+
     def test_again_after_a_week(self):
         self.write("rules.md", rule(day(-9)))
         for days in range(1, 9):

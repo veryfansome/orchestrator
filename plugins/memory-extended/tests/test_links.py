@@ -123,6 +123,12 @@ class LinksTest(StoreTest):
             (self.store / "a-memory.md").write_text("Look there - note: people/dana-whitlock.md has it.\n")
             self.change()
 
+        def a_sender():
+            self.rules.write_text(RULES.replace(
+                LINK, "- From: Dana Whitlock\n- From: dana@example.org\n- To: @people.example\n"
+                      "- From: People/Dana-Whitlock"))
+            self.change()
+
         def in_the_address_of_a_page():
             self.rules.write_text(RULES.replace(LINK, "- Note: Set at https://git.example/people/dana-whitlock/keys"))
             self.change()
@@ -144,7 +150,7 @@ class LinksTest(StoreTest):
         def blank_lines():
             self.change(DANA.replace("\n\n", "\n \n\n") + "\n")
 
-        for change in (no_link, named_in_a_sentence, in_the_address_of_a_page, new, touched, taken_back,
+        for change in (no_link, named_in_a_sentence, a_sender, in_the_address_of_a_page, new, touched, taken_back,
                        blank_lines):
             with self.subTest(change.__name__):
                 self.rules.write_text(RULES)
@@ -228,6 +234,23 @@ class LinksTest(StoreTest):
                 self.assertEqual("people/dana-whitlock.md:" in told, "ana" in line)
                 self.assertEqual("people/renee-roux.md:" in told, "roux" in line)
 
+    def test_a_rule_that_goes_by_the_addresses_in_a_note(self):
+        for line in ("- From: people/dana-whitlock.md", '- to: "People/Dana-Whitlock.md"'):
+            with self.subTest(line):
+                self.note.write_text(DANA)
+                self.start()
+                self.told()
+                self.rules.write_text(RULES.replace(LINK, line))
+                self.people("update", "dana-whitlock", "--email", "dana@example.org")
+                told = self.told()
+                self.assertIn(f"\n+- Email: dana@example.org\nThis mail rule names it ({self.rules}, line 10):\n", told)
+                self.assertIn("It follows a change by itself.", told)
+                self.note.unlink()
+                self.start()
+                told = self.told()
+                self.assertIn("people/dana-whitlock.md, which is gone:\n", told)
+                self.assertIn("When a note that a `From` or `To` names is gone, no mail is sorted until", told)
+
     def test_a_memory_and_a_rule(self):
         memory = self.store / "rehearsal-days.md"
         memory.write_text(f"---\nname: rehearsal-days\n---\n\nNo calls before a rehearsal.\n\n{LINK}\n\nThe end.\n")
@@ -292,11 +315,16 @@ class LinksTest(StoreTest):
 
     def test_the_page_lists_a_link_to_nothing(self):
         self.assertNotIn("Links", {record["kind"] for record in self.records().values()})
-        line = "- Note: The studio is in people/dana-whitlok.md, see https://git.example/orgs/acme/settings"
-        self.rules.write_text(RULES.replace(LINK, f"{LINK}\n{line}"))
-        found = [record for record in self.records().values() if record["kind"] == "Links"]
-        self.assertEqual([(record["title"], record["path"], record["text"], record["problem"]) for record in found], [
-            ("people/dana-whitlok.md", str(self.rules), line, "Line 11 names this note, but there is no such file.")])
+        self.rules.write_text(RULES.replace(LINK, f"{LINK}\n- From: People/Culture"))  # a sender's name
+        self.assertNotIn("Links", {record["kind"] for record in self.records().values()})
+        for line, note in (
+                ("- Note: The studio is in people/dana-whitlok.md, see https://git.example/orgs/acme/settings",
+                 "people/dana-whitlok.md"),
+                ("- From: orgs/lakeside-singers.md", "orgs/lakeside-singers.md")):
+            self.rules.write_text(RULES.replace(LINK, f"{LINK}\n{line}"))
+            found = [record for record in self.records().values() if record["kind"] == "Links"]
+            self.assertEqual([[record[name] for name in ("title", "path", "text", "problem")] for record in found], [
+                [note, str(self.rules), line, "Line 11 names this note, but there is no such file."]])
 
     # What the docs say
 

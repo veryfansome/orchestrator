@@ -381,9 +381,23 @@ class NamesTest(SendersTest):
                         output)
         self.assertNotIn("It is data", self.senders("nobody@example.org"))
 
+    def test_a_note_is_whoever_a_rule_means_by_it(self):
+        self.note("orgs/lakeside-singers.md", "- Name: Lakeside Singers", "- Email: info@club.example")
+        self.note("orgs/corner-books.md")
+        self.note("people/dana-whitlock.md", "- Email: dana@example.org", "- Org: Lakeside Singers")
+        self.note("people/me.md", "- Email: you@example.com", "- Org: Lakeside Singers")
+        self.note("people/tobias-lind.md", "- Org: Lakeside Singers")
+        for sender in ("info@club.example", "dana@example.org", "you@example.com", "priya@example.org"):
+            self.add(sender=sender)
+        self.assertEqual(list(self.said("orgs/lakeside-singers.md")), ["dana@example.org", "info@club.example"])
+        self.assertIn("\norgs/lakeside-singers.md: 2 addresses, none in people/tobias-lind.md\n",
+                      self.senders("orgs/lakeside-singers.md"))
+        self.assertTrue(self.senders("orgs/corner-books.md").endswith("\norgs/corner-books.md: 0 addresses\n"))
+
     def test_a_slip_costs_no_time(self):
         self.assertEqual(self.senders("Dana", "shop.example", exit=1),
                          'inbox: for everyone at a domain, write "@shop.example"\n')
+        self.assertIn('inbox: there is no note "orgs/singers.md"', self.senders("orgs/singers.md", exit=1))
         self.assertEqual(self.server.commands, [])
 
     def test_each_name_has_room_for_ten_addresses(self):

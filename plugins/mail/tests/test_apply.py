@@ -458,6 +458,21 @@ class YesTest(ApplyTest):
         self.do(second)
         self.assertEqual(self.there(), [])
 
+    def test_a_note_that_is_gone_by_then_stops_it(self):
+        """rules.md is the same, so the yes still counts once the note is back."""
+        self.write("rules.md", "## Priya\n- From: people/priya-natarajan.md\n- Do: filter\n")
+        note = self.note("people/priya-natarajan.md", "- Email: priya@example.org")
+        self.add("Winter sale", hours=30)
+        _, name = self.ask()
+        text = note.read_text()
+        note.unlink()
+        self.assertEqual(self.do(name, exit=1), (
+            'inbox: rules.md, line 2: there is no note "people/priya-natarajan.md"; name one that is there, or write '
+            "the addresses, each on a line of its own. Nothing was changed\n"))
+        self.assertEqual((self.there(), self.commands("SELECT")), (["Winter sale"], []))
+        note.write_text(text)
+        self.assertEqual(self.said(self.do(name)), {"Winter sale": "filtered"})
+
     def test_a_list_that_was_made_meanwhile_stays(self):
         self.add("Winter sale", hours=30)
         _, name = self.ask()

@@ -253,7 +253,8 @@ def look_up(names):
     accounts, wanted = store.config()["accounts"], rules.Rule("", 0)
     if not accounts:
         raise Trouble("there are no accounts yet; mail-init <address> adds one")
-    problems = [problem for name in names for problem in rules.read_field(wanted, "from", name)]
+    saved = rules.saved_notes()
+    problems = [problem for name in names for problem in rules.read_field(wanted, "from", name, *saved)]
     if problems:
         raise Trouble(problems[0])
     fine = renew(accounts)
@@ -261,6 +262,8 @@ def look_up(names):
     if rows is None:
         return 1
     if names:
+        for said in rules.covers([wanted]):
+            print(said)
         print_senders(rows, wanted.matches["from"])
     else:
         print_worth_a_look(rows)

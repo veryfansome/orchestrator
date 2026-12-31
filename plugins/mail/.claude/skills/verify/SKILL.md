@@ -23,6 +23,7 @@ Run it in the background. It serves a few invented messages and prints the lines
 - `inbox apply` lists the mail that is there already, and `inbox apply --yes <list>` does it. Kill that in between and give it again, and take it back with `inbox undo --list <list> --yes`. Then `inbox find`, `move`, `flag` and `undo` for one message, and `inbox run` after each, which has to leave it alone.
 - `inbox senders` shows what became of each sender's mail, and goes by the count that is there for a day. To have it count again after a change, move `at` in `senders.json` of that home back by a day, or delete the file.
 - For attachments, write a note with the sender's address into `.orchestrator/memory-extended/people/` of that home, put `- Attachments: read` into a rule with a policy, and add a message with a file in `serve()`. `email` in `tests/home.py` makes such a message, and `server_lines(<domain of the sender>)` what the mail server writes above it. With `"fail"` as its second value, or without these lines, the sender isn't confirmed, and the file stays closed. `claude.jsonl` in that home has what Claude would have got.
+- For a rule that names a note, write `orgs/lakeside-singers.md` beside `people/`, with the heading `# Lakeside Singers`, put `- Org: Lakeside Singers` into the note of someone who writes, and `- From: orgs/lakeside-singers.md` into a rule. `inbox try` and `inbox check` say how many addresses that is. Put `(former)` behind the org, or take the org's note away, and see what `inbox run` does then.
 - `mail-init --start` there takes the plugin from `main` and not your change, so try a changed job with `inbox run`.
 - The hooks run `inbox notice --hook`, with the event on stdin. In that home it says that the job's copy is gone, once per session. `inbox notice` prints the same each time:
 
@@ -64,7 +65,7 @@ Run it when `lib/judge.md`, `lib/judge.py`, the way a message is read or the mod
 ## What Claude does when a rule should change, or did something
 
 ```
-plugins/evals/run --tag mail --keep-temp      # six cases, three runs each, about $0.23 per run
+plugins/evals/run --tag mail --keep-temp      # seven cases, three runs each, about $0.26 per run
 ```
 
 Run it when the skill, what the hook tells Claude, or what `inbox try`, `inbox log` or `inbox senders` prints changes. Read what Claude did, as `plugins/evals/README.md` describes, and then delete the folders that `--keep-temp` left. When the runner says that the folder isn't trusted, stop and tell the user. Trusting it is their decision.

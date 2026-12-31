@@ -108,10 +108,11 @@ def reviews():
         return []
     if "review" not in text.lower():
         return []  # without loading the parser, since this runs with each message
+    import notes
     import rules
 
     found = []
-    for rule in rules.parse(text)[0]:
+    for rule in rules.parse(text, notes.read())[0]:
         for date, what in rule.reviews:
             if not date:
                 line = (f"has a review that can't be read: {shown(what)}. It has to be a date and what to do then, as "

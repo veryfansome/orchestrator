@@ -1,4 +1,5 @@
-"""What rests on a note: mail rules and shared memories that name its file in a line `- Note:`.
+"""What rests on a note: mail rules and shared memories that name its file in a line `- Note:`, and mail rules that go
+by the addresses in it, which name it in `- From:` or `- To:`.
 
 When the note changes, Claude is told which they are and what changed. It proposes what follows from that, and the user
 decides. Another kind of instruction joins with a line in PLACES.
@@ -18,7 +19,10 @@ PLACES = (
     ("mail rule", "mail/rules.md",
      "Change a mail rule as the skill mail:manage says. Without that skill, change the value and touch nothing else, "
      "since an error in rules.md stops the sorting. When the old value can still be in use, such as an address, add "
-     "a line of the same kind instead of replacing it."),
+     "a line of the same kind instead of replacing it. A rule whose `From` or `To` names the note goes by the "
+     "addresses in it, and for an org also by those of the notes whose `- Org:` line has one of its names. It follows "
+     "a change by itself. When a note that a `From` or `To` names is gone, no mail is sorted until the line is changed "
+     "or the note is back, so tell the user now. When the org has a new name, its old one has to stay as `- Name:`."),
     ("shared memory", "memory-extended/*.md",
      "The description of a shared memory and its line in MEMORY.md can have the same fact."),
 )
@@ -30,7 +34,8 @@ MAX_LINE = 200   # characters
 MAX_TOLD = 6000  # of the 10,000 that a hook can add, since hints and todos come in the same output
 CUT = "… (cut here)"
 
-LINK = re.compile(r"\s*-\s*Note\s*:(.*)", re.I)
+# In From and To only with the .md, as the plugin mail reads it: "People/Culture" is a sender's name.
+LINK = re.compile(r"\s*-\s*(?:Note\s*:|(?:From|To)\s*:(?=.*\.md\b))(.*)", re.I)
 # At the start of a path or below the store, so not in the address of a web page.
 FILE = re.compile(r"(?:(?<![\w/-])|(?<=memory-extended/))(?:people|orgs)/[\w.-]+", re.I)
 HEADING = re.compile(r"##(\s|$)")

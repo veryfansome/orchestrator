@@ -193,7 +193,7 @@ def forget():
 def do(id):
     """Do what the list says, oldest first, or go on with it. Exit code 1 when something of it failed."""
     with store.locked(store.seconds("LOCK", 60)):
-        text, found, _ = rules.current()
+        text, found, problems = rules.current()
         listed = kept()
         if not listed or listed.id != id:
             raise Trouble(f"there is no list {id} to do: it's done, a newer one was made, or mail was taken back "
@@ -201,6 +201,8 @@ def do(id):
         if text is None or fingerprint(text) != listed.rules:
             raise Trouble(f"rules.md has changed since the list {id} was made. Nothing was changed. `inbox apply` "
                           "makes a new list")
+        if problems:  # though rules.md is the same, as when a note that it names is gone
+            raise Trouble(f"{problems[0]}. Nothing was changed")
         log, did, fine = Log(), collections.Counter(), True
         accounts = {account["name"]: account for account in store.config()["accounts"]}
         print(STRANGERS)
