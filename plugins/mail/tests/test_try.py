@@ -53,7 +53,7 @@ Newsletters.
 """)
         self.claude(["PASS", "pass"], ["UNSURE", "unsure"])
         self.add("PASS news", sender="a@shop.example")
-        self.add("UNSURE news", sender="a@shop.example")
+        self.add("UNSURE news", sender="b@shop.example")  # so that no earlier email has the other word
         self.add("Your order", sender="a@shop.example")
         output = self.inbox("try")
         self.assertEqual(subjects(group(output, FILTERED)), ["PASS news"])
@@ -190,8 +190,34 @@ Newsletters.
         self.assertIn("(answered)", group(output, FLAGGED)[1])
         self.assertIn("6 messages to judge with claude-test, 0 of them answered before\n", output)
         self.assertIn("12 messages in 2 days, 6 a day: 2 by a plain rule, 5 judged (1 unsure), 1 not judged, "
-                      "4 that no rule reached.\n8 calls to Claude, ", output)
-        self.assertIn("s each, $0.07 at list price.", output)
+                      "4 that no rule reached.\n9 calls to Claude, ", output)
+        self.assertIn("s each, $0.08 at list price.", output)
+
+    def test_what_was_decided_after_a_second_look(self):
+        """What ends as it is now has a line of its own then, wherever it is. With a draft, what differs says it too."""
+        self.serve()
+        policy = "## News\n- Subject: news\n- Do: filter, keep\n\nWhat I read.\n"
+        self.write("rules.md", policy)
+        self.claude(["Filter this", "filter"], ["Keep this", "keep"], ["", "unsure"])
+        self.server.folders["Filtered"] = []
+        for number, (subject, folder, earlier) in enumerate((
+                ("Dull news", "INBOX", "Keep this"), ("Thrown news", "Deleted Messages", "Keep this"),
+                ("Old news", "Filtered", "Filter this"), ("Odd news", "INBOX", ""))):
+            sender = f"{number}@example.org"
+            self.add(subject, hours=number + 1, folder=folder, sender=sender)
+            if earlier:
+                self.add(earlier, hours=30, sender=sender)
+        output = self.inbox("try")
+        remark = "(after a look at 1 earlier email)"
+        lines = group(output, "Decided after a second look, and as it is now")
+        self.assertEqual(sorted(subjects(lines)), ["Dull news", "Old news", "Thrown news"])
+        self.assertEqual([line for line in lines if not line.endswith(f'  {remark}')], [])
+        self.assertTrue(group(output, UNSURE)[0].endswith("  (no earlier email was found)"), output)
+        self.assertLess(output.index(f"\n{STAYS} ("), output.index("\nDecided after a second look"))
+        self.write("rules.md", SALE.replace("sale", "news"))
+        output = self.inbox("try", self.write("draft.md", policy))
+        self.assertEqual([line.endswith(f'  {remark}') for line in group(output, NO_LONGER)
+                          if "Odd news" not in line], [True, True], output)
 
     def test_words_from_mail_are_shown_as_one_harmless_line(self):
         self.serve()

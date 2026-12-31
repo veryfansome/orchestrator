@@ -23,11 +23,11 @@ class Decision:
     how long the message stays before it goes there. What is suspicious doesn't wait: `After` is for mail that the rule
     files. `asked` says whether a policy was asked about the message, and `down` whether it isn't judged because Claude
     can't be asked at all. `files` is a `judge.Files`, when a rule that was asked reads attachments and there were
-    some."""
+    some. `looked` says what a second look went by, when Claude was unsure at first."""
 
-    def __init__(self, outcome, rule=None, why="", asked=False, down=False, files=None):
+    def __init__(self, outcome, rule=None, why="", asked=False, down=False, files=None, looked=None):
         self.outcome, self.rule, self.why, self.asked, self.down = outcome, rule, why, asked, down
-        self.files = files
+        self.files, self.looked = files, looked
         self.folder = rule.target(outcome) if rule else None
         self.wait = rule.wait() if self.folder and outcome != SUSPICIOUS else datetime.timedelta(0)
 
@@ -52,8 +52,9 @@ def decide(message, rules, judge):
     """The first rule that fits decides. Whatever goes wrong stays with this message. When Claude doesn't get an
     attachment that a rule goes by, an answer that would file the message becomes `unsure`. One that leaves it in the
     inbox counts, and so does `suspicious`, since what Claude found is in what it did get. `files` is about the rule
-    that decides, or else about the last one before it that reads them."""
-    rule, asked, files = None, False, None
+    that decides, or else about the last one before it that reads them. In the same way `looked` is about the last rule
+    that took a second look, since that's why the ones after it got their turn."""
+    rule, asked, files, looked = None, False, None, None
     try:
         if message.trouble:
             return Decision(NOT_JUDGED, None, message.trouble)
@@ -61,17 +62,18 @@ def decide(message, rules, judge):
             if not rule.fits(message):
                 continue
             if not rule.policy:
-                return Decision(rule.do[0], rule, asked=asked, files=files)
+                return Decision(rule.do[0], rule, asked=asked, files=files, looked=looked)
             asked = True
             ours = judge.files(rule, message)
             files = ours or files
             answer = judge.ask(rule, message)
+            looked = answer.get("looked", looked)
             if answer["answer"] != "pass":
-                decision = Decision(answer["answer"], rule, answer["why"], asked, files=files)
+                decision = Decision(answer["answer"], rule, answer["why"], asked, files=files, looked=looked)
                 if ours and not ours.complete and decision.folder and decision.outcome != SUSPICIOUS:
                     return Decision(UNSURE, rule, asked=asked, files=files)
                 return decision
-        return Decision(KEEP, asked=asked, files=files)
+        return Decision(KEEP, asked=asked, files=files, looked=looked)
     except Down as e:
         return Decision(NOT_JUDGED, rule, str(e), asked, down=True)
     except Failed as e:

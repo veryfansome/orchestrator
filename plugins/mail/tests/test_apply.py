@@ -1,6 +1,7 @@
 import json
 import re
 
+import mailbox
 from fake_imap import ICLOUD
 from home import LOOKED, PDF, ago, group
 from test_run import LOG, NEWS, SALE, TICKETS, RunTest
@@ -224,12 +225,14 @@ class ListTest(ApplyTest):
     def test_with_a_policy_claude_is_asked_for_the_list_and_not_for_the_yes(self):
         self.write("rules.md", NEWS.lstrip().replace("flag, keep\n", "flag, keep\n- Folder: News\n"))
         self.claude(["Good", "keep"], ["Bad", "filter"], ["Odd", "unsure"], why="as told")
-        for subject in ("Good news", "Bad news", "Odd news"):
+        for subject in ("Good news", "Bad news"):
             self.add(subject, hours=5)
+        self.add("Odd news", hours=5, sender="Ann <ann@example.org>")  # or the stand-in would find the others in it
         output, name = self.ask()
         self.assertTrue(group(output, FILTERED)[0].endswith('"Bad news"  [News]  "as told"'), output)
         self.assertTrue(group(output, TO_FOLDER)[0].endswith('"Good news"  [News]  "as told"  → "News"'), output)
-        self.assertTrue(group(output, LEFT)[0].endswith('"Odd news"  [News]  "as told"'), output)
+        self.assertTrue(group(output, LEFT)[0].endswith(
+            '"Odd news"  [News]  "as told"  (no earlier email was found)'), output)
         self.assertIn("would act on 2.\nLeft alone: 1 unsure.", output)
         self.assertEqual(len(self.questions()), 3)
         self.claude(["", "flag"])
@@ -302,6 +305,29 @@ class ListTest(ApplyTest):
         output, _ = self.ask()
         self.assertEqual((self.subjects(output, LEFT), len(group(output, WITH_FILES))), (["Bare news"], 1))
 
+    def test_what_a_second_look_went_by(self):
+        """The list has it, and with the yes the log. Another decision takes it away. A list of 0.10.0 has none."""
+        letter, remark = "A letter about gardens", "after a look at 4 earlier emails"
+        for older in (False, True):
+            self.begin_anew(ICLOUD)
+            mailbox.fill_letters(self.server)
+            self.write("rules.md", mailbox.LETTERS)
+            self.claude(*mailbox.ANSWERS)
+            output, name = self.ask("--days", 2)
+            self.assertTrue(group(output, FILTERED)[0].endswith(f'  ({remark})'), output)
+            self.assertTrue(group(output, LEFT)[0].endswith('  (no earlier email was found)'), output)
+            if older:
+                found = json.loads((self.store / "apply.json").read_text())
+                for message in found["messages"]:
+                    self.assertEqual(message.pop("looked"), remark)
+                self.write("apply.json", json.dumps(found))
+            self.do(name)
+            self.assertEqual((self.there("Filtered"), self.last(letter)["looked"]),
+                             ([letter], None if older else remark))
+            self.assertEqual(f"({remark})" in self.inbox("log"), not older)
+            self.inbox("move", self.last(letter)["id"], "--to", "trash")
+            self.assertNotIn(f"({remark})", self.inbox("log"))
+
     def test_a_list_from_before(self):
         """0.7.1 wrote no `files`, and an update can come between a list and the yes to it."""
         self.write("rules.md", SALE)
@@ -356,7 +382,7 @@ class YesTest(ApplyTest):
         self.assertEqual({key: value for key, value in first.items() if key not in ("key", "at", "received")}, {
             "id": 3, "account": "you", "from": "priya@example.org", "name": "Priya Natarajan", "subject": "Winter sale",
             "rule": "Sale", "outcome": "filter", "folder": "Filtered", "why": "", "tries": 0, "until": None,
-            "down": False, "files": None, "list": name})
+            "down": False, "files": None, "looked": None, "list": name})
         self.assertEqual({**moved, "at": None}, {"id": 3, "at": None, "moved": True})
         self.assertFalse((self.store / "apply.json").exists())
         self.assertIn(f"there is no list {name} to do", self.do(name, exit=1))

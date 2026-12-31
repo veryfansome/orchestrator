@@ -205,7 +205,7 @@ class Check:
                     self.log.more(entry, rule=entry.rule, outcome=KEEP, folder=None, why="it came before the start")
             waiting = self.open_entries()
             oldest = min([since, *(entry.received for entry in waiting)])
-            self.past = Past(self.account, oldest)
+            self.past = self.asked.pasts[self.account["name"]] = Past(self.account, oldest)
             messages = self.mailbox.messages(INBOX, oldest)
             there = {message.key for message in messages}
             for entry in waiting:
@@ -241,8 +241,8 @@ class Check:
         def write(outcome, rule=None, folder=None, why="", tries=tries, until=None, down=False):
             suspect = {"suspect": True} if decision and decision.outcome == SUSPICIOUS != outcome else {}
             return self.log.decide(message, rule=rule and rule.name, outcome=outcome, folder=folder, why=why,
-                                   tries=tries, until=until, down=down, files=decision and decision.files, **suspect,
-                                   **self.extra)
+                                   tries=tries, until=until, down=down, files=decision and decision.files,
+                                   looked=decision and decision.looked, **suspect, **self.extra)
         try:
             decision = self.decide(message)
             now = decision and self.look_again(message, decision)

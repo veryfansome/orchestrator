@@ -9,6 +9,7 @@ from unittest import mock
 
 from fake_imap import ICLOUD, server_lines
 from home import NEVER, PASSWORD, PDF, MailTest, ago, email
+import mailbox
 import run
 from message import SERVERS
 
@@ -70,7 +71,7 @@ class MoveTest(RunTest):
         self.assertEqual({name: value for name, value in first.items() if name not in ("key", "at", "received")}, {
             "id": 1, "account": "you", "from": "priya@example.org", "name": "Priya Natarajan", "subject": "Winter sale",
             "rule": "Sale", "outcome": "filter", "folder": "Filtered", "why": "", "tries": 0, "until": None, "down": False,
-            "files": None})
+            "files": None, "looked": None})
         self.assertEqual({**moved, "at": None}, {"id": 1, "at": None, "moved": True})
         for subject, expected in (("Your tickets", ("Choir", "keep", "Tickets", True)), ("Hello", (None, "keep", None, None))):
             last = self.last(subject)
@@ -106,7 +107,7 @@ class MoveTest(RunTest):
 
     def test_another_message_with_that_uid_is_left_alone(self):
         """A server can number its messages anew each time before the inbox is opened: to read the message, for the
-        second look, for the copy and for the removal."""
+        check right before a move, for the copy and for the removal."""
         for command, number in (("EXAMINE", 2), ("SELECT", 1), ("SELECT", 2), ("SELECT", 3)):
             for swapped in (False, True):
                 with self.subTest(command, number=number, swapped=swapped):
@@ -695,6 +696,35 @@ class PolicyTest(RunTest):
                          (True, 0, "left for the next run", 1))
         self.apply()
         self.assertEqual((self.there(), len(self.questions())), ([], 3))
+
+    def letters(self):
+        self.server.lay_out(ICLOUD)
+        mailbox.fill_letters(self.server)
+        self.write("rules.md", mailbox.LETTERS)
+        self.claude(*mailbox.ANSWERS)
+
+    def test_a_second_look_that_fails_holds_nothing_up(self):
+        """The server is asked once for all of them, and the job doesn't come back to them."""
+        self.letters()
+        self.server.happens["EXAMINE"] = lambda folder: "NO not now" if "Deleted" in folder else None
+        self.assertIn("you: checked, 3 messages decided on", self.apply())
+        remark = "earlier emails couldn't be looked up: the server didn't open \"Deleted Messages\" (not now)"
+        self.assertEqual([(lines[-1]["outcome"], lines[-1]["looked"]) for lines in self.logged().values()],
+                         [("unsure", remark)] * 3)
+        self.assertEqual(self.commands("EXAMINE").count('EXAMINE "Deleted Messages"'), 1)
+        self.assertEqual(self.inbox("log").count(f'"as the stand-in was told"  ({remark})\n'), 3)
+        self.server.happens.clear()
+        self.assertIn("you: checked, 0 messages decided on", self.apply())
+        self.assertEqual(len(self.questions()), 3)
+
+    def test_a_second_look_can_wait_for_the_next_run(self):
+        self.letters()
+        self.apply(INBOX_JUDGING_SECONDS="0")
+        self.assertEqual(({lines[-1]["why"] for lines in self.logged().values()}, len(self.questions())),
+                         ({"left for the next run"}, 1))
+        self.apply()
+        self.assertEqual([self.last(subject)["outcome"] for subject in self.logged()], ["filter", "keep", "unsure"])
+        self.assertEqual(len(self.questions()), 5)
 
     def test_without_a_policy_claude_is_not_asked(self):
         self.write("rules.md", SALE + TICKETS)

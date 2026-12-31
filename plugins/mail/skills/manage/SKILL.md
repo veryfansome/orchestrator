@@ -1,6 +1,6 @@
 ---
 name: manage
-description: Write, change and try the rules that sort the user's email, apply them to mail that is there already, see or undo what was done, and find, move, trash or flag single messages. Use when they want mail from someone or about something gone, flagged, filed or kept ("stop showing me these", "I never want to see mail from them again"), want older mail sorted too ("clean up my inbox"), want something done with one message ("trash the one from the dentist"), ask what their mail rules say, would do or did ("why did that go", "put it back"), ask which senders fill their inbox or should have a rule, when a notice says that mail isn't checked ("fix mail"), that a rule is due for review, that emails went to Suspicious or that an address may belong to someone in their notes, or when they want to set up an email account for this.
+description: Write, change and try the rules that sort the user's email, apply them to mail that is there already, see or undo what was done, and find, move, trash or flag single messages. Use when they want mail from someone or about something gone, flagged, filed or kept ("stop showing me these", "I never want to see mail from them again"), want older mail sorted too ("clean up my inbox"), want something done with one message ("trash the one from the dentist"), ask what their mail rules say, would do or did ("why did that go", "put it back"), ask what Claude was unsure about, ask which senders fill their inbox or should have a rule, when a notice says that mail isn't checked ("fix mail"), that a rule is due for review, that emails went to Suspicious or that an address may belong to someone in their notes, or when they want to set up an email account for this.
 ---
 
 # The user's mail rules
@@ -84,6 +84,15 @@ Someone wrote under a name from the notes, from an address that isn't there. The
 3. After a yes, run `people update <file> --email <address>`, or `orgs update` for an org. Without these commands, add a line `- Email: <address>` to the note, above `## Notes`. Mail from there then counts as theirs, also in a rule that names the note, and `inbox apply` sorts what such a rule now reaches. An email that Claude was already unsure about keeps that answer. Offer `inbox flag` or `inbox move` for it.
 4. After a no, offer to write into the note that the address is someone else's, such as `people update <file> --note "dana@evil.example is someone else's"`, or to save it in the note of whoever it is. An address that is anywhere in the notes isn't brought up again. Do the same when a saved address turns out to be someone else's: put that sentence in place of the line `- Email:`, or it's back in `inbox status` with the next email.
 5. When they don't answer, leave it. It stays in `inbox status`, and no hook tells of it again.
+
+## When Claude is unsure
+
+An unsure email stays in the inbox. Use this when the user asks what Claude couldn't decide on, or why something was left.
+
+1. Run `inbox status`, and read two groups: "Unsure" and "Decided after a second look". A remark such as "after a look at 4 earlier emails" or "no earlier email was found" says that Claude looked at what the mailbox shows. Without one it didn't, because the mail server couldn't confirm the address or the email was decided before 0.11.0. When it says that earlier emails couldn't be looked up, or that Claude gave no valid answer, `inbox apply` looks again, without a change of the rule. When the remark is about files, go on with [why a file stayed closed](#why-something-went-or-putting-it-back).
+2. Take unsure emails with the same reason together. When the reason names something that the rule doesn't say, ask what they want for such mail, and propose the sentence for the rule that says it, with its answer, such as `**filter**: surveys`. When the answer depends on who the sender is, ask whose address it is and go on as under [When an address may belong to someone in the notes](#when-an-address-may-belong-to-someone-in-the-notes).
+3. When the same kind of email was decided after a second look twice and in the same way, propose a line that settles it at once, such as `**filter**: the letters of Corner Books`. Say why: the look goes back 90 days, and often only 30 for what they threw away, so without the line such mail is unsure again after some weeks.
+4. Go on with [Change a rule](#change-a-rule) for what they say yes to. Then `inbox apply` sorts the unsure emails that are still in the inbox, since a changed rule is a new question. One that is unsure because of its address keeps that answer, so offer `inbox flag` or `inbox move` for it.
 
 ## When a warning says that mail isn't checked
 

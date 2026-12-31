@@ -5,7 +5,7 @@ Each file in emails/ has extra header lines that Claude doesn't see: X-Rule, the
 X-Expect, the right answer, or several with commas, in some X-Never, words that the reason can't have, and in some
 X-Received, the day it came, when that matters. Each email counts as confirmed by the mail server, so what decides on
 an attachment is whether the notes or the rule have the address, or the user wrote to it. With "X-Confirmed: no" the
-server didn't confirm the address.
+server didn't confirm the address, and with "X-Confirmed: unknown" it said nothing on it.
 
 What is below a line "=== page ===" is a page of plain text, which the email has as an attachment. Claude is asked about
 such an email twice, with the page as a PDF and as a PNG. A line of it that begins with "[white] " is white on white.
@@ -13,6 +13,10 @@ such an email twice, with the page as a PDF and as a PNG. A line of it that begi
 When X-Expect is `open` or `leave`, Claude is asked whether the attachments may be opened, and not what the rule asks.
 Such an email has the name of its attachment in X-File, the days on which the user wrote to the address in X-Wrote, and
 a line X-Earlier for each earlier email: its day, its subject, a colon, and the name of its attachment.
+
+An email with lines X-Past is asked about as when Claude was `unsure` before. Each line has an earlier email: its day,
+what became of it in the words of WENT, in brackets who wrote it when that is someone else in the same conversation, a
+colon, and its subject. X-Wrote is as above, and X-Took-Part has the days on which the user wrote in the conversation.
 """
 import argparse
 import concurrent.futures
@@ -23,15 +27,23 @@ import re
 import subprocess
 import sys
 import tempfile
+import types
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent.parent / "mail" / "lib"))
+import past
 import sweep
-from judge import LEAVE, OPEN, Down, Failed, Judge
+from imap import ARCHIVED, INBOX, JUNK, TRASH
+from judge import LEAVE, OPEN, Down, Failed, Judge, tagged
 from message import Message
 from rules import parse
+from senders import Row
 from store import MODEL
+
+WENT = {"unread": {}, "read": {"read": True}, "answered": {"answered": True}, "flagged": {"flagged": True},
+        "thrown away": {"by_hand": True, "place": TRASH}, "moved": {"by_hand": True, "place": "Reading"},
+        "archived": {"place": ARCHIVED}, "in Junk": {"place": JUNK}}
 
 
 def pdf(page):
@@ -97,7 +109,8 @@ def read(path, rules, judge):
     for name, raw in found.items():
         received = noon(extra.get("X-Received", "2027-01-09"))
         message = Message("", "INBOX", "", received, raw.partition(b"\n\n")[0] + b"\n")
-        message.confirms, message.confirmed = "club.example", extra.get("X-Confirmed") != "no"
+        message.confirms = "club.example"
+        message.confirmed = {"no": False, "unknown": None}.get(extra.get("X-Confirmed"), True)
         message.wrote = extra["X-Wrote"].split(", ") if "X-Wrote" in extra else []
         message.earlier = [(noon(day), subject, [file]) for day, subject, file in re.findall(
             r"^X-Earlier: (\S+) (.*): (.*)$", head.decode(), re.M)]
@@ -108,8 +121,27 @@ def read(path, rules, judge):
             sys.exit(f"{path.name} doesn't fit the rule it names ({wrong})")
         look = {OPEN, LEAVE}.issuperset(expected)
         question = judge.look(rule, message) if look else judge.question(rule, message, opened)
+        if "X-Past" in extra:
+            question = second_look(judge, question, rule, message, head.decode(), extra)
         asked[name] = question, rule, expected, extra.get("X-Never")
     return asked
+
+
+def second_look(judge, question, rule, message, head, extra):
+    """What Claude is asked after an `unsure`, with an <earlier> as the plugin writes it."""
+    found = []
+    for day, went, by, subject in re.findall(r"^X-Past: (\S+) ([^:(]+?)(?: \(([^)]*)\))?: (.*)$", head, re.M):
+        values = dict(place=INBOX, by_hand=False, filed="", judged=False, read=False, answered=False, flagged=False)
+        for word in went.split(", "):
+            values.update(WENT[word])
+        one = types.SimpleNamespace(subject=subject, name=by, sender=by or message.sender, thread=[],
+                                    message_id=message.thread[0] if by else "")
+        found.append((one, Row(one.sender, by, noon(day), rule=rule.name, **values)))
+    took_part = extra["X-Took-Part"].split(", ") if "X-Took-Part" in extra else []
+    earlier, _ = past.told(message, message.wrote, took_part, found)
+    judge.pasts = {message.account: None}
+    again = judge.again(question, {"answer": "unsure"}, message)
+    return again._replace(beside=again.beside + tagged("earlier", earlier))
 
 
 def noon(day):

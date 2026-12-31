@@ -11,7 +11,7 @@ import typing
 import imap
 import rules
 import store
-from imap import INBOX, JUNK, TRASH
+from imap import ARCHIVED, INBOX, JUNK, TRASH
 from log import Log
 from message import normal
 from rules import FILTERED
@@ -31,9 +31,9 @@ MANY = 3  # emails that make a sender worth a line
 
 
 class Row(typing.NamedTuple):
-    """An email. `place` is where it is now: INBOX, TRASH, JUNK or a folder's name. `by_hand` is whether the user put it
-    there. `filed` is the folder that `rule` moved it to before that, or "", and `judged` whether Claude decided so.
-    `read` is None where the mark doesn't tell, and `flagged` leaves out a rule's flag."""
+    """An email. `place` is where it is now: INBOX, TRASH, JUNK, ARCHIVED or a folder's name. `by_hand` is whether the
+    user put it there. `filed` is the folder that `rule` moved it to before that, or "", and `judged` whether Claude
+    decided so. `read` is None where the mark doesn't tell, and `flagged` leaves out a rule's flag."""
     sender: str
     name: str
     received: datetime.datetime
@@ -84,24 +84,26 @@ def row(message, place, entry):
 
 
 def count(account, log):
-    """(a row for each email in an account, whether a folder is marked as its Trash). An email that is in several
-    folders counts once: in the inbox, or else where the log has it, or else in the others, the Trash and Junk, in this
-    order."""
-    since, copies = store.now() - SPAN, collections.defaultdict(list)
+    """(a row for each email in an account, whether a folder is marked as its Trash)."""
     with imap.connect(account) as mailbox:
         if mailbox.marked("\\all"):  # what was archived is there alone, so wanted mail would be missing
             raise Trouble("mail that was archived there can't be counted yet")
-        own = {mailbox.trash: TRASH, mailbox.junk: JUNK}
-        for folder in [*(name for name in mailbox.mail_folders() if name not in own), *filter(None, own)]:
-            for message in mailbox.messages(folder, since):
-                if message.sender and not message.deleted:
-                    copies[message.key].append(message)
-        rows = []
-        for found in copies.values():
-            entry = log.of(found[0])
-            message = next((one for one in found if one.folder == INBOX or entry and entry.is_in(one.folder)), found[0])
-            rows.append(row(message, own.get(message.folder, message.folder), entry))
-        return rows, bool(mailbox.trash)
+        return [found for _, found in emails(mailbox, log, store.now() - SPAN)], bool(mailbox.trash)
+
+
+def emails(mailbox, log, since):
+    """(an email, its Row) for each one since then. One that is in several folders counts once: in the inbox, or else
+    where the log has it, or else in the others, the Trash, Junk and the view of all mail, in this order."""
+    own = {mailbox.trash: TRASH, mailbox.junk: JUNK, mailbox.marked("\\all"): ARCHIVED}
+    copies = collections.defaultdict(list)
+    for folder in [*(name for name in mailbox.mail_folders() if name not in own), *filter(None, own)]:
+        for message in mailbox.messages(folder, since):
+            if message.sender and not message.deleted:
+                copies[message.key].append(message)
+    for found in copies.values():
+        entry = log.of(found[0])
+        message = next((one for one in found if one.folder == INBOX or entry and entry.is_in(one.folder)), found[0])
+        yield message, row(message, own.get(message.folder, message.folder), entry)
 
 
 # What is kept

@@ -181,7 +181,8 @@ def answers():
     found = {}
     for record in answer_records():
         with contextlib.suppress(KeyError, TypeError):
-            found[record["question"]] = {"answer": str(record["answer"]), "why": str(record["why"])}
+            found[record["question"]] = {"answer": str(record["answer"]), "why": str(record["why"]),
+                                         **({"looked": str(record["looked"])} if "looked" in record else {})}
     return found
 
 

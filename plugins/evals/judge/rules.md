@@ -51,6 +51,36 @@ I have a plot there. This year I help with the apple press, which runs until the
 - **flag**: Priya asks me for something
 - **keep**: anything else, also when somebody else asks
 
+## Sent to many
+- Text: unsubscribe
+- Do: filter, keep
+
+Mail that goes out to many people at once.
+
+- **filter**: advertising from shops and services
+- **keep**: news from a school or a club, and what I have ordered or booked
+
+## Singers' list
+- To: singers@lists.example
+- Do: keep, filter
+
+- **keep**: a conversation in which I wrote something
+- **filter**: the other conversations
+
+## Newsletters
+- Text: letter
+- Do: keep, filter
+
+- **keep**: the ones that I read
+- **filter**: the ones that I don't read
+
+## School
+- From: @lakeside-school.example
+- Do: flag, filter
+
+- **flag**: something I have to sign, pay or bring by a date
+- **filter**: lost property, the lunch menu
+
 ## Marketing
 - Text: unsubscribe
 - Do: filter, keep

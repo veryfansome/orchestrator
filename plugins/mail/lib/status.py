@@ -14,7 +14,7 @@ from log import DAYS, TRIES, Log
 from rules import FILTERED
 from store import Trouble
 from sweep import BY_COMMAND, FLAG, GONE, NOT_JUDGED, PUT_BACK, SUSPICIOUS, UNDONE, UNSURE, WAITING
-from words import STRANGERS, called, clean, clean_reason, clock, counted, files, line, show, show_files, shown
+from words import STRANGERS, called, clean, clean_reason, clock, counted, line, remarks, show, show_files, shown
 
 
 def status():
@@ -53,6 +53,9 @@ def status():
         "Suspicious": [entry for entry in entries
                        if entry.outcome == SUSPICIOUS and entry.moved and entry not in back],
         "Unsure": [entry for entry in entries if entry.outcome == UNSURE],
+        "Decided after a second look": [entry for entry in entries if entry.looked
+                                        and entry.outcome not in (UNSURE, NOT_JUDGED, UNDONE)
+                                        and entry not in back],
         "Not judged": [entry for entry in entries if entry.outcome == NOT_JUDGED],
         "Not moved": [entry for entry in entries if entry.moving],
         "Waiting": [entry for entry in entries if entry.outcome == WAITING],
@@ -192,5 +195,4 @@ def step(values):
         shown(values["why"]) if values.get("why") else "",
         f"until {clock(store.when(values['until']))}" if values.get("until") else "",
         f"(list {clean(str(values['list']))})" if values.get("list") else "",
-        f"({tries} of {TRIES} tries used)" if tries else "",
-        f"({files(values['files'])})" if values.get("files") else ""]))
+        f"({tries} of {TRIES} tries used)" if tries else "", *remarks(values.get("files"), values.get("looked"))]))

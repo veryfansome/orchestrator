@@ -129,7 +129,8 @@ class CopyTest(MailTest):
     def test_a_message_is_the_same_after_a_copy(self):
         messages = []
         for raw in (email(), email("=?utf-8?q?Caf=C3=A9?= \U0001f388", body="Zo\u00eb \U0001f388\x00",
-                                   more="List-Id: <a.example>\r\nCc: B <b@example.com>, c@example.com\r\n"),
+                                   more="List-Id: <a.example>\r\nCc: B <b@example.com>, c@example.com\r\n"
+                                        "Message-ID: <2@example.com>\r\nReferences: <1@example.com>\r\n"),
                     email(sender="<a@example.com> <b@example.com>"),
                     email(more="Content-Type: application/pdf; name=\"a.pdf\"\r\n")):
             found = Message("you", "INBOX", "7", ago(len(messages)), raw, ("\\flagged", "\\answered"), 6 * 1024 * 1024)
