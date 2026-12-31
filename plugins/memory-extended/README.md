@@ -81,9 +81,11 @@ session-pointers add --from "2026-03-14 14:20" --to "2026-03-14 15:09" "Auth: wh
 
 This works for the session you are in. After `/clear` you are in another one.
 
-The list has the 30 newest pointers from the last 30 days, and leaves out those whose transcript Claude Code has deleted. To drop one sooner, delete its line in `session-pointers/`. `read` adds a line there too, so that the [browse page](#browse) can say how often a pointer was followed. A project is a git repo with its worktrees, or a directory outside one.
+Claude is also reminded to set pointers when about 80,000 tokens came after the last one: with your next message, or in the middle of a long task once the conversation nears the size at which Claude Code compacts it by default. It sets one only if something is worth finding again. The reminders stop when you delete `prefer-session-pointer.md` from the store and its line from `MEMORY.md`.
 
-`read`, `turns`, `--from` and `--to` depend on Claude Code's transcript format, which can change in any release. When they find no conversation they say so and name the transcript file. `add` without a time works either way.
+The list has the 30 newest pointers from the last 30 days, and leaves out those whose transcript Claude Code has deleted. To drop one sooner, delete its line in `session-pointers/`. `read` adds a line there too, so that the [browse page](#browse) can say how often a pointer was followed, and so does a reminder. A project is a git repo with its worktrees, or a directory outside one.
+
+`read`, `turns`, `--from`, `--to` and the reminders depend on Claude Code's transcript format, which can change in any release. When the commands find no conversation they say so and name the transcript file, and the reminders stay away. `add` without a time works either way.
 
 ## People and orgs
 

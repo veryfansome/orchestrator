@@ -4,7 +4,8 @@
 A pointer is a bookmark into a session's transcript: a time, and a line that names what was
 discussed or done. It is listed for 30 days, as long as Claude Code still has the transcript. Nothing is copied from
 the transcript, and pointers stay on this machine, in
-~/.orchestrator/memory-extended/session-pointers/. `read` notes there that a pointer was followed.
+~/.orchestrator/memory-extended/session-pointers/. `read` notes there that a pointer was followed,
+and `remind`, which hooks run, that Claude was reminded to set one.
 
 A pointer covers the conversation since the session's previous one. To mark an exact part, find
 its turns with `turns`, and give their times to `add --from` and `add --to`.
@@ -24,14 +25,22 @@ from project import project
 
 CLAUDE = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(os.path.expanduser("~"), ".claude")
 # One file per session, named after its ID, so sessions running at once don't share one. It has the pointers that
-# the session left, and a line for each time it followed one, its own or another's.
+# the session left, a line for each time it followed one, its own or another's, and one for each reminder.
 POINTERS = os.path.expanduser("~/.orchestrator/memory-extended/session-pointers")
+GUIDANCE = os.path.join(os.path.dirname(POINTERS), "prefer-session-pointer.md")
 
 MAX_AGE = timedelta(days=30)
 # Every session of the project starts with the list, so these keep it short. Its hook can add 10,000 characters.
 MAX_SHOWN = 30
 MAX_NOTE = 140
 MAX_LINE = 120  # of a turn or a note in the output of `turns`
+
+# In tokens. By default Claude Code compacts a conversation about 33,000 before the end of this window, or of the
+# model's own when that is smaller.
+WINDOW = 400_000
+REMIND = 80_000  # new ones since the last pointer or reminder, before the user's next message brings up another
+NEAR = 60_000    # what is left of the window when a reminder doesn't wait for the user
+TAIL = 256 * 1024  # bytes of a transcript to look through first, since it can have many megabytes
 
 # What --from and --to take, and how long the time lasts that it names.
 TIMES = {"%Y-%m-%d %H:%M:%S": timedelta(seconds=1), "%Y-%m-%d %H:%M": timedelta(minutes=1)}
@@ -165,6 +174,9 @@ def add(words, begin=None, end=None):
     }
     if begin:
         pointer["from"] = found[marks[0][1]][0].isoformat()
+    tokens = context(path)
+    if tokens:
+        pointer["tokens"] = tokens
     append(session, pointer)
     print(f"Left pointer {pointer['id']} for {pointer['project']}: {note}")
     for what, turn in marks:
@@ -296,6 +308,79 @@ def read(pointer_id):
     print("\n\n".join(texts))
 
 
+def context(path):
+    """How many tokens the last request had. None when the transcript doesn't say, as right after compaction."""
+    with open(path, "rb") as f:
+        end, length = f.seek(0, os.SEEK_END), TAIL
+        while True:
+            start = max(0, end - length)
+            f.seek(start)
+            lines = f.read(end - start).split(b"\n")
+            for line in reversed(lines):  # the first one can be cut, and is no JSON then
+                if b'"usage"' not in line and b'"compact_boundary"' not in line:
+                    continue
+                try:
+                    entry = json.loads(line)
+                    if entry.get("subtype") == "compact_boundary":
+                        return None
+                    if entry.get("type") != "assistant" or entry.get("isSidechain"):
+                        continue
+                    usage = entry["message"].get("usage") or {}
+                    tokens = sum(usage.get(kind) or 0 for kind in (
+                        "input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"))
+                except (AttributeError, KeyError, TypeError, ValueError):
+                    continue
+                if tokens:
+                    return tokens
+            if not start:
+                return None
+            length *= 4
+
+
+def remind():
+    """Tell Claude to set a pointer when much of the conversation has none.
+
+    With the user's next message, or in the middle of the work once compaction may be near, since Claude forgets then
+    what there is to point to.
+    """
+    event = json.load(sys.stdin.buffer)
+    if event.get("agent_id") or not os.path.exists(GUIDANCE):
+        return  # a subagent has a context of its own, and without the guidance the user doesn't want pointers
+    try:
+        tokens = context(event["transcript_path"])
+    except OSError:
+        return
+    if not tokens:
+        return
+    session = event["session_id"]
+    path = os.path.join(POINTERS, session + ".jsonl")
+    marks = parse(path, lambda record, _: int(record["tokens"])) if os.path.exists(path) else []
+    since = marks[-1] if marks else 0
+    now = datetime.now().astimezone()
+    if tokens < since:  # compacted meanwhile, so the count starts again
+        append(session, {"counted": True, "time": now.isoformat(), "tokens": tokens})
+        return
+    new = tokens - since
+    if event["hook_event_name"] == "UserPromptSubmit":
+        if new < REMIND:
+            return
+        # What there is to point to ended before this message.
+        earlier = f" --to \"{now - timedelta(seconds=5):%Y-%m-%d %H:%M:%S}\""
+        when = "Before you answer"
+    else:
+        size = (event.get("context_window") or {}).get("context_window_size") or WINDOW
+        near = min(size, WINDOW) - NEAR
+        if not since < near <= tokens or new < REMIND / 2:
+            return
+        earlier, when = "", "This conversation may be compacted soon. Before you go on"
+    append(session, {"reminded": True, "time": now.isoformat(), "tokens": tokens})
+    print(json.dumps({"hookSpecificOutput": {"hookEventName": event["hook_event_name"], "additionalContext":
+          f"About {round(new, -4):,} tokens of this conversation came after the last session pointer or reminder. "
+          f"{when}, set a pointer for each subject in them that is worth finding again, with "
+          f"`session-pointers add{earlier} \"<subject>\"`. When nothing is, set none. "
+          "The user doesn't need to hear about this."}}))
+
+
 def main():
     signal.signal(signal.SIGPIPE, signal.SIG_DFL)  # stop quietly when piped into head
     parser = argparse.ArgumentParser(prog="session-pointers", description=__doc__,
@@ -310,6 +395,7 @@ def main():
     commands.add_parser("turns", help="print when each turn of this session began, and where its pointers are")
     commands.add_parser("list", help="print this project's recent pointers")
     commands.add_parser("read", help="print the conversation behind a pointer").add_argument("id")
+    commands.add_parser("remind", help="what the hooks run, with an event on stdin: remind Claude to set a pointer")
     args = parser.parse_args()
     if args.command == "add":
         add(args.note, args.begin, args.end)
@@ -317,6 +403,8 @@ def main():
         show()
     elif args.command == "turns":
         show_turns()
+    elif args.command == "remind":
+        remind()
     else:
         read(args.id)
 
