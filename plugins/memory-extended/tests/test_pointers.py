@@ -412,11 +412,9 @@ class PointersTest(unittest.TestCase):
                                      "cache_read_input_tokens": tokens - 1002, "output_tokens": 9000}
         return entry
 
-    def remind(self, name="UserPromptSubmit", size=1_000_000, **fields):
+    def remind(self, name="UserPromptSubmit", **fields):
         """What the hook that runs on an event tells Claude, or None."""
         event = {"session_id": SESSION, "transcript_path": str(self.transcript), "hook_event_name": name, **fields}
-        if name != "UserPromptSubmit" and size:  # as Claude Code has it
-            event["context_window"] = {"context_window_size": size}
         hooks = json.loads((PLUGIN / "hooks" / "hooks.json").read_text())["hooks"]
         [command] = [hook["command"] for group in hooks[name] for hook in group["hooks"]
                      if "session-pointers" in hook["command"]]
@@ -430,106 +428,81 @@ class PointersTest(unittest.TestCase):
         return output.pop("additionalContext")
 
     def uses(self, *entries):
-        self.transcript = self.write_transcript(entries)
+        """A transcript whose first request had 30,000 tokens, for what a session starts with."""
+        self.transcript = self.write_transcript([said("user", "design"), self.used(30_000), *entries])
 
     def want_pointers(self):
         self.pointers.parent.mkdir(parents=True, exist_ok=True)
         (self.pointers.parent / "prefer-session-pointer.md").write_text("Set them.")
 
-    def test_a_reminder_with_the_users_message(self):
+    def test_a_reminder_with_the_users_message_or_later_at_work(self):
         self.want_pointers()
-        self.uses(said("user", "design"), self.used(79_999))
-        self.assertIsNone(self.remind())
-        self.assertFalse(self.pointers.exists())
-        self.uses(said("user", "design"), self.used(80_000))
-        told = self.remind()
-        self.assertIn("About 80,000 tokens", told)
-        self.assertNotIn("compacted soon", told)
-        self.assertIsNone(self.remind())  # once
-        self.assertEqual(self.listed(), [])
-        self.uses(said("user", "design"), self.used(159_999))
-        self.assertIsNone(self.remind())
-        self.uses(said("user", "design"), self.used(160_000))
-        self.assertIsNotNone(self.remind())
+        for name, new, command in (("UserPromptSubmit", 60_000, "add --to "), ("PostToolBatch", 80_000, 'add "<')):
+            with self.subTest(name):
+                self.uses(self.used(30_000 + new - 1))
+                self.assertIsNone(self.remind(name))
+                self.assertFalse((self.pointers / f"{SESSION}.jsonl").exists())
+                self.uses(self.used(30_000 + new))
+                told = self.remind(name)
+                self.assertIn(f"About {new:,} tokens", told)
+                self.assertIn(f"`session-pointers {command}", told)
+                self.assertIsNone(self.remind(name))  # once
+                self.assertEqual(self.listed(), [])
+                self.uses(self.used(30_000 + 2 * new - 1))
+                self.assertIsNone(self.remind(name))
+                self.uses(self.used(30_000 + 2 * new))
+                self.assertIsNotNone(self.remind(name))
+                (self.pointers / f"{SESSION}.jsonl").unlink()
 
     def test_what_the_reminder_says_to_run_leaves_the_new_message_out(self):
         self.want_pointers()
-        self.uses(said("user", "design"), self.used(90_000))
-        options = re.search(r'`session-pointers add (--to "[^"]+") "<subject>"`', self.remind())[1]
+        self.uses(self.used(90_000))
+        time = re.search(r'`session-pointers add --to "([^"]+)" "<subject>"`', self.remind())[1]
         with self.transcript.open("a") as f:
             f.write(json.dumps({**said("user", "next"), "timestamp": datetime.now(timezone.utc).isoformat()}) + "\n")
-        pointer = self.add("Design", *re.sub('"', "", options).split(" ", 1))
+        pointer = self.add("Design", "--to", time)
         self.assertEqual(re.findall("^User: (.*)$", self.run_command("read", pointer).stdout, re.M), ["design"])
 
     def test_a_pointer_starts_the_count_again(self):
         self.want_pointers()
-        self.uses(said("user", "design"), self.used(70_000))
+        self.uses(self.used(70_000))
         self.add("Design")
-        self.uses(said("user", "design"), self.used(149_999))
+        self.uses(self.used(129_999))
         self.assertIsNone(self.remind())
-        self.uses(said("user", "design"), self.used(150_000))
+        self.uses(self.used(130_000))
         self.assertIsNotNone(self.remind())
 
-    def test_a_reminder_while_claude_works(self):
+    def test_the_count_goes_by_what_the_pointers_cover(self):
         self.want_pointers()
-        for size, near in ((1_000_000, 340_000), (200_000, 140_000), (None, 340_000)):
-            with self.subTest(size):
-                self.uses(said("user", "design"), self.used(near - 1))
-                self.assertIsNone(self.remind("PostToolBatch", size))
-                self.uses(said("user", "design"), self.used(near))
-                told = self.remind("PostToolBatch", size)
-                self.assertIn("compacted soon", told)
-                self.assertIn('`session-pointers add "<subject>"`', told)
-                self.uses(said("user", "design"), self.used(near + 100_000))
-                self.assertIsNone(self.remind("PostToolBatch", size))  # once before the conversation is compacted
-                (self.pointers / f"{SESSION}.jsonl").unlink()
-        self.uses(said("user", "design"), self.used(301_000))
-        self.add("Design")
-        self.uses(said("user", "design"), self.used(340_999))
-        self.assertIsNone(self.remind("PostToolBatch"))
-        self.uses(said("user", "design"), self.used(341_000))
-        self.assertIsNotNone(self.remind("PostToolBatch"))
+        turns = [said("user", "build", 10), self.used(60_000, 11), said("user", "docs", 20), self.used(90_000, 21),
+                 said("user", "release", 30)]
 
-    def test_a_pointer_to_earlier_work_counts_up_to_there(self):
+        def counted(*pointers, after=()):
+            """The most tokens at which no reminder comes, given the pointers' first and last turn, in minutes."""
+            self.uses(*turns, *after, self.used(100_000, 31))
+            (self.pointers / f"{SESSION}.jsonl").unlink(missing_ok=True)
+            for first, last in pointers:
+                self.add("note", *(["--from", self.local(first)] if first is not None else []),
+                         *(["--to", self.local(last)] if last is not None else []))
+            stored = (self.pointers / f"{SESSION}.jsonl").read_text().split("\n")
+            return [json.loads(line).get("tokens") for line in stored if line]
+
+        self.assertEqual(counted((None, 10)), [60_000])
+        self.assertEqual(counted((None, 20), (None, 0)), [90_000, 90_000])  # the later one covers both
+        self.assertEqual(counted((0, 0), (10, 10)), [30_000, 60_000])
+        self.assertEqual(counted((0, 0), (20, 20)), [30_000, 30_000])  # nothing points to what lies between
+        self.assertEqual(counted((0, 0), (20, None), (10, 10)), [30_000, 30_000, 100_000])
+        self.assertEqual(counted((30, None)), [None])
+        self.assertIsNotNone(self.remind())  # an exchange alone doesn't stand for all that came before it
+        compacted = {"type": "system", "subtype": "compact_boundary", "timestamp": at(30.5)}
+        self.assertEqual(counted((None, 20), after=[compacted, said("user", "more", 30.6)]), [None])
+
+    def test_an_earlier_pointer_does_not_turn_the_count_back(self):
         self.want_pointers()
-        turns = [said("user", "design"), self.used(20_000, 1), said("user", "build", 10), self.used(60_000, 11),
-                 said("user", "docs", 20), self.used(90_000, 21)]
-        self.uses(*turns)
-        self.add("Build", "--from", self.local(10), "--to", self.local(10))
+        self.uses(said("user", "build", 10), self.used(90_000, 11))
+        self.assertIsNotNone(self.remind())
         self.add("Design", "--to", self.local(0))
-        self.uses(*turns, said("user", "release", 30), self.used(139_999, 31))
         self.assertIsNone(self.remind())
-        self.uses(*turns, said("user", "release", 30), self.used(140_000, 31))
-        self.assertIn("About 80,000 tokens", self.remind())
-        (self.pointers / f"{SESSION}.jsonl").unlink()
-        self.uses(*turns, {"type": "system", "subtype": "compact_boundary", "timestamp": at(25)},
-                  said("user", "release", 30), self.used(80_000, 31))
-        self.add("Docs", "--to", self.local(20))
-        self.assertIn("About 80,000 tokens", self.remind())  # what the pointer is to isn't in there
-
-    def test_the_window_that_the_user_set(self):
-        self.want_pointers()
-        settings = self.home / ".claude" / "settings.json"
-        settings.parent.mkdir()
-        ours = {"modelSettings": {"claude-a": {"autoCompactWindow": 300_000}}}
-        for content, variable, size, near in (
-            ("{}", None, 1_000_000, 340_000), ('{"autoCompactWindow": 200000}', None, 1_000_000, 140_000),
-            (json.dumps({**ours, "autoCompactWindow": 200_000}), None, 1_000_000, 240_000),
-            (json.dumps(ours), "1M", 1_000_000, 940_000), (json.dumps(ours), "500k", 200_000, 140_000),
-            (json.dumps(ours), "150000", 1_000_000, 90_000), (json.dumps(ours), "200", 1_000_000, 240_000 - 200_000),
-            (json.dumps(ours), "lots", 1_000_000, 240_000), ('{"modelSettings": [1]}', None, 1_000_000, 340_000),
-            ("[]", None, 1_000_000, 340_000), ("not JSON", None, 1_000_000, 340_000),
-        ):
-            with self.subTest(content=content, variable=variable):
-                settings.write_text(content)
-                self.env.pop("CLAUDE_CODE_AUTO_COMPACT_WINDOW", None)
-                if variable:
-                    self.env["CLAUDE_CODE_AUTO_COMPACT_WINDOW"] = variable
-                self.uses(self.used(near - 1))
-                self.assertIsNone(self.remind("PostToolBatch", size, model="claude-a"))
-                self.uses(self.used(near))
-                self.assertIsNotNone(self.remind("PostToolBatch", size, model="claude-a"))
-                (self.pointers / f"{SESSION}.jsonl").unlink()
 
     def test_the_count_after_compaction(self):
         self.want_pointers()
@@ -538,12 +511,9 @@ class PointersTest(unittest.TestCase):
         self.assertIsNotNone(self.remind())
         self.uses(self.used(390_000), compacted, said("user", "SUMMARY", isCompactSummary=True))
         self.assertIsNone(self.remind())
-        self.uses(self.used(390_000), compacted, self.used(100_000, 3))
-        self.assertIsNone(self.remind())
-        self.uses(self.used(390_000), compacted, self.used(179_999, 3))
-        self.assertIsNone(self.remind())
-        self.uses(self.used(390_000), compacted, self.used(180_000, 3))
-        self.assertIn("About 80,000 tokens", self.remind())
+        for tokens, reminded in ((100_000, False), (159_999, False), (160_000, True)):
+            self.uses(self.used(390_000), compacted, self.used(tokens, 3))
+            self.assertEqual(self.remind() is not None, reminded, tokens)
 
     def test_the_count_is_that_of_the_last_request(self):
         self.want_pointers()
@@ -551,7 +521,7 @@ class PointersTest(unittest.TestCase):
         empty = said("assistant", "No response.")
         empty["message"]["usage"] = {"input_tokens": 0}
         self.uses(self.used(500_000), self.used(123_456), long, self.used(300_000, isSidechain=True), empty)
-        self.assertIn("About 120,000 tokens", self.remind())
+        self.assertIn("About 90,000 tokens", self.remind())
 
     def test_when_no_reminder_comes(self):
         self.uses(self.used(200_000))
@@ -561,7 +531,7 @@ class PointersTest(unittest.TestCase):
         for entries in ([], [said("user", "design")], [{"type": "assistant", "message": {"usage": [3]}}],
                         [{"type": "assistant", "message": "usage"}, ["usage"]]):
             with self.subTest(entries):
-                self.uses(*entries)
+                self.transcript = self.write_transcript(entries)
                 self.assertIsNone(self.remind())
         self.transcript.unlink()
         self.assertIsNone(self.remind())
