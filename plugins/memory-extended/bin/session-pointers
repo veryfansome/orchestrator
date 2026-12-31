@@ -90,6 +90,13 @@ def stored(session):
     return load(path) if os.path.exists(path) else []
 
 
+def counts(session):
+    """[(when, how many tokens the conversation had, "reminded" or "compacted", or None for a pointer)]"""
+    path = os.path.join(POINTERS, session + ".jsonl")
+    return parse(path, lambda record, time: (time, int(record["tokens"]), record.get("mark"))
+                 ) if os.path.exists(path) else []
+
+
 def follows():
     """{the ID of a pointer: [the last time that a session followed it, for each session that did]}"""
     found = collections.defaultdict(list)
@@ -184,7 +191,9 @@ def add(words, begin=None, end=None):
     until = None
     if marks:
         this = {"time": time, "from": begin and found[marks[0][1]][0]}
-        first = uncovered([*stored(session), this], found, len(found))
+        # What came before a reminder or compaction is settled, with a pointer or without. Nobody asks about it again.
+        settled = [{"time": when, "from": None} for when, _, mark in counts(session) if mark]
+        first = max(1, uncovered([*stored(session), *settled, this], found, len(found)))
         until = found[first][0] if first < len(found) else None
     tokens = context(path, until)
     if tokens:
@@ -389,18 +398,15 @@ def remind():
     if not tokens:
         return
     session = event["session_id"]
-    path = os.path.join(POINTERS, session + ".jsonl")
-    marks = parse(path, lambda record, _: (int(record["tokens"]), "counted" in record)) if os.path.exists(path) else []
-    if marks:
-        since = 0  # up to where the conversation has pointers, or Claude was reminded
-        for mark, again in marks:
-            since = mark if again else max(since, mark)
+    known = counts(session)
+    if known:
+        since = known[-1][1]  # up to where the conversation has pointers, or Claude was reminded
     else:  # what the first request had is mostly not from the conversation
         with open(event["transcript_path"], "rb") as f:
             since = next(filter(None, map(request, f)))
     now = datetime.now().astimezone()
     if tokens < since:  # compacted meanwhile, so the count starts again
-        append(session, {"counted": True, "time": now.isoformat(), "tokens": tokens})
+        append(session, {"mark": "compacted", "time": now.isoformat(), "tokens": tokens})
         return
     new = tokens - since
     message = event["hook_event_name"] == "UserPromptSubmit"
@@ -408,7 +414,7 @@ def remind():
         return
     # With a message, what there is to point to ended before it.
     earlier = f" --to \"{now - timedelta(seconds=5):%Y-%m-%d %H:%M:%S}\"" if message else ""
-    append(session, {"reminded": True, "time": now.isoformat(), "tokens": tokens})
+    append(session, {"mark": "reminded", "time": now.isoformat(), "tokens": tokens})
     print(json.dumps({"hookSpecificOutput": {"hookEventName": event["hook_event_name"], "additionalContext":
           f"About {round(new, -4):,} tokens of this conversation came after the last session pointer or reminder. "
           f"Before you {'answer' if message else 'go on'}, set a pointer for each subject in them that is worth "

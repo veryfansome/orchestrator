@@ -491,11 +491,45 @@ class PointersTest(unittest.TestCase):
         self.assertEqual(counted((None, 20), (None, 0)), [90_000, 90_000])  # the later one covers both
         self.assertEqual(counted((0, 0), (10, 10)), [30_000, 60_000])
         self.assertEqual(counted((0, 0), (20, 20)), [30_000, 30_000])  # nothing points to what lies between
+        self.assertEqual(counted((0, 0), (20, 20), (30, None)), [30_000, 30_000, 30_000])
         self.assertEqual(counted((0, 0), (20, None), (10, 10)), [30_000, 30_000, 100_000])
         self.assertEqual(counted((30, None)), [None])
         self.assertIsNotNone(self.remind())  # an exchange alone doesn't stand for all that came before it
         compacted = {"type": "system", "subtype": "compact_boundary", "timestamp": at(30.5)}
         self.assertEqual(counted((None, 20), after=[compacted, said("user", "more", 30.6)]), [None])
+
+    def test_exact_pointers_count_after_what_was_settled(self):
+        self.want_pointers()
+        path = self.pointers / f"{SESSION}.jsonl"
+        compacted = {"type": "system", "subtype": "compact_boundary", "timestamp": at(8)}
+        for name, before, after, left in (("reminded", 90_000, [], 90_000),
+                                          ("compacted", 390_000, [compacted], 80_000)):
+            with self.subTest(name):
+                talk = [said("user", "chat", 5), self.used(before, 6)]
+                self.uses(*talk)
+                self.assertIsNotNone(self.remind())  # and nothing in there is worth a pointer
+                talk += [*after, self.used(left, 9)]
+                self.uses(*talk)
+                self.assertIsNone(self.remind())
+                # That was in the turn that began at minute 5. The next work gets a pointer to its exact part.
+                marks = [json.loads(line) for line in path.read_text().split("\n") if line]
+                self.assertEqual(marks[-1]["mark"], name)
+                then = at(9).replace("Z", "+00:00")
+                path.write_text("".join(json.dumps({**mark, "time": then}) + "\n" for mark in marks))
+                work = [said("user", "build", 10), self.used(left + 50_000, 11)]
+                self.uses(*talk, *work)
+                self.add("Build", "--from", self.local(10), "--to", self.local(10))
+                for tokens, reminded in ((left + 109_999, False), (left + 110_000, True)):
+                    self.uses(*talk, *work, said("user", "docs", 20), self.used(tokens, 21))
+                    self.assertEqual(self.remind() is not None, reminded, tokens)
+                path.unlink()
+
+    def test_text_before_the_first_message_has_no_pointer_either(self):
+        self.want_pointers()
+        self.transcript = self.write_transcript([said("assistant", "welcome"), said("user", "design", 1),
+                                                 self.used(30_000, 2), said("user", "build", 3), self.used(100_000, 4)])
+        self.add("Build", "--from", self.local(3))
+        self.assertIsNotNone(self.remind())
 
     def test_an_earlier_pointer_does_not_turn_the_count_back(self):
         self.want_pointers()
