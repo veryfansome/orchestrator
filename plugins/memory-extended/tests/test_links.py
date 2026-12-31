@@ -249,7 +249,7 @@ class LinksTest(StoreTest):
                 self.start()
                 told = self.told()
                 self.assertIn("people/dana-whitlock.md, which is gone:\n", told)
-                self.assertIn("When the note is gone, no mail is sorted until", told)
+                self.assertIn("When a note that a `From` or `To` names is gone, no mail is sorted until", told)
 
     def test_a_memory_and_a_rule(self):
         memory = self.store / "rehearsal-days.md"

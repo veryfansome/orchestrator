@@ -21,8 +21,8 @@ PLACES = (
      "since an error in rules.md stops the sorting. When the old value can still be in use, such as an address, add "
      "a line of the same kind instead of replacing it. A rule whose `From` or `To` names the note goes by the "
      "addresses in it, and for an org also by those of the notes whose `- Org:` line has one of its names. It follows "
-     "a change by itself. When the note is gone, no mail is sorted until the line is changed or the note is back, so "
-     "tell the user now. When the org has a new name, its old one has to stay as `- Name:`."),
+     "a change by itself. When a note that a `From` or `To` names is gone, no mail is sorted until the line is changed "
+     "or the note is back, so tell the user now. When the org has a new name, its old one has to stay as `- Name:`."),
     ("shared memory", "memory-extended/*.md",
      "The description of a shared memory and its line in MEMORY.md can have the same fact."),
 )

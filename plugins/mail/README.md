@@ -124,12 +124,12 @@ A person writing to me who expects an answer, or anything I'd be sorry to see a 
 - **Lines of the same kind are alternatives, and different kinds have to fit together.**
 - **Phrases match whole words,** whatever their case and spacing: `sale` fits "Big SALE!" and not "wholesale". Quotes around a phrase don't count.
 - **The last rule can do without match lines.** It then gets each message that no other rule decided. It needs a policy, and can flag or keep but not move anything, except for [suspicious mail](#suspicious-mail). Without such a rule, that mail is left alone and Claude doesn't see it.
-- **An error stops the whole file,** and `inbox try` names its line. New mail then stays in the inbox until the file is fixed. Skipping one broken rule could drop the exception that protects something. A line that names a [note](#a-group-from-your-notes) that isn't there is an error too.
+- **An error stops the whole file,** and `inbox try` names its line. New mail then stays in the inbox until the file is fixed. Skipping one broken rule could drop the exception that protects something. A `From` or `To` with a [note](#a-group-from-your-notes) that isn't there is an error too.
 - **The job reads the file each time,** and the notes that it names, so a change counts within ten minutes. For more than a small edit, change a copy and try it first.
 
 ## A group from your notes
 
-A rule about a club, a board or a person can name their note in place of the addresses. When someone joins or leaves, you change the note, and the rule follows:
+A rule about a club, a board or a person can name their note in place of the addresses. When someone joins or leaves, you change that in their own note, and the rule follows:
 
 ```
 ## Lakeside Singers
@@ -145,9 +145,9 @@ The notes are those of [memory-extended](../memory-extended/#people-and-orgs). W
 
 - **A person's note stands for the addresses in it.** Each has a line of its own, such as `- Email: dana@example.org`, above the part `## Notes`.
 - **An org's note stands for its own addresses and those of its members.** A member is a person or an org with a line such as `- Org: Lakeside Singers (leader)` in their note. Someone without that line is missed. Members of a smaller org don't count, so give that org a line with its own note.
-- **`(former)` takes someone out,** as in `- Org: Lakeside Singers (former)`, and an old address too. `(former treasurer)` is still a member.
+- **`(former)` takes someone out,** as in `- Org: Lakeside Singers (former)`, and an old address too. Put it behind the org's name as their note has it. `(former treasurer)` is still a member.
 - **When the org gets a new name, keep the old one** as a line `- Name:` in its note. Members whose notes still have the old name would be missed otherwise.
-- **`To` with an org also fits private mail to a member.** The addresses of your accounts don't count for an org, or `To` would fit whatever is addressed to you. A person's note with one of them is taken for yours and isn't a member's. A rule can still name your note itself.
+- **`To` with an org also fits private mail to a member.** The addresses of your accounts don't count for an org, or `To` would fit whatever is addressed to you. A person's note with one of them is taken for yours and isn't a member's. Other addresses of yours, such as an alias, aren't known: put your account's address into the note on you as well, and leave the alias out of the org's. A rule can still name your note itself.
 - **For a company or a shop, use its `@domain`.** Whoever works there can have it in their note, and a rule that filters its mail would filter theirs too.
 - **Claude adds to notes by itself,** so someone can come into a rule that way.
 
@@ -258,7 +258,7 @@ inbox apply --days 30 --rule Parcels            # of those, what this rule decid
 inbox apply --yes 4c1f9a                        # does what that list says
 ```
 
-The first two change nothing. `--yes` takes the number that is printed under a list. It does what is in that list and nothing else, and leaves alone what has left the inbox since, or was flagged or answered. When `rules.md` has changed, a note that it names is gone, a newer list was made, or something was taken back with `inbox undo --list` or `--since`, it does nothing.
+The first two change nothing. `--yes` takes the number that is printed under a list. It does what is in that list and nothing else, and leaves alone what has left the inbox since, or was flagged or answered. When `rules.md` has changed, a note that a `From` or `To` names is gone, a newer list was made, or something was taken back with `inbox undo --list` or `--since`, it does nothing.
 
 These stay in the inbox, and the list says how many they are:
 

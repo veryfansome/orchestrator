@@ -226,7 +226,7 @@ Nothing runs between sessions, so this isn't an alarm.
 
 `/memory-extended:browse` opens a page in your browser with the shared memories, people and orgs, and the current project's memories, todos and session pointers. You can search and filter it, read each record, and copy its file's path to edit it. An org also shows who and what belongs to it, and people and orgs show the open todos about them. Memories of other projects are left out, and so are todos that can't come up in this one.
 
-Under **Problems** it lists memories that `MEMORY.md` doesn't list, which Claude may not find, lines in `MEMORY.md` whose file is gone, lines in mail rules and shared memories that name a [note](#when-a-note-changes) that isn't there, and memories and notes that mention a date that has passed since they were last changed.
+Under **Problems** it lists memories that `MEMORY.md` doesn't list, which Claude may not find, lines in `MEMORY.md` whose file is gone, lines `- Note:`, `- From:` and `- To:` in mail rules and shared memories with a [note](#when-a-note-changes) that isn't there, and memories and notes that mention a date that has passed since they were last changed.
 
 The page is a snapshot, so run it again after a change. Only you can read the file, and it loads nothing from elsewhere.
 

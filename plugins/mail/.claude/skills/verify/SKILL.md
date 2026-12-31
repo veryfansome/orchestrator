@@ -65,7 +65,7 @@ Run it when `lib/judge.md`, `lib/judge.py`, the way a message is read or the mod
 ## What Claude does when a rule should change, or did something
 
 ```
-plugins/evals/run --tag mail --keep-temp      # seven cases, three runs each, about $0.23 per run
+plugins/evals/run --tag mail --keep-temp      # seven cases, three runs each, about $0.26 per run
 ```
 
 Run it when the skill, what the hook tells Claude, or what `inbox try`, `inbox log` or `inbox senders` prints changes. Read what Claude did, as `plugins/evals/README.md` describes, and then delete the folders that `--keep-temp` left. When the runner says that the folder isn't trusted, stop and tell the user. Trusting it is their decision.
