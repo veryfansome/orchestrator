@@ -4,6 +4,7 @@ import re
 import shutil
 import subprocess
 import sys
+import textwrap
 import unittest
 
 from home import PLUGIN, MailTest, ago
@@ -96,4 +97,5 @@ class ReadmeTest(MailTest):
 
 
 def blocks():
-    return re.findall(r"^```\n(.*?)^```$", README, re.S | re.M)
+    """The blocks in the README, also those in a list, which are indented."""
+    return [textwrap.dedent(block) for _, block in re.findall(r"^( *)```\n(.*?)^\1```$", README, re.S | re.M)]
