@@ -149,8 +149,8 @@ class ConfirmedTest(unittest.TestCase):
     def test_mail_that_a_provider_delivers_to_itself_counts_when_there_is_no_line(self):
         icloud = SERVERS["imap.mail.me.com"]
         for lines, domain, right in [
-                ("", "icloud.com", True), ("", "me.com", True), ("", "mac.com", True), ("", "mail.icloud.com", None),
-                ("", "dana.example", None),
+                ("", "icloud.com", "iCloud"), ("", "me.com", "iCloud"), ("", "mac.com", "iCloud"),
+                ("", "mail.icloud.com", None), ("", "dana.example", None),
                 ("Authentication-Results: mx.evil.example; spf=pass\r\n", "icloud.com", None),
                 (server_lines("icloud.com", "fail", line_each, "icloud.com"), "icloud.com", False)]:
             self.assertIs(self.confirmed(lines, icloud, domain), right, (lines, domain))

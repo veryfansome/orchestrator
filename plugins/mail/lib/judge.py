@@ -165,10 +165,13 @@ class Judge:
         former = [file for file, is_former in saved.items() if is_former]
         if former:
             return False, f"{former[0]} marks the address as former"
+        said = message.confirmed is True  # or it's the provider, whose server says nothing on mail between its users
+        begin = ("your mail server confirmed the address" if said else
+                 f"it was sent from one {message.confirmed} account to another")
         if saved:
-            return True, f"your mail server confirmed the address, and it's saved in {next(iter(saved))}"
+            return True, f"{begin}, and {'it' if said else 'the address'} is saved in {next(iter(saved))}"
         if message.sender in rule.matches.get("from", ()):  # a name or "@" and a domain can't be a whole address
-            return True, f"your mail server confirmed the address, and the rule [{rule.name}] names it"
+            return True, f"{begin}, and the rule [{rule.name}] names {'it' if said else 'the address'}"
         return False, f"the address isn't in your notes or in the rule [{rule.name}]"
 
     def files(self, rule, message):

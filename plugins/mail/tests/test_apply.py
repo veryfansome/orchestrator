@@ -44,7 +44,7 @@ class ApplyTest(RunTest):
 
 
 class ListTest(ApplyTest):
-    CONFIRMED = "your mail server confirmed the address, and it's saved in people/priya.md"
+    CONFIRMED = "your mail server confirmed the address, and it is saved in people/priya.md"
 
     def test_what_it_shows(self):
         """Mail from before the start, and mail that the job kept under other rules."""

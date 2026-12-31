@@ -702,7 +702,7 @@ class AttachmentTest(RunTest):
         self.assertEqual([len(call["files"]) for call in self.asked()], [1, 0, 0, 0, 0, 0])
         for subject, outcome, why, files, names, said in [
                 ("Good news", "filter", "as told", [1, 1], ["news.pdf"],
-                 "your mail server confirmed the address, and it's saved in people/priya.md"),
+                 "your mail server confirmed the address, and it is saved in people/priya.md"),
                 ("Odd news", "unsure", "", [0, 1], ["news.pdf"], "the address isn't in your notes or in the rule [News]"),
                 ("Forged news", "unsure", "", [0, 1], None,
                  "your mail server couldn't confirm that it's from this address"),

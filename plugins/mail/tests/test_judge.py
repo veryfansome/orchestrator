@@ -32,7 +32,7 @@ MENUS = """## Menus
 The menu goes.
 """
 NOTES = {"people/priya.md": "# Priya\n\n- Email: priya@example.org\n"}
-SAVED = "your mail server confirmed the address, and it's saved in people/priya.md"
+SAVED = "your mail server confirmed the address, and it is saved in people/priya.md"
 UNKNOWN = "the address isn't in your notes or in the rule [Menus]"
 UNCONFIRMED = "your mail server couldn't confirm that it's from this address"
 SILENT = "your mail server doesn't say whether it's from this address"
@@ -230,6 +230,16 @@ class AttachmentTest(unittest.TestCase):
                     made.confirmed, made.confirms = confirmed, confirms
                     self.assertEqual(judge.grounds(rule, made), (False, closed))
                     self.assertEqual(len(judge.content(rule, made)), 2)
+
+    def test_mail_between_two_accounts_of_a_provider(self):
+        """Its server says nothing on it, so the reason doesn't say that it did."""
+        sent = "it was sent from one iCloud account to another, and "
+        named, = parse(MENUS.replace("- Subject", "- From: priya@example.org\n- Subject"))[0]
+        for notes, rule, grounds in [
+                (NOTES, self.menus, (True, f"{sent}the address is saved in people/priya.md")),
+                ({}, named, (True, f"{sent}the rule [Menus] names the address")), ({}, self.menus, (False, UNKNOWN))]:
+            made = message("The menu", files=[("menu.pdf", PDF)], confirmed="iCloud")
+            self.assertEqual(Judge("claude-test", notes).grounds(rule, made), grounds)
 
     def test_why_one_is_not_read(self):
         pdf, text = ("menu.pdf", PDF), ("menu.txt", b"The menu")

@@ -402,11 +402,11 @@ class ConfirmsTest(MailTest):
             self.assertIn("config.json has a value that isn't text, or an empty one", self.inbox("check", exit=1))
 
     def test_what_a_host_is_known_by(self):
-        icloud = ("icloud.com", ("icloud.com", "me.com", "mac.com"))
-        for host, more, known in [("imap.mail.me.com", {}, icloud), ("IMAP.Gmail.com:993", {}, ("google.com", ())),
-                                  ("imap.club.example", {}, ("", ())),
-                                  ("imap.club.example", {"confirms": " Club.Example"}, ("club.example", ())),
-                                  ("imap.mail.me.com", {"confirms": "new.example"}, ("new.example", icloud[1]))]:
+        icloud = ("icloud.com", ("icloud.com", "me.com", "mac.com"), "iCloud")
+        for host, more, known in [("imap.mail.me.com", {}, icloud), ("IMAP.Gmail.com:993", {}, ("google.com", (), "")),
+                                  ("imap.club.example", {}, ("", (), "")),
+                                  ("imap.club.example", {"confirms": " Club.Example"}, ("club.example", (), "")),
+                                  ("imap.mail.me.com", {"confirms": "new.example"}, ("new.example", *icloud[1:]))]:
             self.assertEqual(imap.confirming({"host": host, **more}), known)
 
 
@@ -718,7 +718,7 @@ class FilesTest(MailTest):
     """What a trial says of attachments."""
     SILENT = "## Menus\n- Subject: menu\n- Do: flag, keep\n\nThe menu.\n"
     READING = SILENT.replace("- Do", "- Attachments: read\n- Do")
-    OPEN = "1 of 1 files read: your mail server confirmed the address, and it's saved in people/priya.md"
+    OPEN = "1 of 1 files read: your mail server confirmed the address, and it is saved in people/priya.md"
     CLOSED = "0 of 1 files read: the address isn't in your notes or in the rule [Menus]"
 
     def setUp(self):

@@ -35,13 +35,14 @@ KINDS = {rb"%PDF-": "application/pdf", rb"\x89PNG\r\n\x1a\n": "image/png", rb"\x
 class Server(typing.NamedTuple):
     """How a mail server says whether an email is from its address. In each line that it writes on that, it calls itself
     by its `name` or by one below it. `own` has the domains of its own users, when their mail to each other comes
-    without such a line."""
+    without such a line, and `called` what people call it then."""
     name: str = ""
     own: tuple = ()
+    called: str = ""
 
 
 # Another provider is a line here, or `confirms` in config.json. It has to write its SPF result into its lines.
-SERVERS = {"imap.mail.me.com": Server("icloud.com", own=("icloud.com", "me.com", "mac.com")),
+SERVERS = {"imap.mail.me.com": Server("icloud.com", own=("icloud.com", "me.com", "mac.com"), called="iCloud"),
            "imap.gmail.com": Server("google.com")}
 # Where the result of a test says which domain it's about.
 ABOUT = {"dmarc": r"header\.from", "spf": r"smtp\.mailfrom", "dkim": r"header\.[di]"}
@@ -197,7 +198,8 @@ def results(said):
 def confirmed(raw, server, domain):
     """Whether the user's mail server says that an email is from an address at this domain, or None when it says nothing
     that can be relied on. It writes its lines above all that the email came with (RFC 8601), so those from the top to
-    its SPF result count, and what a sender adds stands below them."""
+    its SPF result count, and what a sender adds stands below them. For mail between its own users, which comes without
+    a line, it's what the server is called."""
     found, name = [], None
     for name, said in authentication(raw):
         if not server.name or not within(name, server.name) or said is None:
@@ -206,7 +208,7 @@ def confirmed(raw, server, domain):
         if any(test == "spf" for test, _, _ in found):
             break
     else:
-        return True if name is None and domain in server.own else None
+        return server.called if name is None and domain in server.own else None
     passed = [test for test, result, about in found if result == "pass" and about and within(domain, about)]
     dmarc = [result for test, result, _ in found if test == "dmarc"] or ["none"]
     if len(dmarc) > 1 or dmarc[0] not in ("pass", "none", "fail"):
@@ -303,7 +305,8 @@ def ref(item):
 class Message:
     """One email. `trouble` says why it can't be decided on, when the sender or the message can't be read, and `opened`
     whether its attachments were wanted when it was read. `confirmed` is whether the user's mail server says that it's
-    from its address, or None when it doesn't say, and `confirms` the name by which that server is known, or ""."""
+    from its address, or None when it doesn't say. For mail between two accounts of a provider that says nothing then,
+    it's the provider, such as "iCloud". `confirms` is the name by which the server is known, or ""."""
 
     def __init__(self, account, folder, uid, received, headers, flags=(), size=0, server=Server()):
         self.account, self.folder, self.uid, self.received, self.size = account, folder, uid, received, size

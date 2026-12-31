@@ -147,7 +147,7 @@ Claude gets the names of attachments and not what is in them, unless the rule sa
 
 PDFs and images (JPEG, PNG, GIF, WebP) then go to Claude with the question, when both of these hold. Other attachments stay unopened.
 
-- **Your mail server confirms the address.** It checks where an email comes from and writes the result above it. What a sender writes there stands below that and doesn't count. When the server says no, or nothing, the files stay closed.
+- **Your mail server confirms the address.** It checks where an email comes from and writes the result above it. What a sender writes there stands below that and doesn't count. When the server says no, or nothing, the files stay closed. Mail from one iCloud account to another is the exception: iCloud writes nothing on it and [it counts](#limits), and the reason says so.
 - **You know the address.** It's in your notes on people and orgs, in a line of its own such as `- Email: priya@example.com (work)`, or the rule has it as a whole in a `From:` line. A name isn't enough, `@` and a domain isn't either, and an address that a note mentions in a sentence doesn't count. Nor does one that a note marks as former, as in `(work, former)`, whatever the rule or another note says.
 
 Once you save an address, it counts for new mail, and `inbox apply` sorts what is there already, except for what has [a flag](#mail-that-is-already-there). The notes are those of [memory-extended](../memory-extended/). Claude also adds to them by itself, so look there to see whose attachments can be opened.
@@ -155,7 +155,7 @@ Once you save an address, it counts for new mail, and `inbox apply` sorts what i
 `inbox` says behind each message what became of its files, and what that rests on:
 
 ```
-214  2027-01-09 06:12  icloud  "Harbour Canteen" <menu@canteen.example>  "Menu for next week"  filter  → "Filtered"  moved  [Menus]  "open on each day"  (1 of 1 files read: your mail server confirmed the address, and it's saved in orgs/harbour-canteen.md)
+214  2027-01-09 06:12  icloud  "Harbour Canteen" <menu@canteen.example>  "Menu for next week"  filter  → "Filtered"  moved  [Menus]  "open on each day"  (1 of 1 files read: your mail server confirmed the address, and it is saved in orgs/harbour-canteen.md)
 ```
 
 **A rule with this line moves a message only when Claude was given each of its attachments.** [Suspicious mail](#suspicious-mail) is the exception, since what Claude found is in what it did get. When an attachment is of another kind, such as a Word file, a calendar entry or a digital signature, when the message is larger than 5 MB, or when the sender isn't confirmed or known, the message stays in the inbox. It gets its flag if Claude says so, and when Claude would leave it there anyway, that counts too. Otherwise it's listed as unsure, and what is in parentheses says which it was. When Claude finds that the rule isn't about the message, the next rule gets its turn, as without the line. A file with a password is given too, and so is a damaged one. Claude can't read them, and then decides by what it can see, so a menu that nobody could open can be filtered like any other. So use the line in rules about people and places you know.
