@@ -126,8 +126,9 @@ class PointersTest(unittest.TestCase):
     def test_the_list_is_newest_first_and_fits_in_a_hook(self):
         now = datetime.now(timezone.utc)
         self.write_transcript()
-        self.write_pointers(*((f"{i:06}", now - timedelta(minutes=25 - i), "x" * 300) for i in range(25)))
-        self.assertEqual([line.split()[2] for line in self.listed()], [f"{i:06}:" for i in range(24, 4, -1)])
+        # Before version 0.12.0 a pointer could have 300 characters.
+        self.write_pointers(*((f"{i:06}", now - timedelta(minutes=35 - i), "x" * 300) for i in range(35)))
+        self.assertEqual([line.split()[2] for line in self.listed()], [f"{i:06}:" for i in range(34, 4, -1)])
         self.assertLess(len(self.run_command("list").stdout), 10_000)
 
     def test_nothing_to_show_prints_nothing(self):
@@ -141,12 +142,12 @@ class PointersTest(unittest.TestCase):
     def test_add_refuses_what_it_cannot_point_to(self):
         self.write_transcript()
         no_transcript = "this session has no transcript to point to"
-        length = "the note has to be 1 to 300 characters, this one has "
+        length = "the line has to be 1 to 140 characters, this one has "
         cases = [
             ("no session ID", None, "note", no_transcript),
             ("no transcript", "22222222-bbbb", "note", no_transcript),
             ("blank note", SESSION, " \n ", length + "0"),
-            ("long note", SESSION, "x" * 301, length + "301"),
+            ("long note", SESSION, "x" * 141, length + "141"),
         ]
         for name, session, note, message in cases:
             with self.subTest(name):
@@ -155,7 +156,7 @@ class PointersTest(unittest.TestCase):
                     self.env["CLAUDE_CODE_SESSION_ID"] = session
                 self.assertEqual(self.run_command("add", note, ok=False).stderr, f"session-pointers: {message}\n")
                 self.assertFalse(self.pointers.exists())
-        self.add("x" * 300)
+        self.add("x" * 140)
         self.assertEqual(len(self.listed()), 1)
 
     def test_read_covers_the_turns_since_the_previous_pointer(self):
@@ -252,7 +253,7 @@ class PointersTest(unittest.TestCase):
 
     def test_turns_shows_where_the_pointers_are(self):
         self.write_turns((0, "design\nthis"), (10, "x" * 200), (20, "docs"))
-        first, last = self.add("Designed", "--at", self.local(0)), self.add("y" * 200)
+        first, last = self.add("Designed", "--at", self.local(0)), self.add("y" * 130)
         self.assertEqual(self.run_command("turns").stdout.splitlines(), [
             f"{self.local(0)}  User: design this",
             f"    pointer {first}: Designed",

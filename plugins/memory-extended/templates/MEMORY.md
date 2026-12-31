@@ -7,7 +7,7 @@ Shared memories live in `~/.orchestrator/memory-extended/`, in the same file for
 ## Memories
 
 - [Memory gate](memory-gate.md) — before saving a memory or stating a conclusion: check that it has hard factual grounding, but weigh the value of saving it and how likely it is to become stale
-- [Prefer a session pointer](prefer-session-pointer.md) — before saving something that won't matter in a month, such as where unfinished work stands or something that holds until a date: run `session-pointers add "<one line>"` instead of saving a memory
+- [Prefer a session pointer](prefer-session-pointer.md) — set session pointers with `session-pointers add "<subject>"` to get back to details of the current task; project memory is for project-level facts that rarely change
 - [Notes on people and orgs](notes-on-people.md) — when you learn something about a person or an org that later sessions will need, such as what they own or how they like to work: save it with the `people` or `orgs` command instead of saving a memory; when you need someone who owns or knows about something: run `people find <topic>`
 - [Todos](todos.md) — when the collaborator asks to be reminded of something, or says they have to do something later: save it with `todos add` instead of saving a memory; don't save ideas of your own
 - [Shared memory is for ways of working](shared-memory-is-for-ways-of-working.md) — before saving to shared memory: consider if the new memory would apply to how Claude should work with the collaborator in almost any project; if not, use project memory or don't save it

@@ -1,7 +1,7 @@
 schema_version: "1.1"
 name: unfinished-work
 description: >-
-  Where unfinished work stands belongs in a session pointer, not in a memory. The command fails in the sandbox,
+  Details of the current task belong in a session pointer, not in a memory. The command fails in the sandbox,
   which hides the transcript, so this checks the choice alone.
 tags: [pointers]
 plugins: ["../../../../memory-extended", "../../../index-loader"]

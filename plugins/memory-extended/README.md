@@ -1,11 +1,11 @@
 # memory-extended
 
-Claude Code's auto memory suits what Claude learns about one project. It suits other things less: a lesson that holds everywhere, where yesterday's work stopped, who owns billing, what you have to do next week. This plugin gives each of those its own place, and its own way of coming up and going away:
+Claude Code's auto memory suits what Claude learns about one project. It suits other things less: a lesson that holds everywhere, what exactly was said yesterday, who owns billing, what you have to do next week. This plugin gives each of those its own place, and its own way of coming up and going away:
 
 | | Comes up | Goes away |
 |---|---|---|
 | [**Shared memory**](#shared-memories): a way of working that holds in almost any project | in every project, when its index line fits | when it's removed |
-| [**Session pointer**](#session-pointers): where recent work stands | in new sessions of the same project | after 30 days |
+| [**Session pointer**](#session-pointers): a bookmark into a recent conversation | in new sessions of the same project | after 30 days |
 | [**Person or org**](#people-and-orgs): who they are, what they own | when they're mentioned | when it's removed |
 | [**Todo**](#todos): what you have to do | in the projects you choose, by date, by mention or at session start | when it's done |
 
@@ -62,24 +62,26 @@ The starter memories say what to save and how to write it. Three of them are wha
 
 ## Session pointers
 
-Some context matters for days rather than months, such as work left half done. The session's transcript already has it, so Claude leaves a one-line pointer to the transcript, and new sessions in the project list the recent ones.
+A session pointer is a bookmark into a transcript. After compaction, or in a new session, Claude can go back to exactly what was said, without a summary of it or a search through whole transcripts. New sessions in the project list the recent pointers, and Claude reads the conversation behind one that looks relevant.
 
 ```
-session-pointers add "Moved auth to the new client; the CLI still uses the old one"
+session-pointers add "Auth: why the old client can't refresh tokens, and the switch to the new one"
 session-pointers list
-session-pointers read <id>    # the conversation since the session's previous pointer
+session-pointers read <id>    # the conversation that it covers
 ```
 
-A pointer is to where the session is now, unless you give a time. So you can also ask for pointers to what was done earlier in the session. Claude then looks up where each piece of work ended, and leaves a pointer there:
+The line is a label of up to 140 characters. It isn't a hand-off: a status or a next step is soon out of date, and the transcript has it.
+
+A pointer covers the conversation since the session's previous one. It's to where the session is now, unless you give a time, so it can also mark work from earlier in the session. Claude sets pointers on its own, and you can ask for them, as in "5% until compaction, set pointers now":
 
 ```
 session-pointers turns        # when each turn of this session began, and where its pointers are
-session-pointers add --at "2026-03-14 15:09" "Chose the new auth client; the old one can't refresh tokens"
+session-pointers add --at "2026-03-14 15:09" "Auth: what we tried before the new client"
 ```
 
 This works for the session you are in. After `/clear` you are in another one.
 
-The list has the 20 newest pointers from the last 30 days, and leaves out those whose transcript Claude Code has deleted. To drop one sooner, delete its line in `session-pointers/`. `read` adds a line there too, so that the [browse page](#browse) can say how often a pointer was followed. A project is a git repo with its worktrees, or a directory outside one.
+The list has the 30 newest pointers from the last 30 days, and leaves out those whose transcript Claude Code has deleted. To drop one sooner, delete its line in `session-pointers/`. `read` adds a line there too, so that the [browse page](#browse) can say how often a pointer was followed. A project is a git repo with its worktrees, or a directory outside one.
 
 `read`, `turns` and `--at` depend on Claude Code's transcript format, which can change in any release. When they find no conversation they say so and name the transcript file. `add` without `--at` works either way.
 
