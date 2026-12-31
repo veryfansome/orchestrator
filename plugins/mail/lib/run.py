@@ -17,6 +17,7 @@ import store
 import sweep
 from imap import INBOX
 from log import DAYS, Log
+from past import Past
 from store import Trouble
 from sweep import FLAG, GONE, KEEP, NOT_JUDGED, SUSPICIOUS, UNDONE, UNSURE, WAITING
 from words import clean_reason, counted
@@ -54,7 +55,7 @@ def check_accounts():
         print("No account is started. mail-init --start <address> does that.")
     _, found, problems = rules.current()
     asked = judge.Judge(config["model"], notes.read(), store.answers(), store.save_answer,
-                        store.seconds("JUDGING", 60))
+                        store.seconds("JUDGING", 60), log.files_from)
     state["accounts"] = {name: state["accounts"].get(name, {}) for name in names}
     fine = True
     for account in accounts:
@@ -180,7 +181,9 @@ class Check:
                 if entry.received < start:  # from before an uninstall, and what is in the inbox at a start stays
                     self.log.more(entry, rule=entry.rule, outcome=KEEP, folder=None, why="it came before the start")
             waiting = self.open_entries()
-            messages = self.mailbox.messages(INBOX, min([since, *(entry.received for entry in waiting)]))
+            oldest = min([since, *(entry.received for entry in waiting)])
+            self.past = Past(self.account, oldest)
+            messages = self.mailbox.messages(INBOX, oldest)
             there = {message.key for message in messages}
             for entry in waiting:
                 if entry.key not in there:
@@ -212,8 +215,10 @@ class Check:
         tries, decision = entry.tries if entry else 0, None
 
         def write(outcome, rule=None, folder=None, why="", tries=tries, until=None, down=False):
+            suspect = {"suspect": True} if decision and decision.outcome == SUSPICIOUS != outcome else {}
             return self.log.decide(message, rule=rule and rule.name, outcome=outcome, folder=folder, why=why,
-                                   tries=tries, until=until, down=down, files=decision and decision.files, **self.extra)
+                                   tries=tries, until=until, down=down, files=decision and decision.files, **suspect,
+                                   **self.extra)
         try:
             decision = self.decide(message)
             now = decision and self.look_again(message, decision)
@@ -257,7 +262,7 @@ class Check:
                 return None
             if sent.get(message.uid) is None:
                 raise Trouble("the server didn't send a message that it lists")
-            sweep.read(message, sent[message.uid], sweep.wants_attachments(self.rules, self.asked))
+            sweep.read(message, sent[message.uid], sweep.wants_attachments([self.rules], self.asked), self.past)
         return sweep.decide(message, self.rules, self.asked)
 
     def look_again(self, message, decision):

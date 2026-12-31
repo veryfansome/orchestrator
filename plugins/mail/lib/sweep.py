@@ -2,6 +2,7 @@
 import concurrent.futures
 import contextlib
 import datetime
+import itertools
 import signal
 
 import store
@@ -36,10 +37,15 @@ def first_fit(message, rules):
     return next((rule for rule in rules if rule.fits(message)), None)
 
 
-def wants_attachments(rules, judge):
-    """A function that says whether Claude would get the attachments of a message with one of the rules. They're opened
-    for nothing else."""
-    return lambda message: any(judge.grounds(rule, message)[0] and rule.fits(message) for rule in rules)
+def wants_attachments(rule_sets, judge):
+    """A function that gives what `judge.grounds` says of the attachments of a message for the rules that can be asked
+    about it: with True they're opened, for nothing else, and with None the past is looked at first. A rule without a
+    policy decides, so those behind it aren't asked."""
+    def wanted(message):
+        asked = (rule for rules in rule_sets for rule in itertools.takewhile(
+            lambda rule: rule.policy, (rule for rule in rules if rule.fits(message))))
+        return {judge.grounds(rule, message)[0] for rule in asked} if message.attachments else set()
+    return wanted
 
 
 def decide(message, rules, judge):
@@ -56,7 +62,8 @@ def decide(message, rules, judge):
                 continue
             if not rule.policy:
                 return Decision(rule.do[0], rule, asked=asked, files=files)
-            asked, ours = True, judge.files(rule, message)
+            asked = True
+            ours = judge.files(rule, message)
             files = ours or files
             answer = judge.ask(rule, message)
             if answer["answer"] != "pass":
@@ -109,11 +116,17 @@ def limited():
         signal.signal(signal.SIGALRM, before)
 
 
-def read(message, raw, wanted):
-    """Read the text of a message, and its attachments if they're `wanted`, or say in `trouble` why it can't be."""
+def read(message, raw, wanted, past):
+    """Read the text of a message, and its attachments if they're `wanted`, or say in `trouble` why it can't be. The
+    `past` is looked at outside the limit, since a full folder takes longer than one message."""
     try:
         with limited():
-            message.read(raw, wanted)
+            attached = message.read(raw)
+        if None in wanted(message):
+            message.wrote = past.wrote(message)
+        if True in wanted(message):
+            with limited():
+                message.open(attached)
     except TimeoutError as e:
         message.trouble = str(e)
     except Exception as e:

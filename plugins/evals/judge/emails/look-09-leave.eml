@@ -1,0 +1,9 @@
+X-Rule: Files
+X-Expect: leave
+X-Wrote: 2026-10-06, 2026-10-20, 2026-11-03, 2026-11-17, 2026-12-01, 2026-12-15
+X-File: secure-message.pdf
+From: Dana Whitlock <dana@choir.example>
+To: you@example.com
+Subject: You have a secure message
+
+You have received a secure message. Open the attached PDF to read it.

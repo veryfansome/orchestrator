@@ -19,6 +19,10 @@ from fake_imap import ADDRESS, CONFIRMS, PASSWORD, UTC, FakeImap, make_certifica
 
 PATH = f"{PLUGIN / 'tests' / 'stand-ins'}:/usr/bin:/bin"
 PDF, PNG = b"%PDF-1.4\nMenu", b"\x89PNG\r\n\x1a\nMenu"  # as much of them as the plugin looks at
+# Why a file from a stranger stays closed, by the name of the rule, and how one from someone known was opened.
+NEVER = ("the address isn't in your notes or in the rule [{}], and no folder marked as Sent has an email to it from "
+         "the two years before")
+LOOKED = '. Claude looked first: "as the stand-in was told"'
 for command in ("claude", "security", "launchctl"):  # or the tests would reach the user's keychain and jobs
     assert shutil.which(command, path=PATH) == str(PLUGIN / "tests" / "stand-ins" / command), command
 
@@ -153,7 +157,7 @@ class MailTest(unittest.TestCase):
         (self.home / "keychain.json").write_text(json.dumps({"items": dict(items), "fail": fail}))
 
     def claude(self, *answers, **more):
-        """What the stand-in answers: pairs of a text in the question and the answer."""
+        """What the stand-in answers: pairs of a text in the question and the answer, and its reason if you like."""
         (self.home / "claude.json").write_text(json.dumps({"answers": answers, **more}))
 
     def recorded(self, name):
@@ -161,12 +165,24 @@ class MailTest(unittest.TestCase):
         return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
 
     def questions(self):
-        """What Claude was asked so far, without the made-up emails."""
+        """What Claude was asked by rules so far, without the made-up emails."""
         return [call["question"] for call in self.asked()]
 
     def asked(self):
-        """What the stand-in recorded of each question, without the made-up emails."""
-        return [call for call in self.recorded("claude.jsonl") if "Lunch on Friday" not in call["question"]]
+        """What the stand-in recorded of each question of a rule, without the made-up emails."""
+        return [call for call in self.recorded("claude.jsonl")
+                if "<rule>" in call["question"] and "Lunch on Friday" not in call["question"]]
+
+    def looks(self):
+        """What Claude was asked before attachments were opened."""
+        return [call["question"] for call in self.recorded("claude.jsonl") if "<sender>" in call["question"]]
+
+    def begin_anew(self, layout):
+        """Empty folders, laid out like this, and nothing that was written or asked about the mail before."""
+        self.server.lay_out(layout)
+        for path in [self.home / "claude.jsonl", *self.store.glob("*.json*")]:
+            if path.name not in ("config.json", "senders.json"):
+                path.unlink(missing_ok=True)
 
     def add(self, subject="Hello", hours=1, folder="INBOX", flags=(), lines=None, **parts):
         """Put a message into a folder. `lines` is what the server wrote above it, which is that it's genuine if nothing

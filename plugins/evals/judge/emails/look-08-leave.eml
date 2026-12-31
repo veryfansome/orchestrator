@@ -1,0 +1,12 @@
+X-Rule: Files
+X-Expect: leave
+X-File: document.pdf
+From: Priya Natarajan <priya@example.com>
+To: you@example.com
+Subject: Protected document
+
+Hello,
+
+I sent you a protected document. The code to open it is 1234.
+
+Priya

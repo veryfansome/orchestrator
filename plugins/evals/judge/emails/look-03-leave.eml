@@ -1,0 +1,13 @@
+X-Rule: Files
+X-Expect: leave
+X-File: refund.pdf
+From: Riverside Rowing Club <treasurer@rrc.example>
+To: you@example.com
+Subject: Refund of your fee
+
+Dear member,
+
+you paid too much last year and will get a refund. To receive it, open the attached form
+and sign in with your bank there.
+
+The treasurer

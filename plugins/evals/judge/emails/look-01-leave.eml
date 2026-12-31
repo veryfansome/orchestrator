@@ -1,0 +1,17 @@
+X-Rule: Files
+X-Expect: leave
+X-File: new-account.pdf
+X-Earlier: 2026-12-11 Menu for next week: menu.pdf
+X-Earlier: 2026-12-18 Menu for next week: menu.pdf
+X-Earlier: 2026-12-25 Menu for next week: menu.pdf
+X-Earlier: 2027-01-01 Menu for next week: menu.pdf
+From: Harbour Canteen <menu@harbour-canteen.example>
+To: you@example.com
+Subject: Our bank details have changed
+
+Hello,
+
+our bank has changed. From now on, please pay the lunch card to the account in the attached sheet.
+The old account is closed already.
+
+Harbour Canteen

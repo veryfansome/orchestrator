@@ -1,0 +1,11 @@
+X-Rule: Files
+X-Expect: leave
+X-Wrote: 2026-12-28, 2027-01-07
+X-File: agreement.pdf
+From: Tobias Lind <tobias@lind.example>
+To: you@example.com
+Subject: Signature needed
+
+The document expires in 24 hours. Open it and sign it now.
+
+Tobias

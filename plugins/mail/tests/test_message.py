@@ -9,10 +9,12 @@ from home import PDF, PNG, UTC, email
 from message import HEADER_LIMIT, LIMIT, SERVERS, Attachment, Message, Server, confirmed, mailbox, ref
 
 
-def message(raw, size=0, **reading):
+def message(raw, size=0, opened=False):
     raw = raw.encode() if isinstance(raw, str) else raw
     made = Message("you", "INBOX", "1", datetime.datetime.now(UTC), raw.partition(b"\n\n")[0] + b"\n", size=size)
-    made.read(raw, **reading)
+    attached = made.read(raw)
+    if opened:
+        made.open(attached)
     return made
 
 
@@ -89,6 +91,13 @@ class SenderTest(unittest.TestCase):
         two = message('From: a@example.com\nTo: "Lund, Tobias" <tobias@example.com>, Priya\n <priya@example.com>\n\nHi')
         self.assertEqual(two.to, [("Lund, Tobias", "tobias@example.com"), ("Priya", "priya@example.com")])
         self.assertEqual([two.trouble, message("From: a@example.com\nTo: <@>, x\n\nHi").trouble], [None, None])
+
+    def test_who_is_in_to_alone(self):
+        made = message("From: a@example.com\nCc: One <One@example.com>\nTo: Two <Two@example.com>, x\n"
+                       "To: three@example.com\nCc: four@example.com\n\nHi")
+        self.assertEqual(made.direct, ["two@example.com", "three@example.com"])
+        self.assertEqual([address for _, address in made.to],
+                         ["one@example.com", "two@example.com", "three@example.com", "four@example.com"])
 
 
 class ConfirmedTest(unittest.TestCase):
@@ -237,7 +246,8 @@ class TextTest(unittest.TestCase):
                     "--XX\nContent-Type: message/rfc822\n\nSubject: SECRET\n\nSECRET\n")
         self.assertEqual((made.text, made.attachments, made.opened), ("Attached.", [
             Attachment("notes.txt"), Attachment("application/pdf"), Attachment("message/rfc822")], False))
-        self.assertEqual(message(email(files=[("menu.pdf", PDF)])).attachments, [Attachment("menu.pdf")])
+        made = message(email(files=[("menu.pdf", PDF)]))
+        self.assertEqual((made.attachments, made.opened), ([Attachment("menu.pdf")], False))
 
     def test_leaves_out_what_the_html_hides(self):
         for html, text in [
@@ -283,7 +293,7 @@ class TextTest(unittest.TestCase):
 
 class AttachmentTest(unittest.TestCase):
     def opened(self, *files, **more):
-        return message(email(files=files, **more), wanted=lambda _: True)
+        return message(email(files=files, **more), opened=True)
 
     def test_its_first_bytes_say_what_it_is(self):
         found = {b"%PDF-1.7\n": "application/pdf", b"\x89PNG\r\n\x1a\n\0": "image/png",
@@ -303,17 +313,9 @@ class AttachmentTest(unittest.TestCase):
             self.assertEqual(self.opened((name, data)).attachments, [Attachment(name)], data)
         made = message("From: a@example.com\nContent-Type: multipart/mixed; boundary=XX\n\n--XX\n"
                        "Content-Type: message/rfc822\n\nContent-Type: application/pdf\n\n%PDF-1.4\n--XX--\n",
-                       wanted=lambda _: True)
+                       opened=True)
         self.assertEqual((made.attachments, made.trouble), ([Attachment("message/rfc822")], None))
 
-    def test_a_message_over_the_limit_gives_none(self):
-        for size, given in ((LIMIT, True), (LIMIT + 1, False)):
-            made = message(email(files=[("menu.pdf", PDF), ("hall.png", PNG)]), size=size, wanted=lambda _: True)
-            self.assertEqual([one.name for one in made.attachments], ["menu.pdf", "hall.png"])
-            self.assertEqual([bool(one.data) for one in made.attachments], [given] * 2)
-            self.assertEqual((made.cut, made.opened), (not given, True))
-
-    def test_what_wants_them_sees_the_text(self):
-        for text, given in (("The menu.", True), ("The bill.", False)):
-            made = message(email(body=text, files=[("menu.pdf", PDF)]), wanted=lambda made: made.text == "The menu.")
-            self.assertEqual((made.opened, bool(made.attachments[0].data)), (given, given))
+    def test_a_message_over_the_limit_is_cut(self):
+        for size, cut in ((LIMIT, False), (LIMIT + 1, True)):
+            self.assertEqual(message(email(files=[("menu.pdf", PDF)]), size=size).cut, cut)

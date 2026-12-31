@@ -1,7 +1,8 @@
 import json
 import re
 
-from home import PDF, ago, group
+from fake_imap import ICLOUD
+from home import LOOKED, PDF, ago, group
 from test_run import LOG, NEWS, SALE, TICKETS, RunTest
 from words import STRANGERS
 
@@ -252,7 +253,7 @@ class ListTest(ApplyTest):
         self.assertEqual(self.subjects(output, FILTERED), ["Good news"])
         self.assertEqual(self.subjects(output, LEFT), ["Odd news"])
         self.assertIn('"Odd news"  [News]  (1 of 2 files read: ', group(output, LEFT)[0])
-        self.assertTrue(group(output, FILTERED)[0].endswith(f"(1 of 1 files read: {self.CONFIRMED})"), output)
+        self.assertTrue(group(output, FILTERED)[0].endswith(f"(1 of 1 files read: {self.CONFIRMED}{LOOKED})"), output)
         self.assertIn("\nFiles: read in 2 emails.\n", output)
         self.assertEqual([[kind for _, kind, _ in call["files"]] for call in self.asked()], [["application/pdf"]] * 2)
         self.do(name)
@@ -260,7 +261,25 @@ class ListTest(ApplyTest):
         output, name = self.ask()
         self.assertEqual((self.subjects(output, LEFT), name), (["Odd news"], None))
         self.assertLess(output.index(STRANGERS), output.index(LEFT))
-        self.assertEqual(self.last("Good news")["files"], [1, 1, self.CONFIRMED])
+        self.assertEqual(self.last("Good news")["files"], [1, 1, self.CONFIRMED + LOOKED])
+
+    def test_what_claude_says_of_files_is_the_same_in_the_list_and_the_log(self):
+        self.server.lay_out(ICLOUD)
+        self.write("rules.md", NEWS.lstrip().replace("- Do", "- Attachments: read\n- Do"))
+        self.server.send("priya@example.org", ago(100))
+        self.claude(["Good", "open", 'so (it says) "fine"'], ["Odd", "leave", 'an "odd" one'], ["", "flag"])
+        for subject in ("Good news", "Odd news"):
+            self.add(subject, hours=5, files=[("news.pdf", PDF)])
+        output, name = self.ask()
+        rests = f"your mail server confirmed the address, and you wrote to it on 1 day, on {ago(100):%Y-%m-%d}"
+        said = {"Good news": [1, 1, f"{rests}. Claude looked first: \"so (it says) 'fine'\""],
+                "Odd news": [0, 1, f"Claude left them closed: \"an 'odd' one\", though {rests}"]}
+        for given, count, why in said.values():
+            self.assertIn(f"  ({given} of {count} files read: {why})\n", output)
+        kept = json.loads((self.store / "apply.json").read_text())["messages"]
+        self.assertEqual({entry["subject"]: entry["files"] for entry in kept}, said)
+        self.do(name)
+        self.assertEqual({subject: self.last(subject)["files"] for subject in said}, said)
 
     def test_files_of_mail_that_is_left_as_it_is(self):
         """What is kept, and what has a flag already, has no line of its own."""
@@ -273,7 +292,7 @@ class ListTest(ApplyTest):
         silent = "your mail server doesn't say whether it's from this address"
         self.assertEqual(sorted(group(output, WITH_FILES)), [
             f'  1 × "Priya Natarajan" <priya@example.org>  0 of 1 files read: {silent}',
-            f'  1 × "Priya Natarajan" <priya@example.org>  1 of 1 files read: {self.CONFIRMED}'])
+            f'  1 × "Priya Natarajan" <priya@example.org>  1 of 1 files read: {self.CONFIRMED}. Claude looked first'])
         self.assertIn(STRANGERS, output)
         self.assertIn(f"would act on 0.\nFiles: read in 1 email, not in 1 (1 × {silent}).\nNothing was changed.\n", output)
         self.assertEqual((name, WITH_FILES in self.ask("--rule", "Sale")[0]), (None, False))

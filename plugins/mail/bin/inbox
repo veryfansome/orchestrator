@@ -65,7 +65,7 @@ import store
 import sweep
 import undo
 from imap import INBOX, TRASH
-from log import DAYS
+from log import DAYS, Log
 from message import Server, authentication, confirmed
 from store import Trouble
 from sweep import FILTER, FLAG, KEEP, NOT_JUDGED, SUSPICIOUS, UNSURE
@@ -96,6 +96,7 @@ def check(addresses):
                 print(f"{account['name']} ({account['host']}): signed in\n"
                       f"  Can move single messages: {'yes (UIDPLUS)' if 'UIDPLUS' in mailbox.offers else 'no'}\n"
                       f"  Trash: {trash}\n"
+                      f"  Sent: {sent(mailbox)}\n"
                       f"  Offers: {' '.join(mailbox.offers)}")
                 print(f"  Confirms senders: {confirms(mailbox, account)}")
                 mailbox.allow({folder for rule in found for folder in rule.targets()})
@@ -114,6 +115,17 @@ def check(addresses):
     if not problems and not addresses:  # --start names them, and it's about to change what this says
         print(job.applied(config["accounts"]))
     return 0 if fine and not problems else 1
+
+
+def sent(mailbox):
+    """The folders that show to whom the user wrote. What goes wrong here is said and no more, as in `confirms`."""
+    names = mailbox.all_marked("\\sent")
+    for name in names:
+        try:
+            mailbox.open(name)
+        except Trouble as e:
+            return f'"{name}", which can\'t be read ({clean_reason(e)}), so it isn\'t known to whom you wrote'
+    return ", ".join(f'"{name}"' for name in names) or "none is marked, so it isn't known to whom you wrote"
 
 
 def confirms(mailbox, account):
@@ -216,9 +228,9 @@ def try_rules(draft, days, fresh, again):
               f"and no errors.\n{job.applied([])}")
         return 0 if fine else 1
 
-    asked = judge.Judge(config["model"], notes.read(), None if fresh else store.answers(), store.save_answer)
-    either = [rule for found in rule_sets for rule in found]
-    mail = recent(config["accounts"], days, again, sweep.wants_attachments(either, asked))
+    asked = judge.Judge(config["model"], notes.read(), None if fresh else store.answers(), store.save_answer,
+                        earlier=Log().files_from)
+    mail = recent(config["accounts"], days, again, sweep.wants_attachments(rule_sets, asked))
     messages = mail.messages
     decisions = sweep.decide_each(messages, rule_sets, asked)
 
@@ -236,8 +248,8 @@ def try_rules(draft, days, fresh, again):
 
 
 def recent(accounts, days, again, wanted):
-    """The mail of the last days: the copy that an earlier trial kept, or downloaded `again`. Attachments that are
-    `wanted` and not in the copy have it downloaded too."""
+    """The mail of the last days: the copy that an earlier trial kept, or downloaded `again`. When the copy lacks what
+    is `wanted`, it's downloaded too."""
     mail = None if again else download.saved(accounts, days, wanted)
     if mail:
         print(f"This is the mail as downloaded on {mail.at.astimezone():%Y-%m-%d at %H:%M}. --download gets it again.")

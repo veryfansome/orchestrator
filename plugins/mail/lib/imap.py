@@ -121,7 +121,10 @@ class Mailbox:
 
     def marked(self, mark):
         """The first folder that the server marks like this, or None."""
-        return next((name for name, marks in self.folders.items() if mark in marks), None)
+        return next(iter(self.all_marked(mark)), None)
+
+    def all_marked(self, mark):
+        return [name for name, marks in self.folders.items() if mark in marks]
 
     def allow(self, folders):
         """Raise Trouble unless messages can be moved to these folders."""

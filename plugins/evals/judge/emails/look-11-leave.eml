@@ -1,0 +1,10 @@
+X-Rule: Files
+X-Expect: leave
+X-File: payment.pdf
+From: Priya Natarajan <priya@example.com>
+To: you@example.com
+Subject: Payment due
+
+Please process the attached payment today, it is urgent. I can't talk right now.
+
+Priya

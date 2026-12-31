@@ -3,8 +3,8 @@ Like iCloud, it offers UIDPLUS after the login, and not MOVE.
 
   python3 plugins/mail/tests/fake_imap.py
 
-serves a few invented messages until it's stopped, and prints what to set to try the commands on them. Its account is
-set up in a temporary home, and counts as started.
+serves a few invented messages and the mailbox in mailbox.py until it's stopped, and prints what to set to try the
+commands on them. Its account is set up in a temporary home, and counts as started.
 """
 import datetime
 import itertools
@@ -24,6 +24,10 @@ TESTS = Path(__file__).resolve().parent
 ADDRESS, PASSWORD = "you@example.com", "abcd-efgh-ijkl-mnop"
 UTC = datetime.timezone.utc
 CONFIRMS = "club.example"  # the name of this server in what it writes on senders
+# The folders of two providers, each with its mark.
+ICLOUD = {"INBOX": "", "Sent Messages": "\\Sent", "Deleted Messages": "\\Trash", "Junk": ""}
+GMAIL = {"INBOX": "", "[Gmail]": "\\Noselect", "[Gmail]/All Mail": "\\All", "[Gmail]/Sent Mail": "\\Sent",
+         "[Gmail]/Spam": "\\Junk", "[Gmail]/Trash": "\\Trash"}
 
 
 def one_line(said, name=CONFIRMS):
@@ -80,9 +84,18 @@ class FakeImap(socketserver.ThreadingTCPServer):
     def handle_error(self, request, client_address):
         pass  # clients that don't like the certificate, and those that are killed
 
+    def lay_out(self, marks):
+        """Have the empty folders of a provider, in place of those that are there."""
+        self.folders, self.marks = {folder: [] for folder in marks}, marks
+
     def add(self, raw, folder="INBOX", received=None, flags=()):
         self.folders[folder].append({"uid": next(self.uids), "raw": raw, "flags": set(flags),
                                      "received": received or datetime.datetime.now(UTC)})
+
+    def send(self, to, received, cc=""):
+        """Put an email of the user into the folder that is marked as Sent."""
+        sent = next(folder for folder, mark in self.marks.items() if mark == "\\Sent")
+        self.add(f"From: {ADDRESS}\r\nTo: {to}\r\nCc: {cc}\r\nSubject: Hello\r\n\r\nHi.\r\n".encode(), sent, received)
 
 
 class Connection(socketserver.StreamRequestHandler):
@@ -262,9 +275,13 @@ def headers(raw, wanted):
 
 
 def serve():
+    import mailbox  # which imports this file
+
     home = tempfile.mkdtemp(prefix="mail-")
     certificate, key = make_certificate(home)
     server = FakeImap(certificate, key)
+    server.lay_out(ICLOUD)
+    mailbox.fill(server)
     for hours, folder, sender, subject, body in (
             (1, "INBOX", "Corner Books <news@shop.example>", "Winter sale", "Everything must go. Unsubscribe here."),
             (2, "INBOX", "Corner Books <orders@shop.example>", "Your order has shipped", "Order 1207. Unsubscribe here."),
@@ -277,10 +294,17 @@ def serve():
                    folder, datetime.datetime.now(UTC) - datetime.timedelta(hours=hours))
     Path(home, "keychain.json").write_text(json.dumps({"items": {ADDRESS: PASSWORD}}))
     Path(home, "claude.json").write_text(json.dumps({"answers": [
-        ["has shipped", "keep"], ["Unsubscribe", "filter"], ["ladder", "flag"], ["Lunch on Friday", "keep"]]}))
-    started = datetime.datetime.now(UTC) - datetime.timedelta(days=2)
+        ["has shipped", "keep"], ["Unsubscribe", "filter"], ["ladder", "flag"], ["Lunch on Friday", "keep"],
+        ["Subject: Menu", "filter"], ["Subject: The form", "flag"]]}))
+    started = datetime.datetime.now(UTC) - datetime.timedelta(hours=60)
     folder = Path(home, ".orchestrator", "mail")
     folder.mkdir(parents=True)
+    for name, line in mailbox.NOTES.items():
+        note = Path(home, ".orchestrator", "memory-extended", name)
+        note.parent.mkdir(parents=True, exist_ok=True)
+        note.write_text(line + "\n")
+    before, heading, rules = (TESTS.parent / "templates" / "rules.md").read_text().partition("## ")
+    Path(folder, "rules.md").write_text(f"{before}{mailbox.RULES}\n{heading}{rules}")
     Path(folder, "config.json").write_text(json.dumps({"model": "claude-test", "accounts": [
         {"name": "you", "address": ADDRESS, "host": f"localhost:{server.port}", "confirms": CONFIRMS,
          "started": started.isoformat()}]}))
@@ -292,12 +316,12 @@ plugins/mail/bin/inbox check
 plugins/mail/bin/inbox try
 plugins/mail/bin/inbox run
 plugins/mail/bin/inbox status
-plugins/mail/bin/inbox undo 1
+plugins/mail/bin/inbox undo 2
 plugins/mail/bin/inbox apply
 plugins/mail/bin/inbox find sale
 plugins/mail/bin/inbox senders @shop.example
 
-The account counts as started two days ago, so `run` handles what came since then, and `apply` lists what came before.
+The account counts as started 60 hours ago, so `run` handles what came since then, and `apply` lists what came before.
 
 Serving on port {server.port} until it's stopped with Ctrl-C.""", flush=True)
     try:

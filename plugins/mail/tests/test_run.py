@@ -1,11 +1,12 @@
 import datetime
 import fcntl
 import json
+import re
 import time
 import types
 
-from fake_imap import server_lines
-from home import PASSWORD, PDF, MailTest, ago, email
+from fake_imap import ICLOUD, server_lines
+from home import NEVER, PASSWORD, PDF, MailTest, ago, email
 import run
 from message import SERVERS
 
@@ -726,8 +727,9 @@ class AttachmentTest(RunTest):
         self.assertEqual([len(call["files"]) for call in self.asked()], [1, 0, 0, 0, 0, 0])
         for subject, outcome, why, files, names, said in [
                 ("Good news", "filter", "as told", [1, 1], ["news.pdf"],
-                 "your mail server confirmed the address, and it is saved in people/priya.md"),
-                ("Odd news", "unsure", "", [0, 1], ["news.pdf"], "the address isn't in your notes or in the rule [News]"),
+                 'your mail server confirmed the address, and it is saved in people/priya.md. Claude looked first: '
+                 '"as told"'),
+                ("Odd news", "unsure", "", [0, 1], ["news.pdf"], NEVER.format("News")),
                 ("Forged news", "unsure", "", [0, 1], None,
                  "your mail server couldn't confirm that it's from this address"),
                 ("Bare news", "unsure", "", [0, 1], None, "your mail server doesn't say whether it's from this address"),
@@ -741,6 +743,105 @@ class AttachmentTest(RunTest):
                 self.assertTrue(shown.endswith(f"  ({began}: {said})"), shown)
         plain = self.logged()["Plain news"][0]
         self.assertEqual((plain["files"], "attachments" in plain), (None, False))
+
+    def test_nothing_is_asked_that_nothing_hangs_on(self):
+        """Sent is read, and Claude looks first, only for a file that this can open."""
+        self.server.lay_out(ICLOUD)
+        self.server.send("ann@example.org", ago(100))
+        reading = NEWS.replace("- Do", "- Attachments: read\n- Do")
+        self.write("rules.md", SALE + reading + reading.replace("News", "Bills").replace("news", "bill")
+                   .replace("- Attachments: read\n", ""))
+        for subject, sender, more in [
+                ("Plain news", "ann@example.org", {"files": ()}), ("A bill", "ann@example.org", {}),
+                ("The news sale", "ann@example.org", {}), ("Hello", "ann@example.org", {}),
+                ("Good news", "priya@example.org", {}), ("Forged news", "ann@example.org", {"lines": ""})]:
+            self.add(subject, sender=sender, **{"files": [("news.pdf", PDF)], **more})
+        self.apply()
+        self.assertEqual((len(self.commands("LOGIN")), len(self.looks()), len(self.questions())), (1, 1, 4))
+        self.assertNotIn('"Sent Messages"', " ".join(self.commands("EXAMINE", "SELECT")))
+        for number in range(2):
+            self.add(f"Good news {number}", hours=0, sender="ann@example.org", files=[("news.pdf", PDF)])
+        self.apply()
+        self.assertEqual((len(self.commands("LOGIN")), len(self.looks()), len(self.questions())), (3, 3, 6))
+        self.assertEqual(self.commands("EXAMINE").count('EXAMINE "Sent Messages"'), 1)
+
+    def test_when_sent_cannot_be_read(self):
+        """The files stay closed, what the text says counts, and nothing waits."""
+        self.server.lay_out(ICLOUD)
+        self.server.send("ann@example.org", ago(100))
+        self.server.happens["EXAMINE"] = lambda folder: "NO not now" if "Sent" in folder else None
+        self.claude(["Urgent", "flag"], ["", "filter"])
+        for hours, subject, sender in ((4, "Urgent news", "ann@example.org"), (3, "Dull news", "ann@example.org"),
+                                       (2, "Good news", "priya@example.org")):
+            self.add(subject, hours=hours, sender=sender, files=[("news.pdf", PDF)])
+        self.assertIn("you: checked, 3 messages decided on", self.apply())
+        closed = "the address isn't in your notes or in the rule [News], and your Sent folder couldn't be read"
+        self.assertEqual([(self.last(subject)["outcome"], self.last(subject)["files"]) for subject in (
+            "Urgent news", "Dull news")], [("flag", [0, 1, closed]), ("unsure", [0, 1, closed])])
+        self.assertEqual((self.last("Good news")["outcome"], self.last("Good news")["files"][:2]), ("filter", [1, 1]))
+        self.assertEqual(self.commands("EXAMINE").count('EXAMINE "Sent Messages"'), 1)
+        self.server.happens.clear()
+        self.assertIn("you: checked, 0 messages decided on", self.apply())
+
+    def test_what_claude_leaves_closed(self):
+        """The rule is asked without the file, and an answer that would file the message doesn't count."""
+        self.claude(["<sender>", "leave"], ["Urgent", "flag"], ["", "filter"], why="as told")
+        self.add("Good news", hours=2, files=[("news.pdf", PDF)])
+        self.add("Urgent news", files=[("news.pdf", PDF)])
+        self.apply()
+        left = ('Claude left them closed: "as told", though your mail server confirmed the address, and it is saved in '
+                "people/priya.md")
+        self.assertEqual([(self.last(subject)["outcome"], self.last(subject)["files"]) for subject in (
+            "Good news", "Urgent news")], [("unsure", [0, 1, left]), ("flag", [0, 1, left])])
+        self.assertEqual(([call["files"] for call in self.asked()], self.there("Filtered")), ([[], []], []))
+        self.assertIn(f"  [News]  (0 of 1 files read: {left})\n", self.inbox("log"))
+
+    def test_which_earlier_emails_claude_is_told_of(self):
+        """The last five with files from the same address, unless they stayed closed or were suspicious, also when
+        something was done with them since. A trial and a list say the same as the job did."""
+        files = [("news.pdf", PDF), ("news.txt", b"News")]
+        self.claude(["Subject: News 3", "leave"], ["Subject: News 5", "suspicious"], ["", "keep"])
+        for number in range(1, 11):
+            self.add(f"News {number}", hours=40 - number, files=files if number != 6 else (),
+                     sender="ann@example.org" if number == 7 else "priya@example.org")
+        for sender in ("priya@example.org", "ann@example.org"):  # no rule is about these, so nobody looked at them
+            self.add("Hello", hours=20, sender=sender, files=[("hello.txt", b"Hello")])
+        self.apply()
+        self.inbox("move", self.last("News 3")["id"], "--to", "trash")
+        self.inbox("flag", self.last("News 5")["id"])
+        self.add("News last", hours=0, files=[("news.pdf", PDF)])
+        self.apply()
+
+        def told():
+            return {re.search("^Subject: (.*)$", look, re.M)[1]: re.findall('^[0-9-]{10} "(.*?)": (.*)$', look, re.M)
+                    for look in self.looks()}
+        names = '"news.pdf", "news.txt"'
+        job = told()
+        self.assertEqual(job["News 1"], [])
+        self.assertEqual(job["News 4"], [("News 1", names), ("News 2", names)])
+        self.assertEqual(job["News last"], [*((f"News {number}", names) for number in (4, 8, 9, 10)),
+                                            ("Hello", '"hello.txt"')])
+        for command, gone in (("try", ["News 5"]), ("apply", ["News 3", "News 5"])):  # by the folders that it reads
+            for file in (self.home / "claude.jsonl", self.store / "answers.jsonl"):
+                file.unlink()
+            self.inbox(command)
+            self.assertEqual(told(), {subject: before for subject, before in job.items() if subject not in gone})
+
+    def test_a_suspicious_email_that_stays_is_no_earlier_one_either(self):
+        self.write("rules.md", NEWS.replace("filter, flag, keep", "flag, keep\n- Attachments: read"))
+        for offers, flags, outcome in (("IMAP4rev1 UIDPLUS", ["\\Flagged"], "keep"),
+                                       ("IMAP4rev1 UIDPLUS", ["\\Answered"], "keep"), ("IMAP4rev1", [], "unsure")):
+            with self.subTest(offers, flags=flags):
+                self.begin_anew(ICLOUD)
+                self.server.offers = offers
+                self.claude(["Odd", "suspicious"], ["", "flag"])
+                self.add("Good news", hours=3, files=[("good.pdf", PDF)])
+                self.add("Odd news", hours=2, flags=flags, files=[("odd.pdf", PDF)])
+                self.add("More news", hours=1, files=[("more.pdf", PDF)])
+                self.apply()
+                self.assertEqual((self.last("Odd news")["outcome"], self.last("Odd news")["files"][:2]), (outcome, [1, 1]))
+                look = next(look for look in self.looks() if "Subject: More news" in look)
+                self.assertEqual([name in look for name in ("good.pdf", "odd.pdf")], [True, False])
 
     def test_the_names_in_the_log_are_limited(self):
         self.add("Good news", files=[("x" * 5_000 + ".pdf", PDF)] + [(f"{number}.pdf", PDF) for number in range(11)])

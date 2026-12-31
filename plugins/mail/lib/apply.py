@@ -21,6 +21,7 @@ import sweep
 from download import with_texts
 from imap import INBOX
 from log import Log
+from past import Past
 from status import what_happened
 from store import Trouble
 from sweep import FILTER, FLAG, GONE, KEEP, NOT_JUDGED, PUT_BACK, SUSPICIOUS, UNDONE, UNSURE
@@ -53,11 +54,11 @@ def list_mail(days, name):
     if not accounts:
         raise Trouble("there are no accounts yet; mail-init <address> adds one")
 
-    asked = judge.Judge(config["model"], notes.read(), store.answers(), store.save_answer)
+    asked = judge.Judge(config["model"], notes.read(), store.answers(), store.save_answer, earlier=Log().files_from)
     messages, fine = [], True
     for account in accounts.values():
         try:
-            messages += in_inbox(account, found, days, sweep.wants_attachments(found, asked))
+            messages += in_inbox(account, found, days, sweep.wants_attachments([found], asked))
         except Trouble as e:
             print(f"{account['name']}: {clean_reason(e)}. So this is without its mail.")
             fine = False
@@ -103,7 +104,7 @@ def in_inbox(account, found, days, wanted):
     with imap.connect(account) as mailbox:
         mailbox.allow({folder for rule in found for folder in rule.targets()})
         there = {}
-        for message in with_texts(mailbox, INBOX, since, wanted):
+        for message in with_texts(mailbox, INBOX, since, wanted, Past(account, since)):
             if not message.deleted:
                 there.setdefault(message.key, message)
         return list(there.values())
