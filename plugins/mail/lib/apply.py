@@ -228,8 +228,8 @@ def do(id):
 
 
 class Listed(run.Check):
-    """The job's check of one account, with the decisions of a list in place of new ones. So the check right before
-    a move, the flag, the lines in the log and the move are those of the job. `did` counts what became of each message."""
+    """The job's check of one account, with the decisions of a list in place of new ones. So the check right before a
+    move, the flag, the lines in the log and the move are those of the job. `did` counts what became of each message."""
 
     def __init__(self, account, found, log, id, did):
         super().__init__(account, found, None, log)
