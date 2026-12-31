@@ -14,4 +14,4 @@ Set session pointers to get back to details of the current task, after compactio
 - Good: "Auth: why the old client can't refresh tokens, and the switch to the new one"
 - Not: "Auth 2.3.0 (PR #12) merged, next: fix/cli-auth"
 
-When the collaborator asks for pointers to earlier work, set one for each piece of work, where it ended: `session-pointers turns` lists when each turn began, and `session-pointers add --at "<time>" "<subject>"` points there.
+A pointer covers the conversation since the previous one. To mark an exact part, such as a single exchange, look up when its turns began with `session-pointers turns`, and run `session-pointers add --from "<time>" --to "<time>" "<subject>"`. When the collaborator asks for pointers to earlier work, set one for each piece of work that way.

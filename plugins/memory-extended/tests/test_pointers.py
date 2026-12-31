@@ -184,8 +184,8 @@ class PointersTest(unittest.TestCase):
 
     def test_a_pointer_to_an_earlier_turn(self):
         self.write_turns((0, "design"), (10, "build"), (20, "docs"), (30, "pointers please"))
-        docs = self.add("Docs", "--at", self.local(20))
-        added = self.run_command("add", "--at", self.local(0), "Design").stdout.splitlines()
+        docs = self.add("Docs", "--to", self.local(20))
+        added = self.run_command("add", "--to", self.local(0), "Design").stdout.splitlines()
         design = added[0].split()[2]
         self.assertEqual(added[1:], [f"It ends with this turn: {self.local(0)}  User: design"])
         now = self.add("All of it")
@@ -195,7 +195,37 @@ class PointersTest(unittest.TestCase):
                 self.assertEqual(re.findall("^User: (.*)$", conversation, re.M), expected)
         self.assertEqual([line.split()[2] for line in self.listed()], [f"{now}:", f"{docs}:", f"{design}:"])
 
-    def test_at_takes_the_turn_that_was_going_on(self):
+    def test_a_pointer_to_an_exact_part(self):
+        self.write_turns((0, "design"), (10, "build"), (20, "docs"), (30, "release"), (40, "pointers please"))
+        self.add("Everything so far", "--to", self.local(30))
+        added = self.run_command("add", "--from", self.local(10), "--to", self.local(20), "Build").stdout.splitlines()
+        self.assertEqual(added[1:], [f"It begins with this turn: {self.local(10)}  User: build",
+                                     f"It ends with this turn: {self.local(20)}  User: docs"])
+        one = self.add("Docs alone", "--from", self.local(20), "--to", self.local(20))
+        since = self.run_command("add", "--from", self.local(30.5), "Release").stdout.splitlines()
+        self.assertEqual(since[1:], [f"It begins with this turn: {self.local(30)}  User: release"])
+        for id, expected in ((added[0].split()[2], ["build", "docs"]), (one, ["docs"]),
+                             (since[0].split()[2], ["release", "pointers please"])):
+            with self.subTest(expected):
+                conversation = self.run_command("read", id).stdout.split("\n\n", 1)[1]
+                self.assertEqual(re.findall("^User: (.*)$", conversation, re.M), expected)
+        self.assertIn(f"    pointer {one}, from {self.local(20)}: Docs alone\n", self.run_command("turns").stdout)
+
+    def test_from_takes_the_first_turn_of_its_minute(self):
+        minute = START.replace(second=0, microsecond=0)
+        self.write_transcript([{**said("user", text), "timestamp": (minute + timedelta(seconds=s)).isoformat()}
+                               for s, text in ((0, "first"), (100.9, "second"), (110, "third"), (400, "fourth"))])
+        for given, expected in (
+            ((60, "%H:%M"), "second"), ((100, "%H:%M:%S"), "second"), ((101, "%H:%M:%S"), "second"),
+            ((110, "%H:%M:%S"), "third"), ((300, "%H:%M"), "third"),
+        ):
+            seconds, form = given
+            time = f"{(minute + timedelta(seconds=seconds)).astimezone():%Y-%m-%d {form}}"
+            with self.subTest(time, expected=expected):
+                added = self.run_command("add", "note", "--from", time).stdout
+                self.assertTrue(added.endswith(f"  User: {expected}\n"), added)
+
+    def test_to_takes_the_turn_that_was_going_on(self):
         minute = START.replace(second=0, microsecond=0)
         self.write_transcript([{**said("user", text), "timestamp": (minute + timedelta(seconds=s)).isoformat()}
                                for s, text in ((0, "first"), (100.9, "second"), (110, "third"), (400, "fourth"))])
@@ -206,9 +236,9 @@ class PointersTest(unittest.TestCase):
             seconds, form = given
             time = f"{(minute + timedelta(seconds=seconds)).astimezone():%Y-%m-%d {form}}"
             with self.subTest(time, expected=expected):
-                self.assertTrue(self.run_command("add", "note", "--at", time).stdout.endswith(f"  User: {expected}\n"))
+                self.assertTrue(self.run_command("add", "note", "--to", time).stdout.endswith(f"  User: {expected}\n"))
 
-    def test_at_when_the_clocks_go_back(self):
+    def test_a_time_when_the_clocks_go_back(self):
         # A time zone made up so that summer time, an hour ahead, ended at noon UTC two days ago.
         change = (datetime.now(timezone.utc) - timedelta(days=2)).replace(hour=12, minute=0, second=0, microsecond=0)
         day = change.timetuple().tm_yday - 1
@@ -223,37 +253,45 @@ class PointersTest(unittest.TestCase):
         for time, text in printed:
             if text != "summer time":
                 with self.subTest(text):
-                    self.assertTrue(self.run_command("add", "note", "--at", time).stdout.endswith(f"  User: {text}\n"))
+                    self.assertEqual(self.run_command("add", "note", "--from", time, "--to", time).stdout.count(
+                        f"  User: {text}\n"), 2)
 
     def test_the_current_minute_is_not_in_the_future(self):
         self.write_turns((0, "only"))
-        pointer = self.add("note", "--at", f"{datetime.now():%Y-%m-%d %H:%M}")
+        pointer = self.add("note", "--to", f"{datetime.now():%Y-%m-%d %H:%M}")
         [stored] = [json.loads(line) for line in (self.pointers / f"{SESSION}.jsonl").read_text().split("\n") if line]
         self.assertEqual(stored["id"], pointer)
         self.assertLessEqual(datetime.fromisoformat(stored["time"]), datetime.now().astimezone())
 
-    def test_at_refuses_a_time_it_cannot_point_to(self):
+    def test_add_refuses_a_time_it_cannot_point_to(self):
         self.write_turns((-60 * 24 * 40, "long ago"), (0, "today"))
         day = 60 * 24
         for time, message in (
-            ("yesterday", "--at takes a time such as"),
-            ("2026-03-14", "--at takes a time such as"),
+            ("yesterday", "--to takes a time such as"),
+            ("2026-03-14", "--to takes a time such as"),
             (self.local(3 * day), "is still to come"),
             (self.local(-31 * day), "is too long ago, since a pointer is listed for 30 days"),
         ):
             with self.subTest(time):
-                self.assertIn(message, self.run_command("add", "note", "--at", time, ok=False).stderr)
-        self.write_turns((0, "today"))
-        self.assertIn("this session began after",
-                      self.run_command("add", "note", "--at", self.local(-5), ok=False).stderr)
+                self.assertIn(message, self.run_command("add", "note", "--to", time, ok=False).stderr)
+        self.write_turns((0, "today"), (10, "later"))
+        for options, message in (
+            (("--from", "yesterday"), "--from takes a time such as"),
+            (("--from", self.local(3 * day)), "is still to come"),
+            (("--from", self.local(10), "--to", self.local(0)), "comes after --to"),
+            (("--from", self.local(-5)), "this session began after"),
+            (("--to", self.local(-5)), "this session began after"),
+        ):
+            with self.subTest(options):
+                self.assertIn(message, self.run_command("add", "note", *options, ok=False).stderr)
         self.write_transcript([{"kind": "message", "body": "hello"}])
         self.assertIn("transcript format may have changed",
-                      self.run_command("add", "note", "--at", self.local(0), ok=False).stderr)
+                      self.run_command("add", "note", "--to", self.local(0), ok=False).stderr)
         self.assertFalse(self.pointers.exists())
 
     def test_turns_shows_where_the_pointers_are(self):
         self.write_turns((0, "design\nthis"), (10, "x" * 200), (20, "docs"))
-        first, last = self.add("Designed", "--at", self.local(0)), self.add("y" * 130)
+        first, last = self.add("Designed", "--to", self.local(0)), self.add("y" * 130)
         self.assertEqual(self.run_command("turns").stdout.splitlines(), [
             f"{self.local(0)}  User: design this",
             f"    pointer {first}: Designed",

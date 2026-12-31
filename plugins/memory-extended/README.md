@@ -72,18 +72,18 @@ session-pointers read <id>    # the conversation that it covers
 
 The line is a label of up to 140 characters. It isn't a hand-off: a status or a next step is soon out of date, and the transcript has it.
 
-A pointer covers the conversation since the session's previous one. It's to where the session is now, unless you give a time, so it can also mark work from earlier in the session. Claude sets pointers on its own, and you can ask for them, as in "5% until compaction, set pointers now":
+A pointer covers the conversation since the session's previous one, unless you say where it begins, where it ends, or both. So it can also mark a single exchange, or work from earlier in the session. Claude sets pointers on its own, and you can ask for them, as in "5% until compaction, set pointers now":
 
 ```
 session-pointers turns        # when each turn of this session began, and where its pointers are
-session-pointers add --at "2026-03-14 15:09" "Auth: what we tried before the new client"
+session-pointers add --from "2026-03-14 14:20" --to "2026-03-14 15:09" "Auth: what we tried before the new client"
 ```
 
 This works for the session you are in. After `/clear` you are in another one.
 
 The list has the 30 newest pointers from the last 30 days, and leaves out those whose transcript Claude Code has deleted. To drop one sooner, delete its line in `session-pointers/`. `read` adds a line there too, so that the [browse page](#browse) can say how often a pointer was followed. A project is a git repo with its worktrees, or a directory outside one.
 
-`read`, `turns` and `--at` depend on Claude Code's transcript format, which can change in any release. When they find no conversation they say so and name the transcript file. `add` without `--at` works either way.
+`read`, `turns`, `--from` and `--to` depend on Claude Code's transcript format, which can change in any release. When they find no conversation they say so and name the transcript file. `add` without a time works either way.
 
 ## People and orgs
 
