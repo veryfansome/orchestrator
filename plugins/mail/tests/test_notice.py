@@ -81,7 +81,8 @@ class NoticeTest(HookTest):
         for inside, outside, kind in (
                 ({"checked": 5.9}, {"checked": 6.1}, "late you"),
                 ({"judging": {"waiting": 2, "since": 5.9}}, {"judging": {"waiting": 2, "since": 6.1}}, "judging"),
-                ({"judging": {"given_up": 2}}, {"judging": {"given_up": 3}}, "given up")):
+                ({"judging": {"given_up": 2}}, {"judging": {"given_up": 3}}, "given up"),
+                ({"unsaid": 19}, {"unsaid": 20}, "unsaid you")):
             with self.subTest(kind):
                 self.says(**inside)
                 self.assertEqual(self.kinds(), [])
@@ -104,6 +105,9 @@ class NoticeTest(HookTest):
                          r"answer\)\.$")
         self.says(judging={"given_up": 5})
         self.assertIn("Mail: 5 messages couldn't be judged or moved in the last day.", self.line())
+        self.says(unsaid=20)
+        self.assertEqual(self.line(), "Mail: the mail server of you no longer says whether senders are genuine, so most "
+                         'attachments stay closed. "inbox check" says more.')
 
     def test_when_the_job_was_never_started(self):
         config = json.loads((self.store / "config.json").read_text())

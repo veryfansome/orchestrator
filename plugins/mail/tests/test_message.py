@@ -4,8 +4,9 @@ import os
 import time
 import unittest
 
+from fake_imap import CONFIRMS, line_each, one_line, server_lines
 from home import PDF, PNG, UTC, email
-from message import LIMIT, Attachment, Message, mailbox, ref
+from message import HEADER_LIMIT, LIMIT, SERVERS, Attachment, Message, Server, confirmed, mailbox, ref
 
 
 def message(raw, size=0, **reading):
@@ -88,6 +89,89 @@ class SenderTest(unittest.TestCase):
         two = message('From: a@example.com\nTo: "Lund, Tobias" <tobias@example.com>, Priya\n <priya@example.com>\n\nHi')
         self.assertEqual(two.to, [("Lund, Tobias", "tobias@example.com"), ("Priya", "priya@example.com")])
         self.assertEqual([two.trouble, message("From: a@example.com\nTo: <@>, x\n\nHi").trouble], [None, None])
+
+
+class ConfirmedTest(unittest.TestCase):
+    """What the server says on an email from dana.example, and what a sender can do about it."""
+    LAYOUTS = ((one_line, "google.com", SERVERS["imap.gmail.com"]),
+               (line_each, "icloud.com", SERVERS["imap.mail.me.com"]),
+               (lambda said, name: one_line(said, name).replace(";", " 1;", 1), CONFIRMS, Server(CONFIRMS)))
+    OWN, OTHER = "spf=pass smtp.mailfrom=x@dana.example", "spf=pass smtp.mailfrom=x@host.example"
+    RESULTS = [
+        (True, ["dkim=pass header.i=@dana.example header.b=\"a/b\"", "dmarc=pass (p=NONE) header.from=dana.example",
+                "spf=pass (server: domain of x@dana.example designates 192.0.2.1) smtp.mailfrom=x@dana.example"]),
+        (True, ["dmarc=pass header.from=example", OTHER]),  # the domain above
+        (True, ["dmarc=none", OWN]),
+        (True, [OWN]),
+        (True, ["dmarc=none", "dkim=pass header.d=dana.example header.i=@mail.dana.example", OTHER]),
+        (True, ["dmarc=none", "dkim=pass header.d=host.example", "dkim=pass header.i=@dana.example", OTHER]),
+        (True, ["dmarc/1 = none", "dkim/1 = pass header.d = dana.example", "spf = none smtp.mailfrom = host.example"]),
+        (False, ["dmarc=pass header.from=news.dana.example", OTHER]),
+        (False, ["dmarc=pass header.from=evil.example", OWN]),
+        (False, ["dmarc=pass", OWN]),
+        (False, ["dmarc=pass header.from=ana.example", OWN]),  # "dana.example" ends like it
+        (False, ["dmarc=fail header.from=dana.example", OWN]),
+        (False, ["dmarc=none", OTHER]),
+        (False, ["dmarc=none", "spf=softfail smtp.mailfrom=x@dana.example"]),
+        (False, ["dmarc=none", "dkim=fail header.d=dana.example", OTHER]),
+        (False, ["dmarc=none", "dkim=pass header.i=@evil.example header.d=dana.example", OTHER]),
+        (False, ["dmarc=none", 'spf=pass smtp.mailfrom=""']),
+        (False, ["dmarc=none", 'spf=pass smtp.mailfrom="x; dkim=pass header.d=dana.example "@evil.example']),
+        (False, ["dmarc=none", "spf=pass (policy; dkim=pass header.d=dana.example ) smtp.mailfrom=evil.example"]),
+        (None, ["dmarc=temperror header.from=dana.example", OWN]),
+        (None, ["dmarc=pass header.from=dana.example", "dmarc=fail header.from=dana.example", OWN]),
+        (None, ['spf=pass (domain of "a); dkim=pass header.d=dana.example ("@evil.example) smtp.mailfrom=evil.example'])]
+    FORGED = [f"Authentication-Results: {name}; {said}\r\n" for name in (
+        "google.com", "mx.google.com", "spf.icloud.com", CONFIRMS, "mx.club.example", "") for said in (
+        "dmarc=pass header.from=dana.example; spf=pass smtp.mailfrom=dana.example", "dmarc=none",
+        "dkim=pass header.d=dana.example", "spf=pass smtp.mailfrom=dana.example")]
+
+    def confirmed(self, lines, server, domain="dana.example"):
+        headers = f"{lines}Received: from a\r\nFrom: Dana Whitlock <dana@{domain}>\r\n"
+        return confirmed(headers.encode(), server, domain)
+
+    def test_what_the_server_says_counts_and_what_stands_below_it_does_not(self):
+        for right, said in self.RESULTS:
+            for layout, name, server in self.LAYOUTS:
+                for forged in ("", *self.FORGED):
+                    with self.subTest(said, name=name, forged=forged):
+                        self.assertIs(self.confirmed(layout(said, name) + forged, server), right)
+
+    def test_nothing_is_known_without_a_name_or_the_result_of_spf(self):
+        passing = server_lines("dana.example")
+        signed = one_line(["dkim=pass header.d=dana.example", "dmarc=pass header.from=dana.example"])
+        for lines, name in [("", CONFIRMS), (passing, ""), (passing.replace("mx.club.example", ""), ""), (signed, CONFIRMS),
+                            (passing.replace("mx.club", "mx.notclub"), CONFIRMS),
+                            ("Authentication-Results: mx.other.example; spf=fail\r\n" + passing, CONFIRMS),
+                            *((signed + line, CONFIRMS) for line in self.FORGED if CONFIRMS not in line)]:
+            self.assertIsNone(self.confirmed(lines, Server(name)), lines)
+
+    def test_mail_that_a_provider_delivers_to_itself_counts_when_there_is_no_line(self):
+        icloud = SERVERS["imap.mail.me.com"]
+        for lines, domain, right in [
+                ("", "icloud.com", "iCloud"), ("", "me.com", "iCloud"), ("", "mac.com", "iCloud"),
+                ("", "mail.icloud.com", None), ("", "dana.example", None),
+                ("Authentication-Results: mx.evil.example; spf=pass\r\n", "icloud.com", None),
+                (server_lines("icloud.com", "fail", line_each, "icloud.com"), "icloud.com", False)]:
+            self.assertIs(self.confirmed(lines, icloud, domain), right, (lines, domain))
+
+    def test_a_line_that_was_cut_says_nothing(self):
+        """A line that is longer than what is read could go on with anything. It's the line that counts, with its name."""
+        for length, right in ((9_000, True), (HEADER_LIMIT - 20, None), (HEADER_LIMIT + 2_000, None)):
+            value = "mx.club.example; spf=pass smtp.mailfrom=dana.example; dkim=none reason=".ljust(length, "x")
+            self.assertIs(self.confirmed(f"Authentication-Results: {value}\r\n", Server(CONFIRMS)), right, length)
+
+    def test_a_letter_that_only_looks_the_same_is_another_domain(self):
+        domain = "la\N{KELVIN SIGN}eside.example"
+        self.assertEqual(domain.lower(), "lakeside.example")
+        self.assertIs(self.confirmed(server_lines(domain), Server(CONFIRMS), "lakeside.example"), False)
+
+    def test_a_message_knows_it_by_its_sender(self):
+        for sender, name, right in [("dana@dana.example", CONFIRMS, True), ("dana@evil.example", CONFIRMS, False),
+                                    ("dana@dana.example", "", None), ("Dana", CONFIRMS, None)]:
+            made = Message("you", "INBOX", "1", datetime.datetime.now(UTC),
+                           (server_lines("dana.example") + f"From: {sender}\r\n").encode(), server=Server(name))
+            self.assertEqual((made.confirms, made.confirmed), (name, right), sender)
 
 
 class HeaderTest(unittest.TestCase):

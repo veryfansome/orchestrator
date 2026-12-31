@@ -1,19 +1,21 @@
 """log.jsonl: what was done with each message and why, by the rules or by a command, and what was undone.
 
-A message's first line says who sent it and what was decided. Later lines with the same id add to it, and one with a
-`rule` in it is a new decision. A line that can't be read is skipped, and one can have keys that this version doesn't
-know.
+A message's first line says who sent it and what was decided, and has the names of its attachments when the sender is
+confirmed. Later lines with the same id add to it, and one with a `rule` in it is a new decision. A line that can't be
+read is skipped, and one can have keys that this version doesn't know.
 """
 import json
 import os
 
 import store
 from imap import INBOX
+from judge import Files
 from message import ref
 from sweep import BY_COMMAND, FILTER, FLAG, KEEP, NOT_JUDGED, PUT_BACK, SUSPICIOUS, UNDONE, WAITING
 
 FILE = "log.jsonl"
 TRIES = 3  # how often a message can fail before it's left as it is
+NAMED, LETTERS = 10, 100  # how many attachments are named, and how much of each name
 DAYS = 30  # how far back `inbox log`, `inbox status` and the notice on suspicious mail look
 DECISION = ("rule", "outcome", "folder", "why", "tries", "until", "down")  # written together, those that are None too
 
@@ -23,21 +25,21 @@ class Entry:
     values: `at` is the time of the last line, and `folder` where the message was to go. `decided` is the outcome
     of the last decision, whatever became of the message afterwards, and `judged` whether that came with a reason: a
     move that has one was decided by Claude. `moved_at` is when the move was confirmed, or None. `source` is the folder
-    it was in, `flag` whether a command set its flag (True) or took it off (False), and `list` the list of `inbox apply`
-    that it was decided for."""
+    it was in, `flag` whether a command set its flag (True) or took it off (False), `list` the list of `inbox apply`
+    that it was decided for, and `files` a `judge.Files` or None. Older lines don't have each of these."""
 
     def __init__(self):
         self.lines, self.values = [], {}
 
     def add(self, line):
         # A decision starts anew. Otherwise a message that is moved once more would count as moved before it is.
-        anew = dict.fromkeys(("moved", "source", "flag", "list")) if "rule" in line else {}
+        anew = dict.fromkeys(("moved", "source", "flag", "list", "files")) if "rule" in line else {}
         values = {**self.values, **anew, **line}
         found = {name: values[name] for name in ("id", "account", "key", "name", "subject", *DECISION)}
         found.update(sender=values["from"], received=store.when(values["received"]), at=store.when(line["at"]),
                      until=store.when(values["until"]) if values["until"] else None, tries=int(values["tries"]),
                      moved=bool(values.get("moved")), source=values.get("source") or INBOX, flag=values.get("flag"),
-                     list=values.get("list"))
+                     list=values.get("list"), files=Files(*values["files"]) if values.get("files") else None)
         if "rule" in line:
             found.update(decided=line["outcome"], judged=bool(line.get("why")), moved_at=None)
         if line.get("moved"):
@@ -135,6 +137,8 @@ class Log:
         first = {} if entry else {
             "account": message.account, "key": message.key, "received": store.written(message.received),
             "from": message.sender, "name": message.name, "subject": message.subject}
+        if first and message.confirmed and message.attachments:  # or a stranger could say what someone usually sends
+            first["attachments"] = [one.name[:LETTERS] for one in message.attachments[:NAMED]]
         until = decision["until"] and store.written(decision["until"])
         return self.write({"id": entry.id if entry else max(self.entries, default=0) + 1, **first, **decision,
                            "until": until})

@@ -58,8 +58,10 @@ def config():
         with open(path("config.json"), encoding="utf-8") as f:
             found = json.load(f)
         accounts = found.setdefault("accounts", [])
+        servers = [account["confirms"] for account in accounts if "confirms" in account]
         fine = isinstance(found.setdefault("model", MODEL), str) and all(
-            isinstance(account[key], str) for account in accounts for key in ("name", "address", "host"))
+            isinstance(account[key], str) for account in accounts for key in ("name", "address", "host")) and all(
+            isinstance(name, str) and name.strip() for name in servers)
         for account in accounts:
             started(account)
     except FileNotFoundError:
@@ -68,8 +70,8 @@ def config():
         raise Trouble(f"{path('config.json')} can't be read ({type(e).__name__}: {e}). Fix it, or delete it and run "
                       "mail-init again") from None
     if not fine:
-        raise Trouble(f"{path('config.json')} has a value that isn't text. Fix it, or delete it and run "
-                      "mail-init again")
+        raise Trouble(f"{path('config.json')} has a value that isn't text, or an empty one. Fix it, or delete it and "
+                      "run mail-init again")
     return found
 
 
@@ -115,8 +117,8 @@ def locked(wait):
 
 def state():
     """How the last checks went, and which emails are in "Suspicious": {"accounts": {<name>: {"tried", "checked",
-    "error", "refused"}}, "judging": {...}, "suspicious": [...]}. One that can't be read counts as empty, since each run
-    writes it again."""
+    "error", "refused", "unsaid"}}, "judging": {...}, "suspicious": [...]}. One that can't be read counts as empty,
+    since each run writes it again."""
     try:
         with open(path("state.json"), encoding="utf-8") as f:
             found = json.load(f)

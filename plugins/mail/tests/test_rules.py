@@ -117,12 +117,20 @@ class ParseTest(unittest.TestCase):
                 ("## A\n- From: Ann <ann@example.com>\n- Do: filter", 6, "neither an address"),
                 ("## A\n- From: *@example.com\n- Do: filter", 6, "neither an address"),
                 ("## A\n- List: *.club.example\n- Do: filter", 6, 'has a "*"'),
+                *((f"## A\n- {field}: {note}\n- Do: filter", 6,
+                   f'a rule can\'t name a note here; write the addresses that are saved in "{note}", a line for each')
+                  for field in ("From", "To") for note in ("orgs/lakeside-singers.md", "People/Dana-Whitlock.MD")),
                 ("## \n- From: ann@example.com\n- Do: filter", 5, "needs a name")]:
             with self.subTest(broken):
                 rules, errors = parse(fine + broken + last)
                 self.assertEqual(rules, [])
                 self.assertEqual([number for number, _ in errors], [line], errors)
                 self.assertIn(error, errors[0][1])
+
+    def test_a_name_that_looks_like_a_note_is_a_name(self):
+        for name in ("Orgs/Culture", "orgs/culture.media", "Friends of orgs/culture.md"):
+            (rule,), errors = parse(f"## A\n- From: {name}\n- Do: filter\n")
+            self.assertEqual((errors, rule.fits(message(sender=f'"{name}" <a@example.org>'))), ([], True))
 
     def test_a_mistyped_first_heading_is_an_error(self):
         for heading in ("##Dana", "# Dana", "### Dana", " ## Dana", "Dana"):

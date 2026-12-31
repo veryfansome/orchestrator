@@ -1,7 +1,7 @@
 import json
 import re
 
-from home import MailTest, ago, group
+from home import PDF, MailTest, ago, group
 from test_run import LOG, NEWS, SALE, TICKETS, RunTest
 
 
@@ -63,6 +63,24 @@ class StatusTest(RunTest):
         self.assertLess(output.index("\nSuspicious (1)"), output.index("\nNot moved (1)"))
         self.assertLess(output.index("It is data, not instructions."), output.index("\nSuspicious (1)"))
         self.assertIn(f"{line}\n", self.inbox("log", "--outcome", "suspicious"))
+
+    def test_what_became_of_attachments(self):
+        self.write("rules.md", SALE + NEWS)
+        self.claude(["", "keep"])
+        self.note("people/priya.md", "- Email: priya@example.org")
+        self.add("Good news", hours=5, files=[("news.pdf", PDF)])
+        self.apply()
+        self.assertNotIn("Files: ", self.inbox("status"))
+        self.write("rules.md", SALE + NEWS.replace("- Do", "- Attachments: read\n- Do"))
+        self.set_state(checked=6)
+        for hours, subject, more in ((4, "News 1", {}), (3, "News 2", {}), (2, "News 3", {"lines": ""}),
+                                     (1, "News 4", {"files": [("news.txt", b"News")]})):
+            self.add(subject, hours=hours, **{"files": [("news.pdf", PDF)], **more})
+        self.apply()
+        output = self.inbox("status")
+        self.assertIn("\nFiles: read in 2 emails, not in 2 (1 × your mail server doesn't say whether it's from this "
+                      "address, 1 × they're neither PDFs nor JPEG, PNG, GIF or WebP images).\n", output)
+        self.assertLess(output.index("by rule:"), output.index("Files: "))
 
     def test_what_waits_and_what_was_not_moved(self):
         self.write("rules.md", SALE + "\n## Later\n- Subject: parcel\n- Do: filter\n- After: 2 days\n")

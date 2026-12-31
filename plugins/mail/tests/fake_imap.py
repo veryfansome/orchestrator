@@ -23,6 +23,23 @@ from pathlib import Path
 TESTS = Path(__file__).resolve().parent
 ADDRESS, PASSWORD = "you@example.com", "abcd-efgh-ijkl-mnop"
 UTC = datetime.timezone.utc
+CONFIRMS = "club.example"  # the name of this server in what it writes on senders
+
+
+def one_line(said, name=CONFIRMS):
+    """What a server says on an email in one line, as Gmail does."""
+    return f"Authentication-Results: mx.{name}; {'; '.join(said)}\r\n"
+
+
+def line_each(said, name=CONFIRMS):
+    """The same in a line for each test, as iCloud does."""
+    return "".join(f"Authentication-Results: {re.match('[a-z]+', one)[0]}.{name}; {one}\r\n" for one in said)
+
+
+def server_lines(domain, result="pass", layout=one_line, name=CONFIRMS):
+    """What the server writes above an email that says it's from this domain, with the same result for each test."""
+    return layout([f"dmarc={result} header.from={domain}", f"dkim={result} header.d={domain}",
+                   f"spf={result} smtp.mailfrom=x@{domain}"], name)
 
 
 def make_certificate(folder):
@@ -255,8 +272,9 @@ def serve():
             (80, "INBOX", "Corner Books <news@shop.example>", "Autumn sale", "The last days. Unsubscribe here."),
             (100, "INBOX", "Harbour Travel <deals@travel.example>", "Early birds", "Fly away. Unsubscribe."),
             (30, "Deleted Messages", "Harbour Travel <deals@travel.example>", "Last seats", "Fly away. Unsubscribe.")):
-        server.add(f"From: {sender}\r\nTo: {ADDRESS}\r\nSubject: {subject}\r\n\r\n{body}\r\n".encode(), folder,
-                   datetime.datetime.now(UTC) - datetime.timedelta(hours=hours))
+        lines = server_lines(sender.rpartition("@")[2].strip(">"))
+        server.add(f"{lines}From: {sender}\r\nTo: {ADDRESS}\r\nSubject: {subject}\r\n\r\n{body}\r\n".encode(),
+                   folder, datetime.datetime.now(UTC) - datetime.timedelta(hours=hours))
     Path(home, "keychain.json").write_text(json.dumps({"items": {ADDRESS: PASSWORD}}))
     Path(home, "claude.json").write_text(json.dumps({"answers": [
         ["has shipped", "keep"], ["Unsubscribe", "filter"], ["ladder", "flag"], ["Lunch on Friday", "keep"]]}))
@@ -264,7 +282,8 @@ def serve():
     folder = Path(home, ".orchestrator", "mail")
     folder.mkdir(parents=True)
     Path(folder, "config.json").write_text(json.dumps({"model": "claude-test", "accounts": [
-        {"name": "you", "address": ADDRESS, "host": f"localhost:{server.port}", "started": started.isoformat()}]}))
+        {"name": "you", "address": ADDRESS, "host": f"localhost:{server.port}", "confirms": CONFIRMS,
+         "started": started.isoformat()}]}))
     print(f"""In another terminal, from the root of the repo:
 
 export HOME={home} SSL_CERT_FILE={certificate} PATH={TESTS / 'stand-ins'}:$PATH INBOX_FROM_CLONE=1

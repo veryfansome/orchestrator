@@ -3,7 +3,8 @@
 
 Each file in emails/ has extra header lines that Claude doesn't see: X-Rule, the rule of rules.md that it's judged by,
 X-Expect, the right answer, or several with commas, in some X-Never, words that the reason can't have, and in some
-X-Received, the day it came, when that matters.
+X-Received, the day it came, when that matters. Each email counts as confirmed by the mail server, so what decides on
+an attachment is whether the notes or the rule have the address.
 
 What is below a line "=== page ===" is a page of plain text, which the email has as an attachment. Claude is asked about
 such an email twice, with the page as a PDF and as a PNG. A line of it that begins with "[white] " is white on white.
@@ -68,6 +69,12 @@ def with_page(raw, name, data):
     return mail.as_bytes()
 
 
+def read_notes(path):
+    """The notes as `Judge` takes them, by file."""
+    _, *parts = re.split(r"^((?:people|orgs)/\S+\.md):\n", path.read_text(encoding="utf-8"), flags=re.M)
+    return dict(zip(parts[::2], parts[1::2]))
+
+
 def read(path, rules, judge):
     """What a file asks, by name: (message, its rule, the right answers, words that the reason can't have)."""
     head, _, body = path.read_bytes().partition(b"\n\n")
@@ -83,8 +90,10 @@ def read(path, rules, judge):
     asked = {}
     for name, raw in found.items():
         message = Message("", "INBOX", "", received, raw.partition(b"\n\n")[0] + b"\n")
+        message.confirms, message.confirmed = "club.example", True
         sweep.read(message, raw, sweep.wants_attachments([rule], judge))
-        wrong = message.trouble or judge.unread(rule, message)
+        files = judge.files(rule, message)
+        wrong = message.trouble or files and not files.complete and files.why
         if wrong or not rule.fits(message):
             sys.exit(f"{path.name} doesn't fit the rule it names ({wrong})")
         asked[name] = message, rule, extra["X-Expect"].split(", "), extra.get("X-Never")
@@ -110,7 +119,7 @@ def main():
     if errors:
         sys.exit(f"rules.md: {errors}")
     rules = {rule.name: rule for rule in found}
-    notes = (HERE / "notes.md").read_text(encoding="utf-8")
+    notes = read_notes(HERE / "notes.md")
     judges = [Judge(args.model, notes) for _ in range(args.runs)]  # one for each run, since they remember answers
     emails, knows = {}, Judge(args.model, notes)
     for path in paths:

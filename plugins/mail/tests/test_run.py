@@ -2,8 +2,12 @@ import datetime
 import fcntl
 import json
 import time
+import types
 
+from fake_imap import server_lines
 from home import PASSWORD, PDF, MailTest, ago, email
+import run
+from message import SERVERS
 
 SALE = "## Sale\n- Subject: sale\n- Do: filter\n"
 TICKETS = "\n## Choir\n- Subject: your tickets\n- Do: keep\n- Folder: Tickets\n"
@@ -62,7 +66,8 @@ class MoveTest(RunTest):
         first, moved = self.logged()["Winter sale"]
         self.assertEqual({name: value for name, value in first.items() if name not in ("key", "at", "received")}, {
             "id": 1, "account": "you", "from": "priya@example.org", "name": "Priya Natarajan", "subject": "Winter sale",
-            "rule": "Sale", "outcome": "filter", "folder": "Filtered", "why": "", "tries": 0, "until": None, "down": False})
+            "rule": "Sale", "outcome": "filter", "folder": "Filtered", "why": "", "tries": 0, "until": None, "down": False,
+            "files": None})
         self.assertEqual({**moved, "at": None}, {"id": 1, "at": None, "moved": True})
         for subject, expected in (("Your tickets", ("Choir", "keep", "Tickets", True)), ("Hello", (None, "keep", None, None))):
             last = self.last(subject)
@@ -664,20 +669,6 @@ class PolicyTest(RunTest):
         self.apply()
         self.assertEqual((self.there(), len(self.questions())), ([], 3))
 
-    def test_a_rule_that_goes_by_attachments(self):
-        self.write("rules.md", NEWS.lstrip().replace("- Do", "- Attachments: read\n- Do"))
-        self.note("people/priya.md", "- Email: priya@example.org")
-        self.claude(["", "filter"], why="as told")
-        self.add("Good news", hours=2, files=[("news.pdf", PDF)])
-        self.add("Odd news", hours=1, files=[("news.pdf", PDF)], sender="Priya Natarajan <priya@evil.example>")
-        self.apply()
-        self.assertEqual((self.there(), self.there("Filtered")), (["Odd news"], ["Good news"]))
-        self.assertEqual([len(call["files"]) for call in self.asked()], [1, 0])
-        good, odd = self.last("Good news"), self.last("Odd news")
-        self.assertEqual((good["outcome"], good["why"]), ("filter", "as told"))
-        self.assertEqual((odd["outcome"], odd["why"]),
-                         ("unsure", "an attachment wasn't read: the sender's address isn't in your notes"))
-
     def test_without_a_policy_claude_is_not_asked(self):
         self.write("rules.md", SALE + TICKETS)
         self.claude(["", "exit"])
@@ -685,6 +676,142 @@ class PolicyTest(RunTest):
         self.apply()
         self.assertIn("Judge: not asked, since no rule has a policy\nRules: 2, 0 of them with a policy\n", self.inbox("check"))
         self.assertEqual(self.recorded("claude.jsonl"), [])
+
+
+class AttachmentTest(RunTest):
+    """A rule that goes by attachments, with a note on Priya."""
+
+    def setUp(self):
+        super().setUp()
+        self.write("rules.md", NEWS.lstrip().replace("- Do", "- Attachments: read\n- Do"))
+        self.note("people/priya.md", "- Email: priya@example.org")
+        self.claude(["", "filter"], why="as told")
+
+    def test_what_opens_a_file_and_what_the_log_says_of_it(self):
+        forged = server_lines("example.org", "fail")
+        for hours, subject, more in [
+                (5, "Good news", {}), (4, "Odd news", {"sender": "Priya Natarajan <priya@evil.example>"}),
+                (3, "Forged news", {"lines": forged + server_lines("example.org")}), (2, "Bare news", {"lines": ""})]:
+            self.add(subject, hours=hours, files=[("news.pdf", PDF)], **more)
+        self.add("Large news", hours=1.5)
+        self.server.folders["INBOX"][-1]["size"] = 6 * 1024 ** 2
+        self.add("Plain news")
+        self.apply()
+        self.assertEqual((self.there(), self.there("Filtered")),
+                         (["Odd news", "Forged news", "Bare news", "Large news"], ["Good news", "Plain news"]))
+        self.assertEqual([len(call["files"]) for call in self.asked()], [1, 0, 0, 0, 0, 0])
+        for subject, outcome, why, files, names, said in [
+                ("Good news", "filter", "as told", [1, 1], ["news.pdf"],
+                 "your mail server confirmed the address, and it is saved in people/priya.md"),
+                ("Odd news", "unsure", "", [0, 1], ["news.pdf"], "the address isn't in your notes or in the rule [News]"),
+                ("Forged news", "unsure", "", [0, 1], None,
+                 "your mail server couldn't confirm that it's from this address"),
+                ("Bare news", "unsure", "", [0, 1], None, "your mail server doesn't say whether it's from this address"),
+                ("Large news", "unsure", "", [0, 0], None, "the email is larger than 5 MB")]:
+            with self.subTest(subject):
+                first = self.logged()[subject][0]
+                self.assertEqual((first["outcome"], first["why"], first["files"], first.get("attachments")),
+                                 (outcome, why, [*files, said], names))
+                shown = next(line for line in self.inbox("log").split("\n") if f'"{subject}"' in line)
+                began = f"{files[0]} of 1 files read" if files[1] else "files not read"
+                self.assertTrue(shown.endswith(f"  ({began}: {said})"), shown)
+        plain = self.logged()["Plain news"][0]
+        self.assertEqual((plain["files"], "attachments" in plain), (None, False))
+
+    def test_the_names_in_the_log_are_limited(self):
+        self.add("Good news", files=[("x" * 5_000 + ".pdf", PDF)] + [(f"{number}.pdf", PDF) for number in range(11)])
+        self.apply()
+        first = self.logged()["Good news"][0]
+        self.assertEqual(first["attachments"], ["x" * 100, *(f"{number}.pdf" for number in range(9))])
+        self.assertEqual(first["files"][:2], [12, 12])
+
+    def test_a_run_that_was_killed_leaves_one_decision(self):
+        self.add("Good news", files=[("news.pdf", PDF)])
+        self.killed_at("COPY", "run")
+        self.apply()
+        first, moved = self.logged()["Good news"]
+        self.assertEqual((first["files"][:2], moved.get("moved"), "rule" in moved), ([1, 1], True, False))
+        self.assertIn("(1 of 1 files read: ", self.inbox("log"))
+        self.inbox("move", 1, "--to", "trash")  # which is a decision that rests on no file
+        self.assertNotIn("files read", self.inbox("log"))
+
+    def test_a_log_from_before(self):
+        """0.7.1 wrote neither `files` nor `attachments`, and an update reads its lines."""
+        self.add("Good news", files=[("news.pdf", PDF)])
+        self.apply()
+        lines = [{name: value for name, value in line.items() if name not in ("files", "attachments")}
+                 for line in self.recorded(LOG)]
+        self.write("log.jsonl", "".join(json.dumps(line) + "\n" for line in lines))
+        output = self.inbox("log")
+        self.assertIn('"Good news"', output)
+        self.assertNotIn("files", output)
+        self.assertNotIn("can't be read", output + self.inbox("status"))
+        self.assertIn("0 messages decided on", self.apply())
+
+
+class UnsaidTest(RunTest):
+    """How many new emails in a row came without a word of the server on their sender."""
+    READING = "## News\n- Subject: news\n- Attachments: read\n- Do: flag\n\nNewsletters.\n"
+
+    def setUp(self):
+        super().setUp()
+        self.write("rules.md", self.READING)
+
+    def after(self, *lines, **parts):
+        """Handle one new email for each of these, and give the number."""
+        for one in lines:
+            self.number = getattr(self, "number", 0) + 1
+            self.add(f"Email {self.number}", hours=0.01 - self.number / 10_000, lines=one, **parts)
+        self.apply()
+        return self.state()["unsaid"]
+
+    def test_it_counts_those_in_a_row(self):
+        self.assertEqual(self.after(), 0)
+        self.assertEqual(self.after("", ""), 2)
+        self.assertEqual(self.after(""), 3)
+        self.assertEqual(self.after(), 3)
+        for lines in (None, server_lines("example.org", "fail")):
+            self.assertEqual(self.after("", lines, ""), 1)
+
+    def test_what_says_nothing_about_the_server_is_passed_over(self):
+        self.assertEqual(self.after("", ""), 2)
+        self.assertEqual(self.after("", None, sender="ann@example.com"), 2)  # the account's own domain
+        self.assertEqual(self.after("", sender="Ann"), 2)
+
+    def test_what_a_provider_delivers_to_itself_is_passed_over(self):
+        icloud, account = SERVERS["imap.mail.me.com"], {"address": "ann@club.example"}
+        self.assertEqual(len(icloud.own), 3)
+        for domain, counts in (*((own, False) for own in icloud.own), ("club.example", False),
+                               ("lakeside.example", True)):
+            message = types.SimpleNamespace(sender=f"dana@{domain}", domain=domain)
+            self.assertIs(run.from_outside(message, account, icloud), counts, domain)
+        self.assertFalse(run.from_outside(types.SimpleNamespace(sender="", domain=""), account, icloud))
+
+    def test_an_email_that_is_tried_again_counts_once(self):
+        self.write("rules.md", self.READING.replace("email", "news"))
+        self.claude(["", "exit"])
+        self.add("News", lines="")
+        for _ in range(3):
+            self.apply()
+        self.assertEqual((self.state()["unsaid"], self.last("News")["outcome"]), (1, "not judged"))
+
+    def test_without_a_name_or_a_rule_that_needs_it_there_is_nothing_to_count(self):
+        for change in (lambda: self.set_account(confirms=None),
+                       lambda: self.write("rules.md", self.READING.replace("- Attachments: read\n", ""))):
+            self.begin_again()
+            self.write("rules.md", self.READING)
+            self.set_account(confirms="club.example")
+            self.assertEqual(self.after("", ""), 2)
+            change()
+            self.assertEqual(self.after(""), 0)
+
+    def test_a_run_that_fails_keeps_the_number(self):
+        self.assertEqual(self.after("", ""), 2)
+        self.set_state(checked=1)
+        self.server.happens["SEARCH"] = lambda _: "NO not now"
+        self.add("Another", lines="")
+        self.apply(exit=1)
+        self.assertEqual(self.state()["unsaid"], 2)
 
 
 class SuspiciousTest(RunTest):

@@ -21,10 +21,12 @@ class Decision:
     """`rule` is the one that decided, or None, and `folder` where it puts the message, or None for the inbox. `wait` is
     how long the message stays before it goes there. What is suspicious doesn't wait: `After` is for mail that the rule
     files. `asked` says whether a policy was asked about the message, and `down` whether it isn't judged because Claude
-    can't be asked at all."""
+    can't be asked at all. `files` is a `judge.Files`, when a rule that was asked reads attachments and there were
+    some."""
 
-    def __init__(self, outcome, rule=None, why="", asked=False, down=False):
+    def __init__(self, outcome, rule=None, why="", asked=False, down=False, files=None):
         self.outcome, self.rule, self.why, self.asked, self.down = outcome, rule, why, asked, down
+        self.files = files
         self.folder = rule.target(outcome) if rule else None
         self.wait = rule.wait() if self.folder and outcome != SUSPICIOUS else datetime.timedelta(0)
 
@@ -37,14 +39,15 @@ def first_fit(message, rules):
 def wants_attachments(rules, judge):
     """A function that says whether Claude would get the attachments of a message with one of the rules. They're opened
     for nothing else."""
-    return lambda message: any(judge.opens(rule, message) and rule.fits(message) for rule in rules)
+    return lambda message: any(judge.grounds(rule, message)[0] and rule.fits(message) for rule in rules)
 
 
 def decide(message, rules, judge):
     """The first rule that fits decides. Whatever goes wrong stays with this message. When Claude doesn't get an
-    attachment that a rule goes by, its answers to file the message or to leave it become `unsure`. A flag still counts,
-    and so does `suspicious`, since what Claude found is in what it did get."""
-    rule, asked = None, False
+    attachment that a rule goes by, an answer that would file the message becomes `unsure`. One that leaves it in the
+    inbox counts, and so does `suspicious`, since what Claude found is in what it did get. `files` is about the rule
+    that decides, or else about the last one before it that reads them."""
+    rule, asked, files = None, False, None
     try:
         if message.trouble:
             return Decision(NOT_JUDGED, None, message.trouble)
@@ -52,13 +55,16 @@ def decide(message, rules, judge):
             if not rule.fits(message):
                 continue
             if not rule.policy:
-                return Decision(rule.do[0], rule, asked=asked)
-            asked = True
+                return Decision(rule.do[0], rule, asked=asked, files=files)
+            asked, ours = True, judge.files(rule, message)
+            files = ours or files
             answer = judge.ask(rule, message)
             if answer["answer"] != "pass":
-                unread = answer["answer"] not in (FLAG, SUSPICIOUS) and judge.unread(rule, message)
-                return Decision(UNSURE if unread else answer["answer"], rule, unread or answer["why"], asked)
-        return Decision(KEEP, asked=asked)
+                decision = Decision(answer["answer"], rule, answer["why"], asked, files=files)
+                if ours and not ours.complete and decision.folder and decision.outcome != SUSPICIOUS:
+                    return Decision(UNSURE, rule, asked=asked, files=files)
+                return decision
+        return Decision(KEEP, asked=asked, files=files)
     except Down as e:
         return Decision(NOT_JUDGED, rule, str(e), asked, down=True)
     except Failed as e:

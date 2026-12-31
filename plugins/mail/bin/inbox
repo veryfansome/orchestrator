@@ -54,6 +54,7 @@ import download
 import imap
 import job
 import judge
+import notes
 import notice
 import rules
 import run
@@ -65,9 +66,10 @@ import sweep
 import undo
 from imap import INBOX, TRASH
 from log import DAYS
+from message import Server, authentication, confirmed
 from store import Trouble
 from sweep import FILTER, FLAG, KEEP, NOT_JUDGED, SUSPICIOUS, UNSURE
-from words import STRANGERS, clean_reason, counted, line, marks, sender, show, shown
+from words import STRANGERS, clean_reason, counted, files, line, marks, sender, show, show_files, show_others, shown
 
 KEPT = "Answers so far are kept, and a trial without --fresh uses them."
 
@@ -95,6 +97,7 @@ def check(addresses):
                       f"  Can move single messages: {'yes (UIDPLUS)' if 'UIDPLUS' in mailbox.offers else 'no'}\n"
                       f"  Trash: {trash}\n"
                       f"  Offers: {' '.join(mailbox.offers)}")
+                print(f"  Confirms senders: {confirms(mailbox, account)}")
                 mailbox.allow({folder for rule in found for folder in rule.targets()})
         except Trouble as e:
             print(f"{account['name']} ({account['host']}): {clean_reason(e)}")
@@ -111,10 +114,55 @@ def check(addresses):
     return 0 if fine and not problems else 1
 
 
+def confirms(mailbox, account):
+    """What the check of senders can do with this server, by as many of the newest emails as the notice goes by,
+    wherever they were put. When it says something on less than half of them, or the server isn't known, the name is
+    looked for that would do. What goes wrong here is said and no more, or an update that repairs it couldn't be
+    started."""
+    since, known = store.now() - datetime.timedelta(days=DAYS), mailbox.confirms.name
+    try:
+        found = [message for folder in filter(None, download.places(mailbox).values())
+                 for message in mailbox.messages(folder, since)
+                 if run.from_outside(message, account, mailbox.confirms)]
+        newest = sorted(found, key=lambda message: message.received)[-notice.UNSAID:]
+        if known and not newest:
+            return f"no email of the last {DAYS} days to tell by"
+        number, of = sum(message.confirmed is not None for message in newest), counted(len(newest), "email")
+        said = f"on {number} of the newest {of}" if known else "not known of this server, so attachments stay closed"
+        if known and 2 * number >= len(newest):
+            return said
+        if len(newest) < notice.UNSAID or len({message.domain for message in newest}) < 5:
+            return f"{said}. There are too few emails of the last {DAYS} days to tell more"
+        lines = mailbox.authentication(newest)
+    except Trouble as e:
+        return f"that can't be looked at now ({clean_reason(e)})"
+    name, most = named([(said_there, message.domain) for said_there, message in zip(lines, newest)])
+    those = "them" if known else f"the newest {of}"
+    if name:
+        return (f"{said}. {shown(name)} says it on {most} of {those}. If that is your provider's, add "
+                f'"confirms": {shown(name)} to the account in config.json')
+    if most or known and number:  # as when it has just changed its name
+        return f"{said}. No name says it on nine in ten of {those}, so look again after more mail"
+    return f"{said}. It writes no lines on senders that can be used here"
+
+
+def named(seen):
+    """(the name under which the server says something on nine in ten of these emails, on how many), for pairs of the
+    lines on an email and its sender's domain. It's the commonest in the topmost lines or one above it, since a server
+    can write another name for each test and each machine. When none does, it's "" and the most that one came to."""
+    names = collections.Counter(next(authentication(lines), ("", None))[0] for lines, _ in seen)
+    name, most = names.most_common(1)[0][0], 0
+    while "." in name:
+        number = sum(confirmed(lines, Server(name), domain) is not None for lines, domain in seen)
+        if 10 * number >= 9 * len(seen):
+            return name, number
+        name, most = name.partition(".")[2], max(most, number)
+    return "", most
+
+
 def ask_judge(model):
     """Whether Claude answers a question about a made-up email."""
-    notes = judge.notes()
-    asked = judge.Judge(model, notes)
+    asked = judge.Judge(model, notes.read())
     sample = rules.Rule("Newsletters", 1)
     sample.do, sample.policy = (FILTER, KEEP), "Advertising from shops goes. Anything personal stays."
     try:
@@ -122,7 +170,8 @@ def ask_judge(model):
         print(f"Judge: {model} answered in {asked.seconds:.1f} s")
     except judge.Down as e:
         print(f"Judge: {model} can't be asked: {clean_reason(e)}")
-    print(f"Notes: {math.ceil(len(notes.encode()) / 1000)} KB on people and orgs" if notes else "Notes: none")
+    size = math.ceil(len(asked.notes.encode()) / 1000)
+    print(f"Notes: {size} KB on people and orgs" if size else "Notes: none")
     return not asked.down
 
 
@@ -163,7 +212,7 @@ def try_rules(draft, days, fresh, again):
               f"and no errors.\n{job.applied([])}")
         return 0 if fine else 1
 
-    asked = judge.Judge(config["model"], judge.notes(), None if fresh else store.answers(), store.save_answer)
+    asked = judge.Judge(config["model"], notes.read(), None if fresh else store.answers(), store.save_answer)
     either = [rule for found in rule_sets for rule in found]
     mail = recent(config["accounts"], days, again, sweep.wants_attachments(either, asked))
     messages = mail.messages
@@ -209,7 +258,8 @@ def decided(message, decision, before=None):
         shown(decision.why) if decision.why else "", *marks(message),
         "(in the Trash)" if message.folder == TRASH else f'(in "{message.folder}")' if message.folder != INBOX else "",
         f"({end(decision)})" if decision.outcome == KEEP and decision.folder and not before else "",
-        f"(after {decision.rule.after})" if decision.wait else "")
+        f"(after {decision.rule.after})" if decision.wait else "",
+        f"({files(decision.files)})" if decision.files else "")
 
 
 def end(decision):
@@ -220,7 +270,7 @@ def end(decision):
 def show_outcomes(messages, decisions):
     """The costly mistakes come first, and what is as it should be comes last, by sender."""
     print(f"\n{STRANGERS}")
-    groups = collections.defaultdict(list)
+    groups, others = collections.defaultdict(list), []
     for message, decision in zip(messages, decisions):
         if not decision.down:
             groups[group(message, decision)].append((message, decision))
@@ -231,6 +281,8 @@ def show_outcomes(messages, decisions):
     for title in ("In the Trash, and no rule would filter them", "In a folder, as the rules say",
                   "Would stay in the inbox"):
         show(title, by_sender([message for message, _ in groups[title]]), len(groups[title]))
+        others += [(message, decision) for message, decision in groups[title] if decision.files]
+    show_others(others)
 
 
 def group(message, decision):
@@ -265,7 +317,7 @@ def show_changes(messages, decisions, reached):
         "Would now be filtered, and in the Trash", "Would no longer be filtered", "Would now go to a folder",
         "Other changes", "Couldn't be compared")}
     suspicious, now_inbox, now_trash, no_longer, to_folder, other, not_compared = groups.values()
-    unknown = changed = 0
+    unknown, changed, others = 0, 0, []
     for message, (before, after) in zip(messages, decisions):
         if NOT_JUDGED in (before.outcome, after.outcome):
             unknown += 1
@@ -280,6 +332,8 @@ def show_changes(messages, decisions, reached):
              else now_trash if after.outcome == FILTER and message.folder == TRASH
              else to_folder if after.outcome == KEEP and after.folder else other).append(
                  decided(message, after, before))
+        elif after.files:
+            others.append((message, after))
     if unknown:
         print(f"{counted(unknown, 'message')} couldn't be compared, so what the draft does to them isn't known.")
     print(f"\n{STRANGERS}")
@@ -288,6 +342,7 @@ def show_changes(messages, decisions, reached):
     if not changed:
         print("\nNo message would end up differently" + (
             ", of those that could be read and compared." if unknown or not reached else "."))
+    show_others(others)
 
 
 def show_numbers(decisions, days, asked):
@@ -299,6 +354,7 @@ def show_numbers(decisions, days, asked):
     print(f"\n{counted(len(decisions), 'message')} in {counted(days, 'day')}, {len(decisions) / days:.0f} a day: "
           f"{plain:,} by a plain rule, {judged:,} judged ({unsure:,} unsure), {not_judged:,} not judged, "
           f"{len(decisions) - plain - judged - not_judged:,} that no rule reached.")
+    show_files([decision.files for decision in decisions])
     print(f"{counted(asked.calls, 'call')} to Claude, {asked.seconds / asked.calls:.1f} s each, "
           f"${asked.cost:.2f} at list price." if asked.calls else "No calls to Claude.")
 

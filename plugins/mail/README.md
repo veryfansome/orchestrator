@@ -40,12 +40,14 @@ This creates `~/.orchestrator/mail/` with two rules to start from, one about adv
 
 It then tells you, for each account:
 
-1. Where to create an app-specific password. For iCloud that's [account.apple.com](https://account.apple.com), under Sign-In and Security, and for Gmail [myaccount.google.com/apppasswords](https://myaccount.google.com/apppasswords). Both need two-factor authentication.
+1. Where to create an app-specific password. For iCloud that's [account.apple.com](https://account.apple.com), under Sign-In and Security, and for Gmail [myaccount.google.com/apppasswords](https://myaccount.google.com/apppasswords). Both need two-factor authentication. Without it, Google says that the setting isn't available for your account.
 2. The `security` command that puts the password in your login keychain. Run it in your own terminal, so that the password doesn't get into a conversation.
 
-To correct a server, run `mail-init` again with the address and `--host`.
+To correct a server, run `mail-init` again with the address and `--host`. For a domain of your own whose mail is at Google, that's `--host imap.gmail.com`.
 
 `inbox check` then says whether each account can be reached and what its server offers, whether Claude answers if a rule has a policy, and whether the rules can be read.
+
+It also says on how many of the newest 20 emails your mail server tells whether the sender is genuine, which [attachments](#attachments) depend on. It knows how iCloud and Gmail write that. For another server it looks for the name under which it does, and prints what to add to the account in `config.json`, such as `"confirms": "club.example"`. Add it when that name is your provider's. It's only for a server that writes its SPF result into `Authentication-Results`; [Limits](#limits) says why.
 
 When [trials](#try-them) show what you want, start the job, one account at a time if you like:
 
@@ -113,7 +115,7 @@ A person writing to me who expects an answer, or anything I'd be sorry to see a 
 | `Do` | `filter`, `flag` or `keep`: moved to `Filtered`, marked with your mail app's flag, or left alone. With a policy, several: the ones it may choose from |
 | `Folder` | The folder for what the rule keeps, instead of the inbox. It's created when it's missing. Its name can have the letters a to z, digits, spaces, `-` and `_` |
 | `After` | `12 hours` or `1 day`: how long a message stays before it's moved, for one that you need for a while, such as news of a parcel. [Suspicious mail](#suspicious-mail) doesn't wait |
-| `Attachments` | `read`: Claude also gets the PDFs and images that come with the mail, of [people in your notes](#attachments). For rules with a policy |
+| `Attachments` | `read`: Claude also gets the PDFs and images that come with the mail, from [an address that you know and your mail server confirms](#attachments). For rules with a policy |
 | `Note` | For whoever reads the file. When it names the file of a note on a person or an org, [memory-extended](../memory-extended/#when-a-note-changes) shows Claude the rule once that note changes, in whatever project you are then. Like the other lines, it goes above the policy |
 | `Review` | A day and what to do then, on one line and above the policy. From that day on, Claude [brings the rule up](#review-dates). A rule can have several |
 | Text below the lines | The policy. Say which answer each kind of mail gets, as above. When it doesn't say, Claude can't tell what you want, and the message is listed as unsure. Without a policy, the rule is a plain match |
@@ -143,9 +145,20 @@ A rule can hold something that ends or changes at a time you know, such as the s
 
 Claude gets the names of attachments and not what is in them, unless the rule says `Attachments: read`. That is for mail such as a weekly menu, where the PDF alone says that they're closed on Friday.
 
-PDFs and images (JPEG, PNG, GIF, WebP) then go to Claude with the question, when the sender's address is in your notes on people and orgs, in a line of its own such as `- Email: priya@example.com (work)`. The name isn't enough, and an address that a note mentions in a sentence doesn't count. Attachments of other senders stay unopened. Once you save an address, new mail from it is read, and `inbox apply` sorts what is there already, except for what has [a flag](#mail-that-is-already-there). The notes are those of [memory-extended](../memory-extended/). Claude also adds to them by itself, so look there to see whose attachments can be opened.
+PDFs and images (JPEG, PNG, GIF, WebP) then go to Claude with the question, when both of these hold. Other attachments stay unopened.
 
-**A rule with this line moves a message only when Claude was given each of its attachments.** [Suspicious mail](#suspicious-mail) is the exception, since what Claude found is in what it did get. When an attachment is of another kind, such as a Word file, a calendar entry or a digital signature, when the message is larger than 5 MB, or when the sender isn't in your notes, the message stays in the inbox. It gets its flag if Claude says so. Otherwise it's listed as unsure, and the reason says which it was. When Claude finds that the rule isn't about the message, the next rule gets its turn, as without the line. A file with a password is given too, and so is a damaged one. Claude can't read them, and then decides by what it can see, so a menu that nobody could open can be filtered like any other. So use the line in rules about people and places you know.
+- **Your mail server confirms the address.** It checks where an email comes from and writes the result above it. What a sender writes there stands below that and doesn't count. When the server says no, or nothing, the files stay closed. Mail from one iCloud account to another is the exception: iCloud writes nothing on it and [it counts](#limits), and the reason says so.
+- **You know the address.** It's in your notes on people and orgs, in a line of its own such as `- Email: priya@example.com (work)`, or the rule has it as a whole in a `From:` line. A name isn't enough, `@` and a domain isn't either, and an address that a note mentions in a sentence doesn't count. Nor does one that a note marks as former, as in `(work, former)`, whatever the rule or another note says.
+
+Once you save an address, it counts for new mail, and `inbox apply` sorts what is there already, except for what has [a flag](#mail-that-is-already-there). The notes are those of [memory-extended](../memory-extended/). Claude also adds to them by itself, so look there to see whose attachments can be opened.
+
+`inbox` says behind each message what became of its files, and what that rests on:
+
+```
+214  2027-01-09 06:12  icloud  "Harbour Canteen" <menu@canteen.example>  "Menu for next week"  filter  → "Filtered"  moved  [Menus]  "open on each day"  (1 of 1 files read: your mail server confirmed the address, and it is saved in orgs/harbour-canteen.md)
+```
+
+**A rule with this line moves a message only when Claude was given each of its attachments.** [Suspicious mail](#suspicious-mail) is the exception, since what Claude found is in what it did get. When an attachment is of another kind, such as a Word file, a calendar entry or a digital signature, when the message is larger than 5 MB, or when the sender isn't confirmed or known, the message stays in the inbox. It gets its flag if Claude says so, and when Claude would leave it there anyway, that counts too. Otherwise it's listed as unsure, and what is in parentheses says which it was. When Claude finds that the rule isn't about the message, the next rule gets its turn, as without the line. A file with a password is given too, and so is a damaged one. Claude can't read them, and then decides by what it can see, so a menu that nobody could open can be filtered like any other. So use the line in rules about people and places you know.
 
 A page or an image costs about a cent at list price. There is no limit on pages, and a PDF of several hundred can cost a few dollars. When Claude needs more than 90 seconds for one, it's paid for without an answer, up to three times by the job and again in each trial, and `inbox` can't count it.
 
@@ -168,11 +181,11 @@ inbox try --download                            # get the mail again
 inbox try --fresh                               # ask Claude again about messages it has judged
 ```
 
-The first trial downloads the inbox and the Trash of each account, because the Trash has what you threw away yourself, and the folders that the job moved mail to. That can take a few minutes. Later trials run on that copy, without asking the servers, so a difference between two trials comes from the rules and not from new mail. Each says when the mail was downloaded. It's downloaded again with `--download`, when you ask for more days or have added an account, and when a rule needs [attachments](#attachments) that the copy doesn't have.
+The first trial downloads the inbox and the Trash of each account, because the Trash has what you threw away yourself, and the folders that the job moved mail to. That can take a few minutes. Later trials run on that copy, without asking the servers, so a difference between two trials comes from the rules and not from new mail. Each says when the mail was downloaded. It's downloaded again with `--download`, when you ask for more days or have added or changed an account, and when a rule needs [attachments](#attachments) that the copy doesn't have.
 
-A trial lists the messages by what would happen to them. The costly mistakes come first: what is [suspicious](#suspicious-mail), and then what would be filtered, or go to a folder, and is still in your inbox. Then come those that are unsure, each with the reason, and those that couldn't be judged, which stay where they are. The last line says whether the job applies the rules, and to which accounts.
+A trial lists the messages by what would happen to them. The costly mistakes come first: what is [suspicious](#suspicious-mail), and then what would be filtered, or go to a folder, and is still in your inbox. Then come those that are unsure, each with the reason, and those that couldn't be judged, which stay where they are. What is unsure because of a file has the reason in parentheses. When a rule reads [attachments](#attachments), "Other emails with files" has those that aren't listed one by one, by sender, and a line below counts in how many emails Claude got files and why not in the others. The last line says whether the job applies the rules, and to which accounts.
 
-With a changed copy it shows the lines that differ and the messages that would end up differently.
+With a changed copy it shows the lines that differ and the messages that would end up differently. The other emails with files are listed by what the copy says, so you see whose files a new `Attachments: read` opens.
 
 A trial changes nothing, neither in a mailbox nor for the job. When you change a rule, mail that was handled before stays where it is until you [have the rules applied to it](#mail-that-is-already-there).
 
@@ -199,6 +212,8 @@ inbox undo 214
 inbox undo --since 2027-01-09 --rule Parcels     # says how many that is; with --yes it does it
 ```
 
+When a rule reads [attachments](#attachments), `inbox status` counts in how many emails Claude got files, and why not in the others. There and in `inbox log`, a message that is unsure because of a file has the reason in parentheses.
+
 `undo` takes back the last thing that was done with a message: it goes back to where it was, its flag goes or returns, and one that waits stays. The job leaves it alone from then on, also when the rule doesn't change. `--since` is about what rules did, by the job or by `inbox apply`, and leaves out [what you had done with one message](#one-message).
 
 ## Mail that is already there
@@ -218,8 +233,10 @@ These stay in the inbox, and the list says how many they are:
 - What you flagged, and what you answered when a rule would move it. A flag that a rule set counts too. To have a changed rule sort that mail, take those flags off first, with `inbox undo --since <date> --rule <name>`.
 - What you put back, by dragging or with `inbox undo <id>`, and what you last moved or flagged with a command. What `inbox undo --since` or `--list` took back is listed again, with a mark.
 - What the job has yet to decide on, and what `After` holds back.
-- What Claude is unsure about, and what has [attachments that weren't read](#attachments). These are listed too, each with the reason.
+- What Claude is unsure about, also because [an attachment wasn't read](#attachments). These are listed too, each with the reason.
 - What couldn't be judged.
+
+When a rule reads attachments, the other emails with files that stay as they are get a line by sender, with what became of the files.
 
 [Suspicious mail](#suspicious-mail) comes first in a list, and neither `After` nor an attachment that wasn't read keeps it in the inbox.
 
@@ -274,6 +291,8 @@ Counted 2027-01-09 06:10 in "icloud", from the mail since 2026-10-11. What came 
 
 If an account hasn't been checked for six hours, if messages have waited that long for Claude, if three were given up in a day, or if the job runs an older version than your clone has on `main`, Claude Code says so in the next session that you start or type in, once a day in each. Ask Claude to fix it, or run `inbox status` and `inbox check`.
 
+The same goes for a mail server that has said nothing about the sender of the last 20 new emails, not counting those from your own domain or your provider's, while a rule reads [attachments](#attachments). Most of these stay closed then, and the rest goes on as before. `inbox check` looks for the name that the server uses now.
+
 After a refused password, the job tries again once an hour. With a new password in the keychain, `mail-init --start` has it go on at once.
 
 A session that nobody types in shows nothing. To hear of it there, leave a loop running, such as `/loop 12h run inbox status and tell me if something is wrong`.
@@ -298,7 +317,7 @@ To send less, put plain rules above the policies, and leave out the last rule wi
 ├── answers.jsonl   what Claude answered and why, by a hash of the question; can be deleted
 ├── apply.json      what `inbox apply` listed last, until it's done
 ├── log.jsonl       what was done with each message and why
-├── state.json      when each account was last checked, what is wrong, and what went to Suspicious
+├── state.json      when each account was last checked, what is wrong, for how many emails its server said nothing on the sender, and what went to Suspicious
 ├── noticed.json    which session was told of what
 ├── job.err         what the last run printed when something was wrong
 ├── lock            so that a run, an undo and other commands don't meet
@@ -306,7 +325,7 @@ To send less, put plain rules above the policies, and leave out the last rule wi
 ~/Library/LaunchAgents/io.github.veryfansome.orchestrator.mail.plist
 ```
 
-The passwords are in the login keychain, under `orchestrator-mail`. `mail.json` has the senders, recipients, subjects, texts and names of attachments of the days you last tried rules on, in plain text that only your user account can read, and the PDFs and images that a rule with [`Attachments: read`](#attachments) gives to Claude. It stays until the next download replaces it or you delete it, and backups such as Time Machine include it. `senders.json` has for each email of 90 days its sender, time, folder and rule, and whether you read, answered, flagged or moved it, without its subject and text. What it has of an account that you took out goes with the next count. Delete the file when another address takes over the name of an account. `log.jsonl` keeps the sender and the subject of each message, and not its text. Undo and `inbox status` go by it, so what you delete there can't be undone, unless [history](../history/) has an earlier version. `apply.json` has the subjects of what was listed. Claude's reasons in these files can mention what a message was about, and what `inbox` prints in a conversation is in that session's transcript.
+The passwords are in the login keychain, under `orchestrator-mail`. `mail.json` has the senders, recipients, subjects, texts and names of attachments of the days you last tried rules on, in plain text that only your user account can read, and the PDFs and images that a rule with [`Attachments: read`](#attachments) gives to Claude. It stays until the next download replaces it or you delete it, and backups such as Time Machine include it. `senders.json` has for each email of 90 days its sender, time, folder and rule, and whether you read, answered, flagged or moved it, without its subject and text. What it has of an account that you took out goes with the next count. Delete the file when another address takes over the name of an account. `log.jsonl` keeps the sender and the subject of each message, what became of its files for a rule that reads them, and for new mail from a confirmed sender the names of up to ten attachments. It doesn't keep the text. Undo and `inbox status` go by it, so what you delete there can't be undone, unless [history](../history/) has an earlier version. `apply.json` has the subjects of what was listed. Claude's reasons in these files can mention what a message was about, and what `inbox` prints in a conversation is in that session's transcript.
 
 With [history](../history/), earlier versions of `rules.md`, drafts, `config.json` and `log.jsonl` are kept, also of what you delete, and can be put back. The texts of mail aren't.
 
@@ -331,7 +350,10 @@ With [history](../history/), earlier versions of `rules.md`, drafts, `config.jso
 - `inbox status` doesn't know of a message that you put back and deleted before you ran it.
 - The log knows an account by its name in `config.json`. With another name, mail since its start would be handled again.
 - A policy is about one message. "Until a newer one arrives" can't be judged.
-- Senders can be forged, so a flag means "look at this" and not "this is genuine". Someone who writes an address from your notes into From, or yours if it's in there, can also have an attachment read by a rule with [`Attachments: read`](#attachments). Claude has no tools then, so the attachment can sway how that message is sorted and what the reason says.
+- Senders can be forged, so a flag means "look at this" and not "this is genuine". Before an [attachment](#attachments) is opened, the sender is checked, by what your mail server says. That is about the domain of the address and not about the person: someone else who can send from that domain passes, and so does whoever has got into the mail account of someone you know. Claude has no tools then, so their file can sway how that message is sorted and what the reason says.
+- Where the mail server writes nothing on senders into the emails, attachments stay closed. `confirms` is only for a server that writes its SPF result into `Authentication-Results`. With another one, a sender can add the missing line and pass for someone else, unless the server deletes such lines.
+- Mail that comes through a mailing list, such as a Google Group, often isn't confirmed, since the list sends it on under its own name. Its attachments stay closed then.
+- Mail between iCloud accounts comes without that line, and counts as confirmed when your account is there too. iCloud refuses to send with an address that isn't the sender's own, which was tried with one made-up address. It also rests on iCloud writing its lines on each email from outside: if it leaves them out, a forged iCloud address passes too.
 - Phrases are found between spaces and punctuation, so not inside a Chinese or Japanese sentence.
 - Rules leave Junk alone, and `inbox senders` counts senders and dates there. Where no folder is marked as the Trash, `inbox check` says so and trials go without it.
 

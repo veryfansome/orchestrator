@@ -32,6 +32,22 @@ KINDS = {rb"%PDF-": "application/pdf", rb"\x89PNG\r\n\x1a\n": "image/png", rb"\x
          rb"GIF8[79]a": "image/gif", rb"RIFF.{4}WEBP": "image/webp"}
 
 
+class Server(typing.NamedTuple):
+    """How a mail server says whether an email is from its address. In each line that it writes on that, it calls itself
+    by its `name` or by one below it. `own` has the domains of its own users, when their mail to each other comes
+    without such a line, and `called` what people call it then."""
+    name: str = ""
+    own: tuple = ()
+    called: str = ""
+
+
+# Another provider is a line here, or `confirms` in config.json. It has to write its SPF result into its lines.
+SERVERS = {"imap.mail.me.com": Server("icloud.com", own=("icloud.com", "me.com", "mac.com"), called="iCloud"),
+           "imap.gmail.com": Server("google.com")}
+# Where the result of a test says which domain it's about.
+ABOUT = {"dmarc": r"header\.from", "spf": r"smtp\.mailfrom", "dkim": r"header\.[di]"}
+
+
 def normal(text):
     """Text as it is compared: without case, ways to type an accent, soft hyphens and line breaks."""
     text = unicodedata.normalize("NFKC", text).casefold()
@@ -151,6 +167,55 @@ def header_lines(raw):
         yield name, to_text(value[:limit]).strip()
 
 
+def within(domain, top):
+    """Whether a domain is this one or below it."""
+    return domain == top or domain.endswith("." + top)
+
+
+def authentication(raw):
+    """(name of the server, what it says) for each Authentication-Results line, from the top. What it says is None when
+    the line can't be relied on: it's longer than what is read here, or has a quotation mark inside a comment. Servers
+    repeat the sender's address there, and one such as "a); dkim=pass ("@evil.example would end the comment."""
+    for line in unfolded(raw):
+        name, _, value = line.partition(b":")
+        if name.strip().lower() == b"authentication-results":
+            value = value.decode("ascii", "replace").lower()  # the Kelvin sign would become a "k", so as ASCII first
+            comments = masked(value.replace('"', "'"))
+            fine = len(line) < HEADER_LIMIT and not any(a == '"' and b == " " for a, b in zip(value, comments))
+            server, _, said = masked(value).partition(";")
+            yield (server.split() or [""])[0], said if fine else None
+
+
+def results(said):
+    """(test, result, the domain that it's about) of what a server says."""
+    for part in said.split(";"):
+        found = re.match(r"\s*(\w+)(?:\s*/\s*\d+)?\s*=\s*(\w+)", part)
+        if found and found[1] in ABOUT:
+            about = re.search(rf"\s{ABOUT[found[1]]}\s*=\s*(\S+)", part)
+            yield found[1], found[2], about[1].rpartition("@")[2].strip("<>") if about else ""
+
+
+def confirmed(raw, server, domain):
+    """Whether the user's mail server says that an email is from an address at this domain, or None when it says nothing
+    that can be relied on. It writes its lines above all that the email came with (RFC 8601), so those from the top to
+    its SPF result count, and what a sender adds stands below them. For mail between its own users, which comes without
+    a line, it's what the server is called."""
+    found, name = [], None
+    for name, said in authentication(raw):
+        if not server.name or not within(name, server.name) or said is None:
+            return None
+        found += results(said)
+        if any(test == "spf" for test, _, _ in found):
+            break
+    else:
+        return server.called if name is None and domain in server.own else None
+    passed = [test for test, result, about in found if result == "pass" and about and within(domain, about)]
+    dmarc = [result for test, result, _ in found if test == "dmarc"] or ["none"]
+    if len(dmarc) > 1 or dmarc[0] not in ("pass", "none", "fail"):
+        return None
+    return "dmarc" in passed if dmarc[0] == "pass" else dmarc[0] == "none" and bool(passed)
+
+
 def in_brackets(value):
     """What is in the angle brackets of a List-Id header, or all of it when there are none."""
     found = re.search(r"<([^<>]*)>", masked(value))
@@ -239,17 +304,22 @@ def ref(item):
 
 class Message:
     """One email. `trouble` says why it can't be decided on, when the sender or the message can't be read, and `opened`
-    whether its attachments were wanted when it was read."""
+    whether its attachments were wanted when it was read. `confirmed` is whether the user's mail server says that it's
+    from its address, or None when it doesn't say. For mail between two accounts of a provider that says nothing then,
+    it's the provider, such as "iCloud". `confirms` is the name by which the server is known, or ""."""
 
-    def __init__(self, account, folder, uid, received, headers, flags=(), size=0):
+    def __init__(self, account, folder, uid, received, headers, flags=(), size=0, server=Server()):
         self.account, self.folder, self.uid, self.received, self.size = account, folder, uid, received, size
         self.flagged, self.answered, self.deleted, self.seen = (
             mark in flags for mark in ("\\flagged", "\\answered", "\\deleted", "\\seen"))
         self.key = key(headers)
         self.sender, self.name, self.subject, self.list_id, self.to = "", "", "", "", []
         self.text, self.attachments, self.cut, self.opened, self.trouble = "", [], False, False, None
+        self.confirms, self.confirmed = server.name, None
         try:
             self.read_headers(headers)
+            if self.sender:
+                self.confirmed = confirmed(headers, server, self.domain)
         except Exception as e:
             self.trouble = f"can't be read ({type(e).__name__})"
 
@@ -292,6 +362,7 @@ class Message:
         self.attachments = [open_attachment(name, part) if self.opened and not self.cut else Attachment(name)
                             for name, part in attached]
 
+    domain = property(lambda self: self.sender.rpartition("@")[2])
     # Phrases are compared with these, by several rules.
     normal_name = functools.cached_property(lambda self: normal(self.name))
     normal_subject = functools.cached_property(lambda self: normal(self.subject))
