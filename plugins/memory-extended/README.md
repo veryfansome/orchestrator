@@ -79,7 +79,7 @@ session-pointers add --at "2026-03-14 15:09" "Chose the new auth client; the old
 
 This works for the session you are in. After `/clear` you are in another one.
 
-The list has the 20 newest pointers from the last 30 days, and leaves out those whose transcript Claude Code has deleted. To drop one sooner, delete its line in `session-pointers/`. A project is a git repo with its worktrees, or a directory outside one.
+The list has the 20 newest pointers from the last 30 days, and leaves out those whose transcript Claude Code has deleted. To drop one sooner, delete its line in `session-pointers/`. `read` adds a line there too, so that the [browse page](#browse) can say how often a pointer was followed. A project is a git repo with its worktrees, or a directory outside one.
 
 `read`, `turns` and `--at` depend on Claude Code's transcript format, which can change in any release. When they find no conversation they say so and name the transcript file. `add` without `--at` works either way.
 
@@ -224,7 +224,7 @@ Nothing runs between sessions, so this isn't an alarm.
 
 ## Browse
 
-`/memory-extended:browse` opens a page in your browser with the shared memories, people and orgs, and the current project's memories, todos and session pointers. You can search and filter it, read each record, and copy its file's path to edit it. An org also shows who and what belongs to it, and people and orgs show the open todos about them. Memories of other projects are left out, and so are todos that can't come up in this one.
+`/memory-extended:browse` opens a page in your browser with the shared memories, people and orgs, and the current project's memories, todos and session pointers. You can search and filter it, read each record, and copy its file's path to edit it. An org also shows who and what belongs to it, and people and orgs show the open todos about them. A session pointer shows in how many sessions Claude followed it with `session-pointers read`, and when that was last. It counts from version 0.11.0 on. Memories of other projects are left out, and so are todos that can't come up in this one.
 
 Under **Problems** it lists memories that `MEMORY.md` doesn't list, which Claude may not find, lines in `MEMORY.md` whose file is gone, lines `- Note:`, `- From:` and `- To:` in mail rules and shared memories with a [note](#when-a-note-changes) that isn't there, and memories and notes that mention a date that has passed since they were last changed.
 

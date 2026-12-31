@@ -130,10 +130,15 @@ def broken_links(known):
 
 
 def pointers(module):
-    return [record("Pointers", p["note"], module.transcript(p["session"]),
-                   f"To see the conversation, ask Claude to run `session-pointers read {p['id']}`.",
-                   when=p["time"].timestamp())
-            for p in module.recent()]
+    found, follows = [], module.follows()
+    for p in module.recent():
+        found.append(record("Pointers", p["note"], module.transcript(p["session"]),
+                            f"To see the conversation, ask Claude to run `session-pointers read {p['id']}`.",
+                            when=p["time"].timestamp()))
+        times = follows.get(p["id"])
+        found[-1]["usage"] = (f"Followed in {usage.times(len(times), 'session')}, last on {max(times):%Y-%m-%d}."
+                              if times else "Not followed yet.")
+    return found
 
 
 def usage_records(found):

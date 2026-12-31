@@ -4,12 +4,13 @@
 A pointer is a dated one-line note about how things stood in a session. It is listed for
 30 days, as long as Claude Code still has the session's transcript. Nothing is copied from
 the transcript, and pointers stay on this machine, in
-~/.orchestrator/memory-extended/session-pointers/.
+~/.orchestrator/memory-extended/session-pointers/. `read` notes there that a pointer was followed.
 
 To point to work from earlier in this session, find where it ended with `turns`, and give that
 time to `add --at`.
 """
 import argparse
+import collections
 import glob
 import json
 import os
@@ -22,7 +23,8 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..
 from project import project
 
 CLAUDE = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(os.path.expanduser("~"), ".claude")
-# One file per session, named after its ID, so sessions running at once don't share one.
+# One file per session, named after its ID, so sessions running at once don't share one. It has the pointers that
+# the session left, and a line for each time it followed one, its own or another's.
 POINTERS = os.path.expanduser("~/.orchestrator/memory-extended/session-pointers")
 
 MAX_AGE = timedelta(days=30)
@@ -53,24 +55,41 @@ def pointer_files():
     return glob.glob(os.path.join(glob.escape(POINTERS), "*.jsonl"))
 
 
-def load(path):
-    """The pointers in one file. A blank or damaged line is skipped."""
-    session = os.path.splitext(os.path.basename(path))[0]
-    pointers = []
+def parse(path, take):
+    """What `take` makes of each record in one file. A blank or damaged line, or one of another kind, is skipped."""
+    found = []
     with open(path, encoding="utf-8", errors="replace") as f:
         for line in f:
             try:
                 record = json.loads(line)
-                pointers.append({
-                    "id": record["id"],
-                    "time": datetime.fromisoformat(record["time"]).astimezone(),
-                    "project": record["project"],
-                    "note": record["note"],
-                    "session": session,
-                })
+                found.append(take(record, datetime.fromisoformat(record["time"]).astimezone()))
             except (KeyError, TypeError, ValueError):
                 continue
-    return pointers
+    return found
+
+
+def load(path):
+    """The pointers in one file."""
+    session = os.path.splitext(os.path.basename(path))[0]
+    return parse(path, lambda record, time: {"id": record["id"], "time": time, "project": record["project"],
+                                             "note": record["note"], "session": session})
+
+
+def follows():
+    """{the ID of a pointer: [the last time that a session followed it, for each session that did]}"""
+    found = collections.defaultdict(list)
+    for path in pointer_files():
+        followed = parse(path, lambda record, time: (str(record["followed"]), time))
+        for pointer_id, time in dict(sorted(followed)).items():  # of several times the last one stays
+            found[pointer_id].append(time)
+    return found
+
+
+def append(session, record):
+    os.makedirs(POINTERS, exist_ok=True)
+    with open(os.path.join(POINTERS, session + ".jsonl"), "a", encoding="utf-8") as f:
+        # The leading newline keeps the record whole after a hand edit that dropped the last one.
+        f.write("\n" + json.dumps(record, ensure_ascii=False) + "\n")
 
 
 def recent():
@@ -131,10 +150,7 @@ def add(words, at=None):
         "project": project(),
         "note": note,
     }
-    os.makedirs(POINTERS, exist_ok=True)
-    with open(os.path.join(POINTERS, session + ".jsonl"), "a", encoding="utf-8") as f:
-        # The leading newline keeps the record whole after a hand edit that dropped the last one.
-        f.write("\n" + json.dumps(pointer, ensure_ascii=False) + "\n")
+    append(session, pointer)
     print(f"Left pointer {pointer['id']} for {pointer['project']}: {note}")
     if at:
         print(f"It ends with this turn: {turn_line(found[turn])}")
@@ -250,6 +266,12 @@ def read(pointer_id):
     texts = [text for _, texts in found[first:last + 1] for text in texts]
     if not texts:
         not_found(path)
+    session = os.environ.get("CLAUDE_CODE_SESSION_ID")  # also in a subagent, which has that of its session
+    if session:
+        try:
+            append(session, {"followed": pointer_id, "time": datetime.now().astimezone().isoformat()})
+        except OSError:
+            pass  # the conversation matters more than the count
     print(f"{pointer['time']:%Y-%m-%d %H:%M}, left in the last turn below: {pointer['note']}")
     print(f"Full transcript, tool calls included: {path}\n")
     print("\n\n".join(texts))
