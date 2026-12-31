@@ -35,6 +35,9 @@ MEANING = {  # what Claude is told that each answer does
 }
 ALWAYS = ("pass", "unsure", "suspicious")  # what can be answered whatever the rule's `Do` says
 OPEN, LEAVE = "open", "leave"  # what can be answered before attachments are opened
+# For judge.md an email is from whoever has its address in a note. It also says what to do when only the name matches.
+DOUBT = ("Not confirmed by the mail server, so it may be someone using this address. Treat it as if only the name "
+         "matched.")
 
 
 def text_of(name):
@@ -109,15 +112,16 @@ def about_rule(rule):
     return f"<rule>\nName: {escaped(rule.name)}\n{escaped(rule.policy)}\n</rule>\n"
 
 
-def about_email(message, given=()):
+def about_email(message, given=(), doubtful=False):
     """The email as Claude gets it. `given` are the attachments that go along. Their names are listed here, since the
-    sender chose them."""
+    sender chose them. It's `doubtful` when the address is saved and someone else may be using it."""
     to = ", ".join(f"{name} <{address}>" if name else address for name, address in message.to)
     numbered = ", ".join(f"{number}. {one.name}" for number, one in enumerate(given, 1))
     unread = ", ".join(one.name for one in message.attachments if not (given and one.data))
     lines = [
         "<email>",
         "From: " + escaped(f"{message.name} <{message.sender}>"),
+        *([DOUBT] if doubtful else []),
         "To: " + escaped(to),
         f"Received: {message.received.astimezone(datetime.timezone.utc):%Y-%m-%d %H:%M} UTC",
         "Subject: " + escaped(message.subject),
@@ -248,13 +252,13 @@ class Judge:
     def question(self, rule, message, given=()):
         """What the rule asks, with the attachments that are `given`: the rule, each attachment below its number, and
         then the email. The notes go beside, or each new note would put all questions again."""
-        blocks = []
+        blocks, doubtful = [], message.confirmed is False and message.sender in self.saved
         for number, one in enumerate(given, 1):
             blocks += [text(f"Attachment {number}:"),
                        {"type": "document" if one.kind == "application/pdf" else "image",
                         "source": {"type": "base64", "media_type": one.kind, "data": one.data}}]
         return Question(instructions(rule), (*rule.do, *ALWAYS),
-                        [text(about_rule(rule)), *blocks, text(about_email(message, given))],
+                        [text(about_rule(rule)), *blocks, text(about_email(message, given, doubtful))],
                         tagged("notes", self.notes))
 
     def key(self, question):

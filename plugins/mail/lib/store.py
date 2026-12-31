@@ -116,9 +116,10 @@ def locked(wait):
 
 
 def state():
-    """How the last checks went, and which emails are in "Suspicious": {"accounts": {<name>: {"tried", "checked",
-    "error", "refused", "unsaid"}}, "judging": {...}, "suspicious": [...]}. One that can't be read counts as empty,
-    since each run writes it again."""
+    """How the last checks went, which emails are in "Suspicious", and which addresses may belong to someone in the
+    notes: {"accounts": {<name>: {"tried", "checked", "error", "refused", "unsaid"}}, "judging": {...}, "suspicious":
+    [...], "addresses": [{"address", "name", "days", "last"}]}. One that can't be read counts as empty, since each run
+    writes it again."""
     try:
         with open(path("state.json"), encoding="utf-8") as f:
             found = json.load(f)
@@ -126,9 +127,10 @@ def state():
             for key in {"tried", "checked", "since"} & times.keys():
                 when(times[key])
         found.setdefault("suspicious", [])  # one from before version 0.7.0 doesn't have it
+        found.setdefault("addresses", [])  # and this came with 0.10.0
         return found
     except (OSError, ValueError, AttributeError, KeyError, TypeError):
-        return {"accounts": {}, "judging": {}, "suspicious": []}
+        return {"accounts": {}, "judging": {}, "suspicious": [], "addresses": []}
 
 
 def save_state(state):

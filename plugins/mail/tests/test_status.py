@@ -3,6 +3,7 @@ import re
 
 from home import PDF, MailTest, ago, group
 from test_run import LOG, NEWS, SALE, TICKETS, RunTest
+from words import STRANGERS
 
 
 class StatusTest(RunTest):
@@ -230,6 +231,29 @@ class LogTest(RunTest):
 
 
 class WithoutAccountsTest(MailTest):
+    def test_addresses_that_may_belong_to_someone(self):
+        """It goes by the notes as they are now. There is nothing else to list, and the names are words from mail."""
+        self.write("state.json", json.dumps({"accounts": {}, "judging": {}, "suspicious": [], "addresses": [
+            {"address": address, "name": name, "days": days, "last": last} for address, name, days, last in (
+                ("dana@lakeside-singers.example", "Dana Whitlock", 4, "2026-12-02"),
+                ("boats@rrc.example", "Riverside \x1b[31mRowing\u202e Club", 1, "2026-12-05"))]}))
+        self.assertNotIn("May belong", self.inbox("status"))
+        self.note("people/dana-whitlock.md", "- Name: Dana Whitlock")
+        self.note("orgs/rrc.md", "- Name: Riverside [31mRowing Club")
+        dana = ('  "Dana Whitlock" <dana@lakeside-singers.example>  people/dana-whitlock.md has this name, which is the '
+                "sender's word. By 2026-12-02 you had written to this address on 4 days.")
+        club = ('  "Riverside [31mRowing Club" <boats@rrc.example>  orgs/rrc.md has this name, which is the sender\'s '
+                "word. By 2026-12-05 you had written to this address on 1 day.")
+        self.assertIn(f"\n\n{STRANGERS}\n\nMay belong to someone in your notes (2)\n{dana}\n{club}\n",
+                      self.inbox("status"))
+        self.note("people/dana-whitlock-2.md", "- Name: Dana Whitlock")
+        self.note("orgs/rrc.md", "- Name: Riverside [31mRowing Club", "- Email: boats@rrc.example")
+        both = dana.replace("people/dana-whitlock.md has", "people/dana-whitlock-2.md and people/dana-whitlock.md have")
+        self.assertEqual(group(self.inbox("status") + "\n", "May belong to someone in your notes"), [both])
+        self.write("state.json", json.dumps({"accounts": {}, "judging": {}}))
+        for words in (STRANGERS, "May belong"):
+            self.assertNotIn(words, self.inbox("status"))
+
     def test_the_log_alone(self):
         self.assertIn("No accounts yet.", self.inbox("status"))
         self.assertEqual(self.inbox("log"), "0 messages in 30 days.\n")

@@ -25,6 +25,7 @@ from words import clean_reason, counted
 DAY = datetime.timedelta(days=1)
 SLACK = datetime.timedelta(minutes=10)  # for a server whose clock isn't ours
 PAUSE = datetime.timedelta(hours=1)  # after a refused password, or the tries could look like an attack
+ENOUGH = 3  # days on which the user wrote to an address, until they're asked whose it is
 
 
 def run():
@@ -54,8 +55,9 @@ def check_accounts():
     if not accounts:
         print("No account is started. mail-init --start <address> does that.")
     _, found, problems = rules.current()
-    asked = judge.Judge(config["model"], notes.read(), store.answers(), store.save_answer,
-                        store.seconds("JUDGING", 60), log.files_from)
+    (saved, own), checks = rules.saved_notes(), []
+    asked = judge.Judge(config["model"], saved, store.answers(), store.save_answer, store.seconds("JUDGING", 60),
+                        log.files_from)
     state["accounts"] = {name: state["accounts"].get(name, {}) for name in names}
     fine = True
     for account in accounts:
@@ -67,6 +69,7 @@ def check_accounts():
             continue
         about = {**before, "tried": store.written(began), "error": None, "refused": False}
         check = Check(account, found, asked, log)
+        checks.append(check)
         check.unsaid = before.get("unsaid", 0)
         try:
             if problems:
@@ -86,8 +89,27 @@ def check_accounts():
         store.save_state(state)
     state["judging"] = judging(log, names, asked, state["judging"])
     state["suspicious"] = suspicious(log)
+    store.save_state(state)  # before a look into Sent, so that whatever goes wrong with it costs nothing else
+    state["addresses"] = unsaved(state["addresses"], checks, saved, own)
     store.save_state(state)
     return 0 if fine else 1
+
+
+def unsaved(listed, checks, saved, own):
+    """The addresses that may belong to someone in the notes: those that are `listed`, until they're in the notes, and
+    those of new mail whose sender has the name of someone there. Anyone can write that name. So the mail server has to
+    confirm the address, and the user has to have written to it on several days, since a stranger can draw one answer.
+    A letter that isn't ASCII can look like one that is."""
+    listed = [one for one in listed if notes.whose(saved, one["name"], one["address"])]
+    for check in checks:
+        for message in check.came:
+            address = message.sender
+            if (message.confirmed and address.isascii() and address not in (*own, *(one["address"] for one in listed))
+                    and notes.whose(saved, message.name, address)):
+                days = check.past.wrote(message) or []
+                if len(days) >= ENOUGH:
+                    listed.append({"address": address, "name": message.name, "days": len(days), "last": days[-1]})
+    return listed
 
 
 def new_since(account, about):
@@ -158,13 +180,14 @@ def settle(mailbox, log, entry, back=False):
 class Check:
     """The check of one account. Trouble with the server ends it, and trouble with one message stays with that
     message. `decided` counts the messages that it decided on, and `unsaid` the new ones in a row of which the mail
-    server didn't say whether they're from their address. `extra` is what the log gets with each decision, besides what
-    the job writes."""
+    server didn't say whether they're from their address. `came` has the new ones. `extra` is what the log gets with
+    each decision, besides what the job writes."""
     extra = {}
 
     def __init__(self, account, found, asked, log):
         self.account, self.rules, self.asked, self.log = account, found, asked, log
         self.decided = self.unsaid = 0
+        self.came = []
 
     def run(self, since):
         """Handle the messages that came `since` then, and those that are open."""
@@ -199,6 +222,7 @@ class Check:
                 if entry and entry.outcome == WAITING and store.now() < entry.until:
                     continue
                 if not entry:
+                    self.came.append(message)
                     self.listen(message)
                 self.handle(message, entry)
 

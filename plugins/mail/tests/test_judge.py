@@ -137,6 +137,26 @@ them to decide, and no other rule touches it.
         self.assertIn("\nAttachments, not read: flyer.pdf, xxx", asked)
         self.assertLess(len(asked), 2_000)
 
+    def test_an_address_that_is_saved_and_not_confirmed(self):
+        """Claude would take the email for one from them otherwise. No other email is asked about in another way."""
+        rule, = parse("## Neighbours\n- From: priya@example.org\n- Do: flag, keep\n\nWhat Priya asks.\n")[0]
+        former = {"people/priya.md": "- Email: priya@example.org (former)\n"}
+        doubt = ("Not confirmed by the mail server, so it may be someone using this address. Treat it as if only the name "
+                 "matched.\n")
+        for notes, confirmed, line in [
+                (NOTES, False, doubt), (former, False, doubt), (NOTES, True, ""), (NOTES, None, ""),
+                (NOTES, "iCloud", ""), ({}, False, ""),
+                ({"people/priya.md": "# Priya Natarajan\n\n## Notes\n- priya@example.org\n"}, False, "")]:
+            with self.subTest(confirmed=confirmed, notes=notes):
+                judge = Judge("claude-test", notes)
+                _, asked = judge.question(rule, message(confirmed=confirmed)).blocks
+                self.assertEqual(asked, {"type": "text", "text": (
+                    "<email>\nFrom: Priya Natarajan &lt;priya&#64;example.org&gt;\n" + line + "To: you&#64;example.com\n"
+                    "Received: 2027-01-09 07:48 UTC\nSubject: Hello\nAttachments, not read: none\nText:\nHi there.\n"
+                    "</email>\n")})
+                keys = {judge.key(judge.question(rule, message(confirmed=one))) for one in (confirmed, True)}
+                self.assertEqual(len(keys), 2 if line else 1)
+
     def test_a_message_that_was_read_in_part_says_so(self):
         big = message()
         big.size = 6 * 1024 * 1024
@@ -194,7 +214,7 @@ class AttachmentTest(FilesTest):
         files = [("menu.pdf", PDF), ("hall.png", PNG)]
         for rule, says, parts in (
                 (self.silent, "open", {}), (self.menus, "open", self.stranger), (self.silent, "open", self.stranger),
-                (self.menus, "open", {"confirmed": False}), (self.menus, "open", {"confirmed": None}),
+                (self.menus, "open", {**self.stranger, "confirmed": False}), (self.menus, "open", {"confirmed": None}),
                 (self.menus, "open", {**self.stranger, "wrote": None}), (self.menus, "leave", {})):
             self.says = says
             self.asked.clear()
@@ -233,8 +253,9 @@ class AttachmentTest(FilesTest):
             return judge.key(judge.question(rule, made, judge.given(rule, made)))
         self.assertEqual(key(), key(notes={**NOTES, "orgs/gym.md": "# Gym\n"}))
         not_read = key(files=[("menu.pdf", b"text")])
-        self.assertEqual((key(notes={}), key(confirmed=False)), (not_read, not_read))
-        self.assertEqual(len({key(), not_read, *(key(files=[("menu.pdf", data)]) for data in (PDF + b"!", PNG))}), 4)
+        self.assertEqual((key(notes={}), key(notes={}, confirmed=False), key(confirmed=None)), (not_read,) * 3)
+        self.assertEqual(len({key(), not_read, key(confirmed=False),
+                              *(key(files=[("menu.pdf", data)]) for data in (PDF + b"!", PNG))}), 5)
 
     def test_what_can_open_them_and_what_it_rests_on(self):
         """The mail server has to confirm the address, and the user has to know it."""

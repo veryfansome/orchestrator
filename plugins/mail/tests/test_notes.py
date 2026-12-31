@@ -6,7 +6,7 @@ import unittest
 from unittest import mock
 
 from home import PLUGIN, MailTest
-from notes import addresses, compared, read, stands_for, together
+from notes import addresses, compared, read, stands_for, together, whose
 
 sys.path.append(str(PLUGIN.parent / "memory-extended" / "lib"))
 import entries
@@ -68,6 +68,42 @@ class NamesTest(unittest.TestCase):
         for one, other in itertools.product(names, names):
             self.assertEqual(same(compared, one, other), same(lambda name: entries.keys("org", name), one, other),
                              (one, other))
+
+
+class WhoseTest(unittest.TestCase):
+    ADDRESS = "dana@lakeside-singers.example"
+
+    def test_by_name(self):
+        """The name has to have the same words. It's what the sender wrote, so it can be anything."""
+        dana, other, club, zoe = ("people/dana-whitlock.md", "people/dana-whitlock-2.md", "orgs/rowing-club.md",
+                                  "people/zoe-lind.md")
+        notes = {club: "# Riverside Rowing Club (volunteers)\n\n- Name: RRC\n",
+                 dana: "# Dana Whitlock\n\n- Name: Dana Winter (former)\n- Org: Lakeside Singers\n\n## Notes\n"
+                       "- Name: Dee\n- Priya Natarajan's sister\n",
+                 other: "# dana whitlock\n", zoe: "# \u2605\n\n- Name: Zo\u00eb Lind\n"}
+        for name, files in [
+                ("Dana Whitlock", [dana, other]), ("DANA  whitlock,", [dana, other]), ("Dana Winter", [dana]),
+                ("Riverside Rowing Club", [club]), ("riverside-rowing club", [club]), ("RRC", [club]),
+                ("Zoe Lind", [zoe]), ("Zoe\u0308 Lind", [zoe]), ("Whitlock, Dana", []), ("Dana", []), ("Dana W.", []),
+                ("Dana Whitlock (Choir)", []), ("Dee", []), ("Priya Natarajan", []), ("Lakeside Singers", []),
+                ("", []), ("\u2605", [])]:
+            self.assertEqual(whose(notes, name, self.ADDRESS), files, name)
+
+    def test_an_address_that_is_anywhere_in_the_notes_is_nobody_elses(self):
+        dana, tobias = "people/dana-whitlock.md", "people/tobias-lind.md"
+        for line, there in [
+                (f"- Email: {self.ADDRESS}", True), (f"- Email: {self.ADDRESS} (work, former)", True),
+                ("- Email: Dana@Lakeside-Singers.Example", True),
+                (f"## Notes\n- By 2026-12-02 {self.ADDRESS} was someone else's", True),
+                (f"## Notes\n- It isn't {self.ADDRESS}.", True), (f"## Notes\n- Not `{self.ADDRESS}`", True),
+                (f"## Notes\n- Not <{self.ADDRESS}>, she says", True),
+                *((f"- Email: {before}{self.ADDRESS}", False) for before in ("jor", "jo.", "jo-", "jo_", "jo+")),
+                *((f"- Email: {self.ADDRESS}{behind}", False) for behind in (".org", "s.test", "-club.test")),
+                ("- Mail: dana@lakeside-singers-example", False), ("- Email: @lakeside-singers.example", False)]:
+            for file in (dana, tobias):
+                notes = {dana: "# Dana Whitlock\n\n", tobias: "# Tobias Lind\n\n"}
+                notes[file] += line + "\n"
+                self.assertEqual(whose(notes, "Dana Whitlock", self.ADDRESS), [] if there else [dana], (file, line))
 
 
 class StandsForTest(unittest.TestCase):

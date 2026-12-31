@@ -1,5 +1,6 @@
 """Whom the user wrote to, and which files that opens."""
 import datetime
+import json
 import os
 import re
 import time
@@ -8,12 +9,13 @@ from unittest import mock
 
 import mailbox
 from fake_imap import CONFIRMS, GMAIL, ICLOUD, UTC
-from home import LOOKED, PDF, MailTest, ago, email
+from home import LOOKED, PDF, MailTest, ago, email, group
 from judge import Judge
 from message import LIMIT, Message
 from past import SPAN, Past
 from rules import parse
 from sweep import read, wants_attachments
+from test_notice import HookTest
 
 LAYOUTS = {"iCloud": ICLOUD, "Gmail": GMAIL}
 DAY, HOUR = datetime.timedelta(days=1), datetime.timedelta(hours=1)
@@ -136,7 +138,7 @@ class ReadTest(unittest.TestCase):
         self.assertEqual((made.trouble, made.opened), (None, True))
 
 
-class MailboxTest(MailTest):
+class MailboxTest(HookTest):
     """The invented mailbox, by each command that asks what the rules say. The files are the same in all of them."""
 
     def setUp(self):
@@ -173,6 +175,43 @@ class MailboxTest(MailTest):
                         self.assertEqual([re.findall(r'^\d{4}-\d\d-\d\d (".*)$', looks[f"Menu {number}"], re.M)
                                           for number in (1, 5)],
                                          [[], [f'"Menu {number}": "menu.pdf"' for number in range(1, 5)]])
+
+    def test_whose_addresses_are_asked_about(self):
+        """Three of the people there write from an address that isn't in their note. Another one under the name of one of
+        them has a single answer. Nothing but the user's yes or no goes into the notes."""
+        folder = self.home / ".orchestrator" / "memory-extended"
+        dana, tobias, club = (f'  "{name}" <{address}>  {file} has this name, which is the sender\'s word. By '
+                              f"{ago(24 * last):%Y-%m-%d} you had written to this address on {days} days."
+                              for name, address, file, days, last in (
+            ("Dana Whitlock", "dana@lakeside-singers.example", "people/dana-whitlock.md", 4, 5),
+            ("Tobias Lind", "tobias@allotments.example", "people/tobias-lind.md", 5, 6),
+            ("Riverside Rowing Club", "boats@rrc.example", "orgs/riverside-rowing-club.md", 3, 8)))
+
+        def listed():
+            state = json.loads((self.store / "state.json").read_text())
+            return [(one["address"].partition("@")[0], one["days"]) for one in state["addresses"]]
+
+        def shown():
+            return group(self.inbox("status") + "\n", "May belong to someone in your notes")
+        for name, layout in LAYOUTS.items():
+            with self.subTest(name):
+                self.begin_anew(layout)
+                mailbox.fill(self.server)
+                self.start(hours=41 * 24)
+                for file, line in mailbox.NOTES.items():
+                    self.note(file, line)
+                notes = {path: path.read_bytes() for path in folder.rglob("*.*")}
+                self.inbox("run")
+                self.assertEqual(listed(), [("dana", 4), ("boats", 3), ("tobias", 5)])
+                self.assertEqual(shown(), [dana, club, tobias])
+                self.assertIn("Mail: 3 addresses may belong to someone", self.hook()["systemMessage"])
+                self.assertEqual({path: path.read_bytes() for path in folder.rglob("*.*")}, notes)
+                self.note("people/dana-whitlock.md", "- Name: Dana Whitlock", "- Email: dana@lakeside-singers.example")
+                self.note("orgs/riverside-rowing-club.md", "- Name: Riverside Rowing Club", "", "## Notes",
+                          "- boats@rrc.example is someone else's")
+                self.assertEqual((shown(), len(listed())), ([tobias], 3))
+                self.inbox("run")
+                self.assertEqual((shown(), listed()), ([tobias], [("tobias", 5)]))
 
     def test_the_inbox_stays_open_while_sent_is_read(self):
         """The emails in both have the same numbers. More than 20 aren't read at once."""

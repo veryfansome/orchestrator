@@ -1,10 +1,11 @@
 """What was done, by the rules and by command, from the log, and what the user changed in their mail app, from the
-mailboxes. It goes by when something was done, and not by when a message came."""
+mailboxes. It goes by when something was done, and not by when a message came. And whose an address may be."""
 import collections
 import datetime
 
 import imap
 import job
+import notes
 import notice
 import senders
 import store
@@ -57,10 +58,12 @@ def status():
         "Waiting": [entry for entry in entries if entry.outcome == WAITING],
         "Put back": sorted(back, key=lambda entry: entry.id),
         f'In "{FILTERED}" and not put there by the job': dragged}
-    if any(groups.values()):
+    addresses = list(may_belong(state["addresses"], notes.read()))
+    if any(groups.values()) or addresses:
         print(f"\n{STRANGERS}")
     for title, found in groups.items():
         show(title, [listed(item, log) for item in reversed(found)])
+    show("May belong to someone in your notes", addresses)
     calls, cost = store.judging_cost(since)
     if calls:
         print(f"\n{counted(calls, 'answer')} from Claude in {DAYS} days, ${cost:.2f} at list price, trials included.")
@@ -77,6 +80,17 @@ def standing(account, about, log):
     return (f"{account['name']}: {checked}" + (f" ({about['error']})" if about.get("error") else "")
             + f", started {store.started(account).astimezone():%Y-%m-%d}."
             + (f" Newest message in the log: {clock(newest)}." if newest else ""))
+
+
+def may_belong(addresses, saved):
+    """A line for each of these addresses that isn't in the notes by now. It has the address whole, for the user to say
+    yes to."""
+    for one in addresses:
+        files = notes.whose(saved, one["name"], one["address"])
+        if files:
+            yield (f"  {shown(one['name'])} <{one['address']}>  {' and '.join(files)} {'have' if files[1:] else 'has'} "
+                   f"this name, which is the sender's word. By {one['last']} you had written to this address on "
+                   f"{counted(one['days'], 'day')}.")
 
 
 def of_senders(about):

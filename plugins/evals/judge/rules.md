@@ -44,6 +44,13 @@ I have a plot there. This year I help with the apple press, which runs until the
 - **flag**: something I have to do, bring, sign or answer by a date, also when the attached file alone says so
 - **keep**: everything else
 
+## Neighbours
+- From: Priya Natarajan
+- Do: flag, keep
+
+- **flag**: Priya asks me for something
+- **keep**: anything else, also when somebody else asks
+
 ## Marketing
 - Text: unsubscribe
 - Do: filter, keep
