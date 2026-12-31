@@ -15,6 +15,7 @@ import collections
 import glob
 import json
 import os
+import re
 import secrets
 import signal
 import sys
@@ -35,8 +36,8 @@ MAX_SHOWN = 30
 MAX_NOTE = 140
 MAX_LINE = 120  # of a turn or a note in the output of `turns`
 
-# In tokens. By default Claude Code compacts a conversation about 33,000 before the end of this window, or of the
-# model's own when that is smaller.
+# In tokens. Claude Code compacts a conversation about 33,000 before the end of a window. This is the default one,
+# unless the model's own is smaller.
 WINDOW = 400_000
 REMIND = 80_000  # new ones since the last pointer or reminder, before the user's next message brings up another
 NEAR = 60_000    # what is left of the window when a reminder doesn't wait for the user
@@ -125,7 +126,7 @@ def this_session():
 def span(option, text, found):
     """The first and last moment of the minute or second that an option names.
 
-    When the clocks go back, an hour comes twice. Then it's the one in which a turn began.
+    When the clocks go back, an hour comes twice. Then it's the one in which a turn began, or else the later one.
     """
     for form, length in TIMES.items():
         try:
@@ -134,7 +135,9 @@ def span(option, text, found):
             continue
         end = start + length - timedelta(microseconds=1)
         spans = [(start.replace(fold=fold).astimezone(), end.replace(fold=fold).astimezone()) for fold in (0, 1)]
-        return next(((a, b) for a, b in spans if any(began and a <= began <= b for began, _ in found)), spans[0])
+        past = [(a, b) for a, b in spans if a <= datetime.now().astimezone()]
+        return next(((a, b) for a, b in spans if any(began and a <= began <= b for began, _ in found)),
+                    max(past, default=spans[0]))
     fail(f"{option} takes a time such as \"2026-03-14 15:09\", with or without seconds, and not {text!r}")
 
 
@@ -174,7 +177,9 @@ def add(words, begin=None, end=None):
     }
     if begin:
         pointer["from"] = found[marks[0][1]][0].isoformat()
-    tokens = context(path)
+    # Up to where the conversation has pointers now, for `remind`: the end of this one's last turn.
+    last = turn_at(found, time) + 1 if end else len(found)
+    tokens = context(path, found[last][0] if last < len(found) else None)
     if tokens:
         pointer["tokens"] = tokens
     append(session, pointer)
@@ -281,19 +286,32 @@ def show_turns():
                 print(f"    pointer {p['id']}{since}: {shorten(p['note'])}")
 
 
+def part(pointer, found):
+    """The index of the first and the last turn that a pointer covers.
+
+    One without "from" begins after the session's previous pointer. One that marks an exact part is no such border,
+    since what came before it may have no pointer. It's only skipped when nothing lies between.
+    """
+    last = turn_at(found, pointer["time"])
+    if pointer["from"]:
+        return turn_at(found, pointer["from"]), last
+    stored = load(os.path.join(POINTERS, pointer["session"] + ".jsonl"))
+    ends = [turn_at(found, p["time"]) for p in stored if not p["from"]]
+    first = max((i + 1 for i in ends if i < last), default=0 if found[0][1] else 1)  # text before turn 1 is rare
+    before = stored[:[p["id"] for p in stored].index(pointer["id"])]
+    for begin, end in sorted(part(p, found) for p in before if p["from"]):
+        if begin <= first <= end < last:
+            first = end + 1
+    return first, last
+
+
 def read(pointer_id):
     pointer = next((p for p in recent() if p["id"] == pointer_id), None)
     if not pointer:
         fail(f"no recent pointer {pointer_id} in this project")
     path = transcript(pointer["session"])
     found = conversation(path)
-    # To the end of the pointer's turn, from where it says, or else from the turn after the session's previous pointer.
-    last = turn_at(found, pointer["time"])
-    if pointer["from"]:
-        first = turn_at(found, pointer["from"])
-    else:
-        earlier = [turn_at(found, p["time"]) for p in load(os.path.join(POINTERS, pointer["session"] + ".jsonl"))]
-        first = max((i + 1 for i in earlier if i < last), default=0)
+    first, last = part(pointer, found)
     texts = [text for _, texts in found[first:last + 1] for text in texts]
     if not texts:
         not_found(path)
@@ -308,8 +326,11 @@ def read(pointer_id):
     print("\n\n".join(texts))
 
 
-def context(path):
-    """How many tokens the last request had. None when the transcript doesn't say, as right after compaction."""
+def context(path, until=None):
+    """How many tokens the last request had, or the last one before a time.
+
+    None when the transcript doesn't say, or when the conversation was compacted since then.
+    """
     with open(path, "rb") as f:
         end, length = f.seek(0, os.SEEK_END), TAIL
         while True:
@@ -325,6 +346,8 @@ def context(path):
                         return None
                     if entry.get("type") != "assistant" or entry.get("isSidechain"):
                         continue
+                    if until and datetime.fromisoformat(entry["timestamp"].replace("Z", "+00:00")) >= until:
+                        continue
                     usage = entry["message"].get("usage") or {}
                     tokens = sum(usage.get(kind) or 0 for kind in (
                         "input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"))
@@ -335,6 +358,23 @@ def context(path):
             if not start:
                 return None
             length *= 4
+
+
+def window(event):
+    """How many tokens Claude Code lets a conversation have, going by what the user set or else by its default."""
+    size = (event.get("context_window") or {}).get("context_window_size") or WINDOW
+    try:
+        with open(os.path.join(CLAUDE, "settings.json"), encoding="utf-8") as f:
+            settings = json.load(f)
+        chosen = ((settings.get("modelSettings") or {}).get(event.get("model")) or {}).get("autoCompactWindow")
+        chosen = chosen or settings.get("autoCompactWindow")
+    except (OSError, AttributeError, TypeError, ValueError):
+        chosen = None
+    for value in (os.environ.get("CLAUDE_CODE_AUTO_COMPACT_WINDOW"), chosen, WINDOW):
+        number = re.fullmatch(r"(\d+)([km]?)", str(value).lower())
+        if number:  # and otherwise Claude Code ignores it too
+            tokens = int(number[1]) * {"": 1, "k": 1000, "m": 1_000_000}[number[2]]
+            return min(size, max(tokens, 100_000))  # the least that Claude Code takes
 
 
 def remind():
@@ -354,8 +394,10 @@ def remind():
         return
     session = event["session_id"]
     path = os.path.join(POINTERS, session + ".jsonl")
-    marks = parse(path, lambda record, _: int(record["tokens"])) if os.path.exists(path) else []
-    since = marks[-1] if marks else 0
+    since = 0  # up to where the conversation has pointers, or Claude was reminded
+    marks = parse(path, lambda record, _: (int(record["tokens"]), "counted" in record)) if os.path.exists(path) else []
+    for mark, again in marks:
+        since = mark if again else max(since, mark)
     now = datetime.now().astimezone()
     if tokens < since:  # compacted meanwhile, so the count starts again
         append(session, {"counted": True, "time": now.isoformat(), "tokens": tokens})
@@ -368,8 +410,7 @@ def remind():
         earlier = f" --to \"{now - timedelta(seconds=5):%Y-%m-%d %H:%M:%S}\""
         when = "Before you answer"
     else:
-        size = (event.get("context_window") or {}).get("context_window_size") or WINDOW
-        near = min(size, WINDOW) - NEAR
+        near = window(event) - NEAR
         if not since < near <= tokens or new < REMIND / 2:
             return
         earlier, when = "", "This conversation may be compacted soon. Before you go on"

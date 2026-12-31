@@ -211,6 +211,36 @@ class PointersTest(unittest.TestCase):
                 self.assertEqual(re.findall("^User: (.*)$", conversation, re.M), expected)
         self.assertIn(f"    pointer {one}, from {self.local(20)}: Docs alone\n", self.run_command("turns").stdout)
 
+    def test_an_exact_part_does_not_cut_what_others_cover(self):
+        def covered(id):
+            return "".join(re.findall("^User: (.*)$", self.run_command("read", id).stdout, re.M))
+
+        def exact(first, last):
+            return self.add("Part", "--from", self.local(10 * first), "--to", self.local(10 * last))
+
+        self.write_turns(*((10 * i, letter) for i, letter in enumerate("abcdef")))
+        first = self.add("First", "--to", self.local(30))
+        self.assertEqual(covered(exact(1, 1)), "b")
+        self.assertEqual(covered(first), "abcd")
+        exact(5, 5)
+        self.assertEqual(covered(self.add("Rest")), "ef")
+        (self.pointers / f"{SESSION}.jsonl").unlink()
+        for part in ((2, 3), (0, 1), (1, 1)):  # as when work from earlier gets its pointers, in any order
+            exact(*part)
+        rest = self.add("Rest")
+        self.assertEqual(covered(rest), "ef")
+        exact(4, 4)
+        self.assertEqual(covered(rest), "ef")
+        for part in ((2, 3), (0, 5)):  # one with turns before it that have no pointer, and one up to the same end
+            (self.pointers / f"{SESSION}.jsonl").unlink()
+            exact(*part)
+            self.assertEqual(covered(self.add("All")), "abcdef")
+
+    def test_read_begins_with_what_came_before_the_first_message(self):
+        self.write_transcript([said("assistant", "welcome"), said("user", "design", 1)])
+        shown = self.run_command("read", self.add("note")).stdout
+        self.assertTrue(shown.endswith("\n\nClaude: welcome\n\nUser: design\n"), shown)
+
     def test_from_takes_the_first_turn_of_its_minute(self):
         minute = START.replace(second=0, microsecond=0)
         self.write_transcript([{**said("user", text), "timestamp": (minute + timedelta(seconds=s)).isoformat()}
@@ -248,6 +278,8 @@ class PointersTest(unittest.TestCase):
                                for m, text in turns])
         printed = [line.split("  User: ") for line in self.run_command("turns").stdout.splitlines()]
         self.assertEqual([time[11:] for time, _ in printed], ["11:30:00", "12:30:00", "12:30:00", "13:30:00"])
+        added = self.run_command("add", "note", "--to", f"{printed[0][0][:10]} 12:20:00").stdout
+        self.assertTrue(added.endswith("  User: summer time\n"), added)  # no turn began then, so the later of the two
         self.write_transcript([{**said("user", text), "timestamp": (change + timedelta(minutes=m)).isoformat()}
                                for m, text in turns if text != "summer time"])
         for time, text in printed:
@@ -457,6 +489,47 @@ class PointersTest(unittest.TestCase):
         self.assertIsNone(self.remind("PostToolBatch"))
         self.uses(said("user", "design"), self.used(341_000))
         self.assertIsNotNone(self.remind("PostToolBatch"))
+
+    def test_a_pointer_to_earlier_work_counts_up_to_there(self):
+        self.want_pointers()
+        turns = [said("user", "design"), self.used(20_000, 1), said("user", "build", 10), self.used(60_000, 11),
+                 said("user", "docs", 20), self.used(90_000, 21)]
+        self.uses(*turns)
+        self.add("Build", "--from", self.local(10), "--to", self.local(10))
+        self.add("Design", "--to", self.local(0))
+        self.uses(*turns, said("user", "release", 30), self.used(139_999, 31))
+        self.assertIsNone(self.remind())
+        self.uses(*turns, said("user", "release", 30), self.used(140_000, 31))
+        self.assertIn("About 80,000 tokens", self.remind())
+        (self.pointers / f"{SESSION}.jsonl").unlink()
+        self.uses(*turns, {"type": "system", "subtype": "compact_boundary", "timestamp": at(25)},
+                  said("user", "release", 30), self.used(80_000, 31))
+        self.add("Docs", "--to", self.local(20))
+        self.assertIn("About 80,000 tokens", self.remind())  # what the pointer is to isn't in there
+
+    def test_the_window_that_the_user_set(self):
+        self.want_pointers()
+        settings = self.home / ".claude" / "settings.json"
+        settings.parent.mkdir()
+        ours = {"modelSettings": {"claude-a": {"autoCompactWindow": 300_000}}}
+        for content, variable, size, near in (
+            ("{}", None, 1_000_000, 340_000), ('{"autoCompactWindow": 200000}', None, 1_000_000, 140_000),
+            (json.dumps({**ours, "autoCompactWindow": 200_000}), None, 1_000_000, 240_000),
+            (json.dumps(ours), "1M", 1_000_000, 940_000), (json.dumps(ours), "500k", 200_000, 140_000),
+            (json.dumps(ours), "150000", 1_000_000, 90_000), (json.dumps(ours), "200", 1_000_000, 240_000 - 200_000),
+            (json.dumps(ours), "lots", 1_000_000, 240_000), ('{"modelSettings": [1]}', None, 1_000_000, 340_000),
+            ("[]", None, 1_000_000, 340_000), ("not JSON", None, 1_000_000, 340_000),
+        ):
+            with self.subTest(content=content, variable=variable):
+                settings.write_text(content)
+                self.env.pop("CLAUDE_CODE_AUTO_COMPACT_WINDOW", None)
+                if variable:
+                    self.env["CLAUDE_CODE_AUTO_COMPACT_WINDOW"] = variable
+                self.uses(self.used(near - 1))
+                self.assertIsNone(self.remind("PostToolBatch", size, model="claude-a"))
+                self.uses(self.used(near))
+                self.assertIsNotNone(self.remind("PostToolBatch", size, model="claude-a"))
+                (self.pointers / f"{SESSION}.jsonl").unlink()
 
     def test_the_count_after_compaction(self):
         self.want_pointers()
