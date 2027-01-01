@@ -1,5 +1,7 @@
 import json
+import os
 import re
+import time
 
 import mailbox
 from fake_imap import ICLOUD
@@ -43,7 +45,34 @@ class StatusTest(RunTest):
             "Put back": ["Winter sale", "Good news"], 'In "Filtered" and not put there by the job': ["Lunch"]})
         self.assertIn('unsure  [News]  "as told"', group(output, "Unsure")[0])
         self.assertIn("broke\"  (1 of 3 tries used)", group(output, "Not judged")[0])
-        self.assertRegex(output, r"\n4 answers from Claude in 30 days, \$0\.04 at list price, trials included\.\n")
+        self.assertIn("\n4 answers from Claude in 30 days, $0.04 at list price, trials and looks at emails before they were "
+                      "read included.\n", output)
+
+    def test_which_emails_are_not_sent(self):
+        """Also when nothing else is there to list, since an answer has the subject of a stranger."""
+        self.add("Lunch", more="Cc: a@example.net, b@example.net, c@example.net, d@example.net\r\n")
+        self.assertNotIn(STRANGERS, self.inbox("status"))
+        name = re.search(r"^  (\S+)", self.inbox("find"), re.M)[1]
+        self.inbox("answer", name, "--all", text="Hi.")
+        self.inbox("write", "--to", "dana@example.org", text="Subject: Thursday\n\nHi.")
+        folder = self.store / "outbox"
+        ids = {json.loads(path.read_text())["raw"].count("Thursday"): path.stem for path in folder.glob("*.json")}
+        for name, text in (("aaaaaa", "{"), ("bbbbbb", '{"own": 3}')):
+            (folder / f"{name}.json").write_text(text)
+        for seconds, name in enumerate((ids[1], "aaaaaa", ids[0], "bbbbbb")):  # the newest first
+            at = time.time() - 60 * seconds
+            os.utime(folder / f"{name}.json", (at, at))
+        output = self.inbox("status")
+        self.assertIn(f"\n{STRANGERS}\n\nNot sent (4)\n", output)
+        day = f"{ago(-7 * 24):%B} {ago(-7 * 24).day}"
+        self.assertEqual(group(output + "\n", "Not sent"), [
+            f'  {ids[1]}  to dana@example.org  "Thursday"  kept until {day}',
+            "  aaaaaa  can't be read; inbox drop aaaaaa deletes it",
+            f'  {ids[0]}  to priya@example.org, a@example.net, b@example.net and 2 more  "Re: Lunch"  kept until {day}',
+            "  bbbbbb  can't be read; inbox drop bbbbbb deletes it"])
+        for name in ("aaaaaa", "bbbbbb", *ids.values()):
+            self.inbox("drop", name)
+        self.assertNotIn("Not sent", self.inbox("status"))
 
     def test_what_went_to_suspicious(self):
         self.write("rules.md", SALE + NEWS)

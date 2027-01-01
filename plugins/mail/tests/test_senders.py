@@ -255,7 +255,7 @@ class FoldersTest(SendersTest):
     def test_a_view_of_all_mail(self):
         """As on Gmail: each folder is a label, and the view has all but the Trash and Junk."""
         view, sent, drafts, trash = "[Gmail]/All Mail", "[Gmail]/Sent Mail", "[Gmail]/Drafts", "[Gmail]/Trash"
-        self.server.lay_out({**GMAIL, drafts: "\\Drafts", "School": ""})
+        self.server.lay_out({**GMAIL, "School": ""})
         expected = {}
 
         def came(who, subject, folders, *said, sender=None, hours=2):
@@ -333,7 +333,7 @@ class FoldersTest(SendersTest):
             "not-sent": ("", "To: not-sent@example.com", "In-Reply-To: <{}>", "\\Drafts"),
             "discarded": ("", "To: discarded@example.com", "In-Reply-To: <{}>", "\\Trash"),
             "ignored": ("", "", "", "")}
-        for layout in ({**ICLOUD, "Drafts": ""}, {**GMAIL, "[Gmail]/Drafts": "\\Drafts"}):
+        for layout in (ICLOUD, GMAIL):
             with self.subTest(layout):
                 self.server.lay_out(layout)
                 folders = {"\\Drafts": "Drafts", **{mark: folder for folder, mark in layout.items()}}

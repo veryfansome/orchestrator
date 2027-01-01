@@ -130,7 +130,7 @@ def wait_for_the_job(names, commit):
     if errors:
         raise Trouble(f"the first run had trouble. {'; '.join(errors)}")
     print(f"Ready. The job runs the plugin as it is on main ({commit}). In sessions that are open, run "
-          "/reload-plugins, since they keep the hooks and the skill that they began with.")
+          "/reload-plugins, since they keep the hooks and the skills that they began with.")
     return 0
 
 
@@ -175,7 +175,7 @@ def remove():
             if os.path.exists(path):
                 os.remove(path)
                 print(f"Removed {path}")
-    for name in ("app", "app.new", "app.old"):
+    for name in ("app", "app.new", "app.old", "outbox"):
         if os.path.exists(store.path(name)):
             shutil.rmtree(store.path(name))
             print(f"Removed {store.path(name)}")

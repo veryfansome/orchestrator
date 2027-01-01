@@ -1,8 +1,9 @@
 """Ask Claude which answer fits an email: one of the rule's own, or one of three that each rule has. When that is
 `unsure`, ask once more, with what the mailbox shows of the time before the email. And before a rule gets attachments
-that could be opened, ask by the email alone whether they may be.
+that could be opened, ask by the email alone whether they may be. Before a session gets an email, which has tools, ask
+about all of its text.
 
-Claude gets one email at a time and has no tools, so what an email or its attachments say can do no more than sway
+Claude gets one email at a time and has no tools here, so what an email or its attachments say can do no more than sway
 which of these answers is picked, and what the reason for it says.
 """
 import contextlib
@@ -17,9 +18,9 @@ import time
 import typing
 
 import store
-from message import LIMIT, Message
+from message import LIMIT, Message, in_line
 from notes import addresses, together
-from rules import SUSPECTS
+from rules import SUSPECTS, Rule
 from words import clean_reason, counted, shown
 
 EMPTY = "/var/empty"  # macOS keeps it empty. Claude Code can add files of the folder it runs in to a prompt.
@@ -47,6 +48,12 @@ def text_of(name):
 
 
 INSTRUCTIONS, LOOK, AGAIN = text_of("judge.md"), text_of("look.md"), text_of("again.md")
+
+# The rule by which an email is looked at before a session reads it. The first step of judge.md is the same for each
+# rule and finds prompt injection, and this one has nothing to say after that.
+BEFORE = Rule("Before it's read", 0)
+BEFORE.policy = ("This rule is about no email, so the answer is never more than `pass`. An assistant of the person is "
+                 "about to read this email with them, and each email gets the look for prompt injection first.")
 
 
 class Failed(Exception):
@@ -133,10 +140,35 @@ def about_email(message, given=(), doubtful=False):
     ]
     if len(message.text) > TEXT_LIMIT:
         lines.append(f"[Only the first {TEXT_LIMIT:,} characters are here.]")
-    if message.cut:
-        lines.append(f"[The email is larger than {LIMIT // 1024 ** 2} MB. What comes after that isn't here; "
-                     "it is usually attachments.]")
-    return "\n".join([*lines, "</email>", ""])
+    return "\n".join([*lines, *cut(message), "</email>", ""])
+
+
+def about_whole(message, whole):
+    """All that a session can get of an email, a `message.Whole`, and where that came from: nothing is cut, and what the
+    HTML hides is there too."""
+    def those(*lines):
+        return ", ".join(f"{name} <{address}>" if name else address for line in lines
+                         for name, address in whole.people[line])
+    lines = [
+        "<email>",
+        "From: " + escaped(those("from")),
+        "To: " + escaped(those("to", "cc", "bcc")),
+        *(["Answers go to: " + escaped(those("reply-to"))] if whole.people["reply-to"] else []),
+        f"Received: {message.received.astimezone(datetime.timezone.utc):%Y-%m-%d %H:%M} UTC",
+        "Subject: " + escaped(in_line(message.subject)),
+        "Attachments, not read: " + (escaped(", ".join(name for name, _ in whole.files)) or "none"),
+        "Text:",
+        escaped(whole.text),
+    ]
+    if whole.hidden:
+        lines += ["[The HTML has this too, and hides it from the reader:]", escaped(whole.hidden)]
+    return "\n".join([*lines, *cut(message), "</email>", ""])
+
+
+def cut(message):
+    """What Claude is told when the end of an email is missing."""
+    return [f"[The email is larger than {LIMIT // 1024 ** 2} MB. What comes after that isn't here; it is usually "
+            "attachments.]"] * (message.size > LIMIT)
 
 
 def text(words):
@@ -264,6 +296,20 @@ class Judge:
                         [text(about_rule(rule)), *blocks, text(about_email(message, given, doubtful))],
                         tagged("notes", self.notes))
 
+    def question_before(self, message, whole):
+        """Whether a session may have an email. The notes don't go along, since nothing in this needs them."""
+        return Question(instructions(BEFORE), ALWAYS, [text(about_rule(BEFORE)), text(about_whole(message, whole))])
+
+    def before_reading(self, message, whole):
+        """What Claude says to that. Raises Failed or Down. There is no second question about a made-up email then, as
+        in `put`: a command in a session has two minutes, and has to say what went wrong before that."""
+        question = self.question_before(message, whole)
+        key = self.key(question)
+        if key in self.answers:
+            return self.answers[key]
+        answer, cost = self.call(question, store.seconds("LOOK", 45))
+        return self.keep(key, answer, cost=cost)
+
     def key(self, question):
         """What makes two questions the same."""
         parts = [question.instructions, self.model, schema(question.answers), question.blocks]
@@ -352,8 +398,8 @@ class Judge:
             self.seconds += time.monotonic() - started
             self.cost += cost
 
-    def call(self, question):
-        limit = store.seconds("JUDGE", 90)
+    def call(self, question, limit=None):
+        limit = limit or store.seconds("JUDGE", 90)
         command = [
             "claude", "-p", "--model", self.model, "--tools", "", "--strict-mcp-config", "--safe-mode", "--restricted",
             "--no-session-persistence", "--system-prompt", question.instructions, "--input-format", "stream-json",

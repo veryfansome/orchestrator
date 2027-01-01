@@ -1,18 +1,31 @@
 #!/usr/bin/env python3
 """Apply your mail rules, to new mail and to mail that is there, deal with single messages, see and undo what was done,
-and try changes on recent mail.
+and try changes on recent mail. And read, write and answer email, up to a draft in your mail app.
 
   inbox check [<address>...]                     sign in to the accounts, ask the judge, read the rules
   inbox try [<draft>] [--days <n>]               what the rules would do to recent mail
   inbox apply [--days <n>] [--rule <name>]       list what the rules would do with mail in the inbox
   inbox apply --yes <list>                       do what that list says
-  inbox find [<word>...] [--days <n>]            find messages by sender and subject
+  inbox find [<word>...] [--days <n>]            find messages by sender and subject, or with --sent or --drafts what
+                                                 you sent or have as a draft, by recipient and subject
   inbox senders [<sender>...]                    what became of the mail of senders, or which are worth a look
   inbox move <message>... --to <folder>          move messages to a folder that is there, to `inbox` or to `trash`
   inbox flag <message>... [--off]                set the flag of messages, or take it off
+  inbox read <message> [--whole] [--anyway]      print an email, after Claude has looked whether it tries to give
+                                                 orders to an AI
+  inbox write --to <address>... [--cc <address>...] [--bcc <address>...] [--from <account>]
+                                                 write an email. Its `Subject: ...`, an empty line and its text come on
+                                                 stdin
+  inbox answer <message> [--all] [--to <address>...] [--cc <address>...] [--bcc <address>...] [--anyway]
+                                                 answer an email, with the text on stdin
+  inbox read <email>                             print an email that waits
+  inbox change <email> [--to <address>...] [--cc [<address>...]] [--bcc [<address>...]]
+                                                 put other recipients into it, or what comes on stdin
+  inbox to-drafts <email>                        put it into your Drafts folder
+  inbox drop <email>                             throw it away
   inbox status                                   what was done in 30 days, what waits and what is wrong, what Claude
-                                                 was unsure about, and which addresses may belong to someone in your
-                                                 notes
+                                                 was unsure about, which addresses may belong to someone in your notes,
+                                                 and which emails aren't sent
   inbox log [<id>] [--rule <name>] [--outcome <outcome>] [--days <n>]
                                                  what was done with each message and why
   inbox undo <id>...                             take back what was done last with messages
@@ -25,9 +38,10 @@ and try changes on recent mail.
 
 `mail-init --start` starts the job. The first trial downloads the mail, and later ones run on that copy. With
 --download it's downloaded again, and with --fresh Claude is asked again. A <message> is the number that the log has
-for it, or the name that `inbox find` and `inbox apply` print, such as 2027-01-09-3f9c21e0. The rules are in
-~/.orchestrator/mail/rules.md, and the plugin's README describes them. `run`, `apply --yes`, `move`, `flag` and
-`undo` change mailboxes. The others don't, and what they read stays unread.
+for it, or the name that `inbox find` and `inbox apply` print, such as 2027-01-09-3f9c21e0. An <email> is one that was
+written here and isn't sent, such as 4c1f9a. It's kept for a week after its last change, and nothing here sends it. The
+rules are in ~/.orchestrator/mail/rules.md, and the plugin's README describes them. `run`, `apply --yes`, `move`, `flag`
+and `undo` change mailboxes, and `to-drafts` adds a draft to one. The others don't, and what they read stays unread.
 """
 import os
 import sys
@@ -51,14 +65,19 @@ import datetime
 import difflib
 import math
 import re
+import select
+import shlex
+import stat
 
 import apply
 import download
 import imap
 import job
 import judge
+import letter
 import notes
 import notice
+import outbox
 import rules
 import run
 import senders
@@ -412,6 +431,61 @@ def a_message(text):
         f"{text} is neither a message's number in the log nor a name such as 2027-01-09-3f9c21e0")
 
 
+def an_email(text):
+    """The name of an email that waits. One of its characters is a letter, which tells it from a number in the log."""
+    if re.fullmatch("[0-9a-f]{6}", text) and not text.isdigit():
+        return text
+    raise argparse.ArgumentTypeError(f"{text} isn't the name of an email that waits, such as 4c1f9a")
+
+
+def either(text):
+    """What can be read: an email that waits, or a message."""
+    with contextlib.suppress(argparse.ArgumentTypeError):
+        return an_email(text)
+    try:
+        return a_message(text)
+    except argparse.ArgumentTypeError as e:
+        raise argparse.ArgumentTypeError(f"{e}, nor the name of an email that waits, such as 4c1f9a") from None
+
+
+def an_address(text):
+    """An address alone. A name that someone types with it says nothing that can be checked."""
+    problem = letter.problem(text)
+    if problem:
+        raise argparse.ArgumentTypeError(f"{text} {problem}")
+    return text
+
+
+def words_given():
+    """What comes on stdin, or "" when that is a terminal. The text of an email isn't an argument, since the shell would
+    change a `$` in it. In Claude Code, stdin is a socket that stays open when the same call has a heredoc for another
+    command. So one on which nothing comes counts as empty."""
+    if sys.stdin is None or sys.stdin.isatty():
+        return ""
+    if stat.S_ISSOCK(os.fstat(sys.stdin.fileno()).st_mode) and not select.select([sys.stdin], [], [], 1)[0]:
+        return ""
+    try:
+        return sys.stdin.buffer.read().decode("utf-8")
+    except UnicodeDecodeError:
+        raise Trouble("what came on stdin isn't text in UTF-8") from None
+
+
+def read(name, whole, anyway):
+    if isinstance(name, str) and len(name) == 6:
+        return outbox.show(name)
+    return single.read(name, whole, anyway, all_the_same())
+
+
+def all_the_same():
+    """This command, for when the user wants an email that is held back."""
+    return f"inbox {shlex.join(sys.argv[1:])} --anyway"
+
+
+def answer(args):
+    text = outbox.text_of_answer(words_given())
+    outbox.answer(single.fetch(args.message, args.anyway, all_the_same()), args.all, args.to, args.cc, args.bcc, text)
+
+
 def main():
     parser = argparse.ArgumentParser(prog="inbox", description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -430,6 +504,10 @@ def main():
     finding = commands.add_parser("find", help="find messages by sender and subject")
     finding.add_argument("words", nargs="*", metavar="word", help="part of the sender or the subject; each has to fit")
     finding.add_argument("--days", type=days_of_a_mailbox, default=30, help="how far back to look (30)")
+    place = finding.add_mutually_exclusive_group()
+    place.add_argument("--sent", action="store_const", dest="place", const=single.SENT,
+                       help="what you sent, by recipient and subject")
+    place.add_argument("--drafts", action="store_const", dest="place", const=single.DRAFTS, help="the same for drafts")
     asking = commands.add_parser("senders", help="what became of the mail of senders, or which are worth a look")
     asking.add_argument("names", nargs="*", metavar="sender", help="as in a From: line: an address, @ and a domain, a "
                         "phrase in the name, or the file of a note, such as orgs/lakeside-singers.md")
@@ -439,8 +517,33 @@ def main():
     flagging = commands.add_parser("flag", help="set the flag of messages, or take it off")
     flagging.add_argument("messages", nargs="+", type=a_message, metavar="message", help="its number or name")
     flagging.add_argument("--off", action="store_true", help="take it off")
+    # Without short forms of --anyway, which a rule of Claude Code's permissions can name.
+    printing = commands.add_parser("read", allow_abbrev=False, help="print an email")
+    printing.add_argument("name", type=either, help="a message's number or name, or the name of an email that waits")
+    printing.add_argument("--whole", action="store_true", help=f"also what comes after {single.SHOWN:,} characters")
+    writing = commands.add_parser("write", help="write an email: `Subject: ...`, an empty line and its text on stdin")
+    writing.add_argument("--from", dest="sender", metavar="account", help="its name or address, when there are several")
+    answering = commands.add_parser("answer", allow_abbrev=False, help="answer an email, with the text on stdin")
+    answering.add_argument("message", type=a_message, help="its number or name")
+    answering.add_argument("--all", action="store_true", help="answer everyone who got it")
+    for one in (printing, answering):
+        one.add_argument("--anyway", action="store_true", help="without the look whether it tries to give orders to an "
+                         "AI, for when the user wants that")
+    changing = commands.add_parser("change", help="put other recipients into an email that waits, or the text or "
+                                   "`Subject: ...` that comes on stdin")
+    dropping = commands.add_parser("drop", help="throw an email that waits away")
+    handing = commands.add_parser("to-drafts", help="put an email that waits into your Drafts folder")
+    for one in (changing, dropping, handing):
+        one.add_argument("email", type=an_email, help="its name, such as 4c1f9a")
+    for one, usual, number in ((writing, [], "+"), (answering, [], "+"), (changing, None, "*")):
+        several = dict(action="extend", type=an_address, metavar="address", default=usual)  # also when it's given twice
+        one.add_argument("--to", nargs="+", required=one is writing, **several,
+                         help="whom it goes to" if one is writing else "in place of whom it would go to")
+        instead = "in place of everyone who is in it now; nobody when no address follows" if one is changing else ""
+        one.add_argument("--cc", nargs=number, **several, help=instead or None)
+        one.add_argument("--bcc", nargs=number, **several, help=instead or "hidden from the others")
     commands.add_parser("status", help="what was done in 30 days, what waits and what is wrong, what Claude was unsure "
-                        "about, and which addresses may belong to someone in your notes")
+                        "about, which addresses may belong to someone in your notes, and which emails aren't sent")
     reading = commands.add_parser("log", help="what was done with each message and why")
     reading.add_argument("id", nargs="?", type=int, help="a message, by its number: each thing that happened to it")
     reading.add_argument("--rule", help="the messages that this rule decided")
@@ -471,10 +574,16 @@ def main():
         return {"check": lambda: check(args.addresses),
                 "try": lambda: try_rules(args.draft, args.days, args.fresh, args.download),
                 "apply": lambda: apply.do(args.yes) if args.yes else apply.list_mail(args.days or 7, args.rule),
-                "find": lambda: single.find(args.words, args.days),
+                "find": lambda: single.find(args.words, args.days, args.place),
                 "senders": lambda: senders.look_up(args.names),
                 "move": lambda: single.move(args.messages, args.to),
                 "flag": lambda: single.flag(args.messages, not args.off),
+                "read": lambda: read(args.name, args.whole, args.anyway),
+                "write": lambda: outbox.write(args.to, args.cc, args.bcc, args.sender, words_given()),
+                "answer": lambda: answer(args),
+                "change": lambda: outbox.change(args.email, args.to, args.cc, args.bcc, words_given()),
+                "drop": lambda: outbox.drop(args.email),
+                "to-drafts": lambda: outbox.to_drafts(args.email),
                 "status": status.status,
                 "log": lambda: status.show_log(args.id, args.rule, args.outcome, args.days),
                 "undo": lambda: undo.by_id(args.ids) if args.ids else undo.many(

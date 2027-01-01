@@ -21,6 +21,11 @@ DAYS = 30  # how far back `inbox log`, `inbox status` and the notice on suspicio
 DECISION = ("rule", "outcome", "folder", "why", "tries", "until", "down")  # written together, those that are None too
 
 
+def found_suspicious(line):
+    """Whether a line says that Claude found prompt injection in the message, whatever was done with it then."""
+    return line.get("outcome") == SUSPICIOUS or bool(line.get("suspect"))
+
+
 class Entry:
     """A message in the log. `lines` is what happened to it, oldest first, and the attributes have the newest
     values: `at` is the time of the last line, and `folder` where the message was to go. `decided` is the outcome
@@ -80,6 +85,11 @@ class Entry:
         return self.decided == BY_COMMAND
 
     @property
+    def suspicious(self):
+        """Whether Claude ever found prompt injection in it. An undo says where it belongs, and not that it's fine."""
+        return any(map(found_suspicious, self.lines))
+
+    @property
     def places(self):
         """Where the log has the message: in two folders as long as a move isn't confirmed."""
         if self.moving:
@@ -135,8 +145,7 @@ class Log:
         one's address before it, the oldest first. One that was suspicious or whose attachments stayed closed doesn't
         show what this sender usually sends, whatever was done with it since."""
         def odd(line):
-            return (line.get("outcome") == SUSPICIOUS or line.get("suspect")
-                    or line.get("files") and not Files(*line["files"]).given)
+            return found_suspicious(line) or line.get("files") and not Files(*line["files"]).given
         return sorted((entry.received, entry.subject, entry.values["attachments"]) for entry in self.entries.values()
                       if entry.sender == message.sender and entry.received < message.received
                       and entry.values.get("attachments") and not any(map(odd, entry.lines)))[-EARLIER:]

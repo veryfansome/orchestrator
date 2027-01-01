@@ -1,6 +1,6 @@
 """Mail over IMAP. Reading leaves no trace: folders are opened read-only, and what is read stays unread. What
-changes a mailbox is `move`, `remove` and `flag`, for the job, for commands and for undo. This is the one module that
-knows IMAP."""
+changes a mailbox is `move`, `remove` and `flag`, for the job, for commands and for undo, and `add`, for a draft. This
+is the one module that knows IMAP."""
 import contextlib
 import datetime
 import imaplib
@@ -26,6 +26,10 @@ DAY = datetime.timedelta(days=1)
 
 class Refused(Trouble):
     """The server didn't take the password."""
+
+
+class Lost(Trouble):
+    """The connection failed, so it isn't known whether the server did what it was asked last."""
 
 
 @contextlib.contextmanager
@@ -65,7 +69,7 @@ def in_words(host):
     except ssl.SSLCertVerificationError as e:
         raise Trouble(f"the certificate of {host} can't be verified ({e.verify_message})") from None
     except (imaplib.IMAP4.abort, OSError) as e:  # among them no network, no answer in time and a lost connection
-        raise Trouble(f"no connection to {host} ({words(e)})") from None
+        raise Lost(f"no connection to {host} ({words(e)})") from None
     except imaplib.IMAP4.error as e:
         raise Trouble(f"{host} answered with an error ({words(e)})") from None
     except ValueError as e:  # a port that isn't a number, or a name that can't be read
@@ -84,8 +88,9 @@ def quoted(name):
 
 class Mailbox:
     """A signed-in account: `offers` is what the server says it can do, `folders` has each folder's marks by its
-    name, and `trash` and `junk` are the names of its Trash and of its Junk or None. Junk is the folder with that name
-    when none is marked as it, as on iCloud. `confirms` is how the server says whether an email is from its address.
+    name, and `trash`, `junk` and `drafts` are the names of its Trash, its Junk and its folder for drafts, or None. Junk
+    and Drafts are the folders with that name when none is marked as it, as on iCloud. `confirms` is how the server says
+    whether an email is from its address.
 
     A folder is opened again for each step, because what a server says about it is as old as its opening."""
 
@@ -99,6 +104,7 @@ class Mailbox:
         self.folders = {INBOX: set(), **self.list_folders()}
         self.trash = self.marked("\\trash")
         self.junk = self.marked("\\junk") or self.named("Junk")
+        self.drafts = self.marked("\\drafts") or self.named("Drafts")
 
     def ask(self, what, command, *args):
         """The data that a command gives. imaplib returns a refusal like any other answer."""
@@ -247,6 +253,10 @@ class Mailbox:
         """Set or clear the flag of a message in the folder that is open for writing."""
         self.ask("change its flag", self.server.uid, "STORE", uid, "+FLAGS.SILENT" if on else "-FLAGS.SILENT",
                  r"(\Flagged)")
+
+    def add(self, folder, raw):
+        """Put a draft into a folder, as one that was read."""
+        self.ask(f'add a draft to "{folder}"', self.server.append, quoted(folder), r"(\Draft \Seen)", None, raw)
 
     def move(self, uid, item, source, target, spare):
         """Move a message by copy, look and remove. So it's in one of the folders at each moment, and in both

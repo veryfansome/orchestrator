@@ -47,9 +47,11 @@ def when(text):
     return datetime.datetime.fromisoformat(re.sub("[zZ]$", "+00:00", text)).astimezone()
 
 
-def make_folder():
-    os.makedirs(path(), exist_ok=True)
-    os.chmod(path(), 0o700)
+def make_folder(*names):
+    """Make the folder of this plugin, or one in it."""
+    for folder in (path(), path(*names)):
+        os.makedirs(folder, exist_ok=True)
+        os.chmod(folder, 0o700)
 
 
 def config():
@@ -61,7 +63,8 @@ def config():
         servers = [account["confirms"] for account in accounts if "confirms" in account]
         fine = isinstance(found.setdefault("model", MODEL), str) and all(
             isinstance(account[key], str) for account in accounts for key in ("name", "address", "host")) and all(
-            isinstance(name, str) and name.strip() for name in servers)
+            isinstance(name, str) and name.strip() for name in servers) and all(
+            isinstance(account.get("sender", ""), str) for account in accounts)  # an empty one says: no name
         for account in accounts:
             started(account)
     except FileNotFoundError:
@@ -72,6 +75,14 @@ def config():
     if not fine:
         raise Trouble(f"{path('config.json')} has a value that isn't text, or an empty one. Fix it, or delete it and "
                       "run mail-init again")
+    return found
+
+
+def accounts():
+    """The accounts in config.json, for what can't be done without one."""
+    found = config()["accounts"]
+    if not found:
+        raise Trouble("there are no accounts yet; mail-init <address> adds one")
     return found
 
 
@@ -96,12 +107,16 @@ def save_config(config):
     replace("config.json", json.dumps(config, indent=2, ensure_ascii=False) + "\n")
 
 
+AT_WORK = ('the job or another command is at work; try again in a few minutes. After "inbox apply --yes" it can take '
+           "longer")
+
+
 @contextlib.contextmanager
-def locked(wait):
-    """Be the one process that changes mailboxes and what is written about them. Raises Busy when another one still
-    does after `wait` seconds."""
-    make_folder()
-    with private_file("lock", os.O_APPEND) as f:
+def locked(wait, folder="", busy=AT_WORK):
+    """Be the one process that changes mailboxes and what is written about them, or with a `folder` the one that changes
+    what is in there. Raises Busy when another one still does after `wait` seconds."""
+    make_folder(folder)
+    with private_file(os.path.join(folder, "lock"), os.O_APPEND) as f:
         end = time.monotonic() + wait
         while True:
             try:
@@ -109,8 +124,7 @@ def locked(wait):
                 break
             except BlockingIOError:
                 if time.monotonic() >= end:
-                    raise Busy('the job or another command is at work; try again in a few minutes. After "inbox apply '
-                               '--yes" it can take longer') from None
+                    raise Busy(busy) from None
                 time.sleep(0.1)
         yield
 

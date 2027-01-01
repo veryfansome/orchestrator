@@ -6,7 +6,7 @@ import unittest
 from unittest import mock
 
 from home import PLUGIN, MailTest
-from notes import addresses, compared, read, stands_for, together, whose
+from notes import addresses, compared, has_name, read, stands_for, together, whose
 
 sys.path.append(str(PLUGIN.parent / "memory-extended" / "lib"))
 import entries
@@ -104,6 +104,17 @@ class WhoseTest(unittest.TestCase):
                 notes = {dana: "# Dana Whitlock\n\n", tobias: "# Tobias Lind\n\n"}
                 notes[file] += line + "\n"
                 self.assertEqual(whose(notes, "Dana Whitlock", self.ADDRESS), [] if there else [dana], (file, line))
+
+    def test_who_has_a_name_and_another_address(self):
+        """For a warning, one that is only mentioned in the notes is as unknown as one that isn't there."""
+        dana, other = "people/dana-whitlock.md", "people/someone.md"
+        for line, known in [(f"- Email: {self.ADDRESS}", True), ("- Email: DANA@lakeside-singers.example (former)", True),
+                            ("", False), (f"## Notes\n- It isn't {self.ADDRESS}.", False)]:
+            for file in (dana, other):
+                notes = {dana: "# Dana Whitlock\n\n", other: "# Someone\n\n"}
+                notes[file] += line + "\n"
+                self.assertEqual(has_name(notes, "DANA Whitlock", self.ADDRESS), [] if known else [dana], (file, line))
+                self.assertEqual(has_name(notes, "", self.ADDRESS), [])
 
 
 class StandsForTest(unittest.TestCase):

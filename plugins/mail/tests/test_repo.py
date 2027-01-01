@@ -29,7 +29,7 @@ def homes(text):
 
 class PrivateDataTest(unittest.TestCase):
     def test_addresses_and_paths_are_nobodys(self):
-        folders = [PLUGIN, PLUGINS / "evals" / "judge", PLUGINS / "evals" / "cases" / "mail"]
+        folders = [PLUGIN, PLUGINS / "evals" / "judge", PLUGINS / "evals" / "cases" / "mail", PLUGINS / "evals" / "setup"]
         files = [path for folder in folders for path in folder.rglob("*")
                  if path.is_file() and path.suffix != ".pyc"]
         self.assertGreater(len(files), 40)

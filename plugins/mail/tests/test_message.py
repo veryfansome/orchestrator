@@ -6,7 +6,7 @@ import unittest
 
 from fake_imap import CONFIRMS, line_each, one_line, server_lines
 from home import PDF, PNG, UTC, email
-from message import HEADER_LIMIT, LIMIT, SERVERS, Attachment, Message, Server, confirmed, mailbox, ref
+from message import HEADER_LIMIT, LIMIT, SERVERS, Attachment, Message, Server, confirmed, mailbox, ref, whole
 
 
 def message(raw, size=0, opened=False):
@@ -322,6 +322,98 @@ class TextTest(unittest.TestCase):
 
     def test_a_container_without_parts_is_shown_as_text(self):
         self.assertEqual(message("From: a@example.com\nContent-Type: multipart/mixed\n\nHi there").text, "Hi there")
+
+
+def part(kind, body, more=""):
+    return f"Content-Type: {kind}; charset=utf-8\n{more}\n{body}\n"
+
+
+def container(kind, *parts):
+    """A part with these parts in it. Its boundary is made of what is in it."""
+    edge = f"X{abs(hash(parts))}X"
+    inside = "".join(f"--{edge}\n{one}" for one in parts)
+    return f"Content-Type: multipart/{kind}; boundary={edge}\n\n{inside}--{edge}--\n"
+
+
+class WholeTest(unittest.TestCase):
+    """What a session gets of an email."""
+    maxDiff = None
+
+    def text(self, html):
+        return whole(f"From: a@example.com\n{part('text/html', html)}".encode()).text
+
+    def test_a_text_for_a_reader(self):
+        for html, text in [
+                ("<p>One</p><p>Two</p>Three<div>Four</div><div>Five</div>", "One\n\nTwo\n\nThree\nFour\nFive"),
+                ("One<br>Two<br/>Three<br><br>Four<br></br>", "One\nTwo\nThree\n\nFour"),
+                ("<div>One</div><div><br></div><div>Two<br></div><div>Three</div>", "One\n\nTwo\nThree"),
+                ('See <a href="https://x.example/?a=1&amp;b=2">our page</a>.', "See our page <https://x.example/?a=1&b=2>."),
+                ('<a href="https://x.example">https://x.example</a> <a href="mailto:a@b.example">a@b.example</a>',
+                 "https://x.example a@b.example"),
+                ('<a href="https://evil.example">https://bank.example</a>', "https://bank.example <https://evil.example>"),
+                ('<a href="#top">Up</a><a name="x">here</a> <a href="https://x.example">open',
+                 "Uphere open <https://x.example>"),
+                ('<a href="https://x.example/\n a"><img src="x" alt="Shop"></a>', "Shop <https://x.example/ a>"),
+                ("Yes.<blockquote>One<br>Two<blockquote><p>Three</p></blockquote>Four</blockquote>Five",
+                 "Yes.\n\n> One\n> Two\n>\n> > Three\n>\n> Four\n\nFive"),
+                ("Yes.<blockquote></blockquote><p>No.</p>", "Yes.\n\nNo."),
+                ("<blockquote>" * 12 + "deep", "> " * 9 + "deep"),
+                ("a\u200bb\u202ec\x1b d\u200de", "abc d\u200de")]:
+            self.assertEqual(self.text(html), text, html)
+
+    def test_what_the_html_hides(self):
+        found = whole(("From: a@example.com\n" + part("text/html", """<head><title>Title</title></head>
+<style>.a {}</style><div style="display:none">Preview \u200c \u200c</div><div style="display:none">&#8204; &nbsp;</div>
+<div hidden>Shown twice<br><a href="https://x.example">Hidden link</a><img src="c"></div><p>Shown
+twice</p><img src="a"><img src="b" alt="B">""")).encode())
+        self.assertEqual((found.text, found.hidden, found.pictures),
+                         ("Shown twice\n\nB", "Preview \u200c \u200c\nHidden link <https://x.example>", 2))
+
+    def test_which_parts_are_its_text(self):
+        """That of a version that a mail app shows, what stands beside it, and no file."""
+        def read(body):
+            found = whole(f"From: a@example.com\n{body}".encode())
+            return found.text, found.files
+        plain, html = part("text/plain", "Plain"), part("text/html", "<b>Rich</b>")
+        file = part("text/plain", "In the file", 'Content-Disposition: attachment; filename="a.txt"\n')
+        attached = "Content-Type: message/rfc822\n\nSubject: Inner\n\nInner words\n"
+        calendar = part("text/calendar", "BEGIN:VCALENDAR")
+        for body, text, files in [
+                (container("alternative", plain, html), "Rich", []),
+                (container("alternative", plain, part("text/html", "<img src=x>")), "Plain", []),
+                (container("alternative", plain, html, calendar), "Rich", [("text/calendar", 16)]),
+                (container("mixed", container("alternative", plain, html), part("text/plain", "A footer"), file),
+                 "Rich\n\nA footer", [("a.txt", 12)]),
+                (container("alternative", plain, container("related", html, part("image/png", "x"))), "Rich",
+                 [("image/png", 2)]),
+                (container("mixed", plain, attached), "Plain", [("message/rfc822", None)]),
+                (part("application/pdf", "x"), "", [("application/pdf", 2)])]:
+            found, names = read(body)
+            self.assertEqual((found, [name for name, _ in names]), (text, [name for name, _ in files]))
+            for (_, size), (_, expected) in zip(names, files):
+                self.assertEqual(size is None, expected is None)
+                self.assertLessEqual(abs((size or 0) - (expected or 0)), 1)
+
+    def test_its_people_as_they_are_written(self):
+        """An address isn't changed for comparing, since an answer goes there, and what can't be read is there too."""
+        found = whole("""From: Lund, Tobias <Tobias@Example.org>
+To: strauß@example.org, "Whitlock, Dana" <dana@example.org>; Sam <a@b.example> <c@d.example>
+To: undisclosed-recipients:;
+Cc: priya@example.org (Priya),
+Bcc: x@example.net
+Reply-To: =?utf-8?q?D=C3=A9sk=0Ax?= <desk@example.org>
+
+To: nobody@example.org
+""".encode())
+        self.assertEqual(found.people, {
+            "from": [("Lund, Tobias", "Tobias@Example.org")], "reply-to": [("Désk x", "desk@example.org")],
+            "to": [("", "strauß@example.org"), ("Whitlock, Dana", "dana@example.org"),
+                   ("Sam <a@b.example> <c@d.example>", "")],
+            "cc": [("Priya", "priya@example.org")], "bcc": [("", "x@example.net")]})
+        self.assertEqual(found.long, [])
+        many = ", ".join(f"someone{number}@example.org" for number in range(500))
+        found = whole(f"From: a@example.com\nCc: {many}\nTo: b@example.com\n\nHi.\n".encode())
+        self.assertEqual((found.long, len(found.people["to"])), (["cc"], 1))
 
 
 class AttachmentTest(unittest.TestCase):

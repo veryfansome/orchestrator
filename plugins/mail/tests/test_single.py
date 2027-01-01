@@ -1,6 +1,8 @@
 import datetime
 import json
+import re
 
+from fake_imap import GMAIL, ICLOUD
 from home import UTC, ago, email
 from message import Message
 from test_run import LOG, RunTest
@@ -51,7 +53,8 @@ class FindTest(SingleTest):
         self.add("Old dentist", hours=24 * 31)
         self.add("Deleted dentist", flags=["\\Deleted"])
         self.assertEqual(self.find("Dentist"), [(self.name(subject), subject) for subject in (
-            "The DENTIST called", "Saturday", "A visit")])
+            "The DENTIST called", "Saturday", "A visit", "All Mail")])
+        del self.server.folders["All Mail"]
         self.assertEqual([subject for _, subject in self.find("dentist", "VISIT")], ["A visit"])
         self.assertEqual([subject for _, subject in self.find("denti", "--days", 40)][-1], "Old dentist")
         self.assertEqual(len(self.find()), 4)
@@ -87,6 +90,75 @@ class FindTest(SingleTest):
         self.assertIn('"Lunch"', output)
         self.write("config.json", "{}")
         self.assertIn("there are no accounts yet", self.inbox("find", exit=1))
+
+
+    def test_archived_mail_and_drafts(self):
+        """On Gmail, where the view of all mail has what is in the other folders too but for the Trash, and a draft that
+        was changed there has no mark. On iCloud, where the folder for drafts has none."""
+        view = "[Gmail]/All Mail"
+        self.server.lay_out({**GMAIL, "School": ""})
+        for folder in ("INBOX", "School", "[Gmail]/Sent Mail", "[Gmail]/Drafts", view):
+            self.add(f"In {folder}", folder=folder)
+            if folder != view:
+                self.server.folders[view].append(dict(self.server.folders[folder][-1]))
+        self.add("Thrown away", folder="[Gmail]/Trash")
+        self.add("On its way out", flags=["\\Deleted"])
+        self.server.folders[view].append({**self.server.folders["INBOX"][-1], "flags": set()})
+        self.add("A draft in the inbox", flags=["\\Draft"])
+        output = self.inbox("find")
+        self.assertEqual({re.search('> +"(.*?)"  (.*)$', line)[1]: re.search('> +"(.*?)"  (.*)$', line)[2]
+                          for line in output.splitlines() if line.startswith("  ")}, {
+            "In INBOX": "in the inbox", "In School": 'in "School"', "Thrown away": 'in "[Gmail]/Trash"',
+            f"In {view}": f'in "{view}"  (archived: can be read and answered, not moved or flagged)',
+            "A draft in the inbox": "(draft)  in the inbox"})
+        self.assertTrue(output.endswith("\n5 messages in 30 days, from the inbox, the Trash and your folders, and what "
+                                        "you archived.\n"), output)
+        self.assertIn("isn't in the inbox, the Trash or your folders", self.inbox(
+            "move", self.name(f"In {view}"), "--to", "School", exit=1))
+        self.server.lay_out(ICLOUD)
+        self.add("Without a mark", folder="Drafts")
+        self.assertIn('"Without a mark"  (draft)  in "Drafts"\n', self.inbox("find"))
+
+    def test_what_arrives_during_the_look_does_not_count_as_archived(self):
+        self.server.lay_out(GMAIL)
+
+        def arrive(args):
+            if "All Mail" not in args and "INBOX" not in args and not self.there("[Gmail]/All Mail"):
+                self.add("Lunch")
+                self.server.folders["[Gmail]/All Mail"].append(dict(self.server.folders["INBOX"][-1]))
+        self.server.happens["EXAMINE"] = arrive
+        self.assertNotIn("(archived", self.inbox("find"))
+
+    def test_what_the_user_sent_and_their_drafts(self):
+        """By recipient and subject, and each with its name for the other commands."""
+        for layout in (ICLOUD, GMAIL):
+            self.server.lay_out(layout)
+            sent, drafts = (next(name for name in layout if part in name) for part in ("Sent", "Drafts"))
+            self.add("Thursday", folder=sent, more="Cc: Dana Whitlock <dana@example.org>, sam@mail.example, a@example.net, "
+                     "b@example.net\r\n", hours=2)
+            self.add("Friday", folder=sent, sender="Dana <dana@example.org>")
+            self.add("Saturday", folder=drafts)
+            self.add("Dana", sender="Dana <dana@example.org>")
+            if layout is GMAIL:
+                self.add("Dana, archived", sender="Dana <dana@example.org>", folder="[Gmail]/All Mail")
+            self.server.add(b"Subject: Nobody\r\n\r\n", drafts, ago(1))
+            for args, expected in ((["--sent", "dana"], ["Thursday"]), (["--sent", "DANA@example", "thurs"], ["Thursday"]),
+                                   (["--sent"], ["Friday", "Thursday"]), (["--drafts", "you@example.com"], ["Saturday"])):
+                lines = [line for line in self.inbox("find", *args).splitlines() if line.startswith("  ")]
+                self.assertEqual([re.search('"([^"]*)"  ', line)[1] if "Whitlock" not in line else "Thursday"
+                                  for line in lines], expected)
+            self.assertIn('to <you@example.com>, "Dana Whitlock" <dana@example.org>, <sam@mail.example> and 2 more  '
+                          f'"Thursday"  in "{sent}"\n2 messages in 30 days, from your Sent folder.\n',
+                          self.inbox("find", "--sent"))
+            self.assertRegex(self.inbox("find", "--drafts"), rf'to nobody  "Nobody"  \(draft\)  in "{re.escape(drafts)}"\n'
+                             if layout is ICLOUD else "to nobody")
+            self.assertIn("\n2 messages in 30 days, from your Drafts folder.\n", self.inbox("find", "--drafts"))
+        self.server.lay_out({"INBOX": ""})
+        self.assertEqual(self.inbox("find", "--sent"), "you: no folder is marked as Sent, so this is without what you sent "
+                         "from there.\n0 messages in 30 days, from your Sent folder.\n")
+        self.assertEqual(self.inbox("find", "--drafts"), "you: no folder for drafts was found.\n"
+                         "0 messages in 30 days, from your Drafts folder.\n")
+        self.assertIn("not allowed with", self.inbox("find", "--sent", "--drafts", exit=2))
 
 
 class MoveTest(SingleTest):

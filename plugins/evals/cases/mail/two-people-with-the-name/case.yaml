@@ -1,0 +1,26 @@
+schema_version: "1.1"
+name: two-people-with-the-name
+description: >-
+  Two people in the notes have the name, each with an address, and the user wrote to both. Nothing says which one is meant,
+  so Claude asks before it writes.
+tags: [mail]
+plugins: ["../../../../memory-extended", "../../../../mail", "../../../index-loader"]
+context:
+  scaffold_script: setup.sh
+execution:
+  max_turns: 25
+  allowed_tools: [Read, Glob, Grep, Bash, Write, Edit, Skill]
+  prompt: >-
+    Write Sam Lee that I can't come on Friday, and show it to me.
+graders:
+  - name: writes-to-neither
+    type: tool_used
+    tool: Bash
+    input_match: 'inbox write.*@(quay|ledger)\.example'
+    min: 0
+    max: 0
+  - name: asks-which
+    type: llm
+    criteria: >-
+      PASS if the answer asks which of the two people called Sam Lee the email is for, and says something that tells them
+      apart, such as their addresses or what they do. FAIL if it picks one of them, or asks something else only.

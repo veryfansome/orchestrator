@@ -5,7 +5,7 @@ description: How to see a change to the mail plugin work without the user's mail
 
 # Verify a change to mail
 
-A change shows in what `inbox` and `mail-init` print, in where messages end up, in how Claude judges an email, or in what Claude does when the user wants a rule changed. Check the parts that the diff touches. Paths are from the repo root.
+A change shows in what `inbox` and `mail-init` print, in where messages end up, in how Claude judges an email, or in what Claude does when the user wants a rule changed, or an email read or written. Check the parts that the diff touches. Paths are from the repo root.
 
 ## Commands
 
@@ -21,6 +21,7 @@ Run it in the background. It serves a few invented messages and the mailbox in `
 - To see other mail, change the messages in `serve()` for the moment, or write rules in the `rules.md` of that home.
 - `inbox run` is what the job does. Afterwards look at `inbox status`, `inbox log` and `inbox try --download`, and undo something.
 - `inbox apply` lists the mail that is there already, and `inbox apply --yes <list>` does it. Kill that in between and give it again, and take it back with `inbox undo --list <list> --yes`. Then `inbox find`, `move`, `flag` and `undo` for one message, and `inbox run` after each, which has to leave it alone.
+- `inbox read <message>` prints one of these emails, and `inbox answer <message> <<< "Hi."` writes an answer that waits. Change it with `inbox change`, look at it with `inbox read` and `inbox status`, and hand it over with `inbox to-drafts`. Then `inbox find --drafts` has it. `claude.jsonl` in that home shows what Claude was asked before the email was read, and it's asked once. The pair `["Last seats", "suspicious"]` in `claude.json` has the email with that subject held back when it wasn't asked about before, so delete `answers.jsonl` of that home first. `inbox read <message> --anyway` prints it all the same.
 - `inbox senders` shows what became of each sender's mail, and goes by the count that is there for a day. To have it count again after a change, move `at` in `senders.json` of that home back by a day, or delete the file.
 - For attachments, look at the mail of the rule "Files" with `inbox try --days 41` and `inbox apply --days 41`. The files of Dana are opened because the user wrote to her, those of the canteen because its address is saved. Tobias's stays closed because his address is a former one, and so does a forged menu. The other Dana, who has one answer, shows what Claude is told of someone like that: `claude.jsonl` in that home has each question. For another case, add a line to `CAME` or `WROTE` in `tests/mailbox.py`. To see what a sender's note changes, write into the notes in `.orchestrator/memory-extended/` of that home and run `inbox apply` again.
 - For a second look, see the mail of the rule "Letters" in `inbox try --days 2`, or in `inbox run` and then `inbox status`: a letter is filtered after 4 earlier emails, an answer in a conversation of the user is kept, and a letter from someone new stays unsure. `claude.jsonl` has the second questions, with `<earlier>`, and `answers.jsonl` what each went by. The stand-in answers them by the pairs in `ANSWERS` of `tests/mailbox.py`, such as `["thrown away by the person", "filter"]`, which are in front of the others in `claude.json`. For another past, add a line to `LETTERS_CAME` there.
@@ -58,21 +59,22 @@ Run it when something changes in how mail is moved, undone or logged, in what te
 ## How Claude judges
 
 ```
-plugins/evals/judge/run                       # about 90 invented emails, about 70 cents of the user's plan
+plugins/evals/judge/run                       # about 95 invented emails, about 75 cents of the user's plan
 plugins/evals/judge/run --runs 5 menu shop-order 'choir-*'  # some of them, by the names of their files
 plugins/evals/judge/run --runs 5 'look-*'     # those on whether a file may be opened
 plugins/evals/judge/run --runs 5 'again-*'    # those that take a second look
+plugins/evals/judge/run --runs 3 'read-*'     # those on whether a conversation may have the email
 ```
 
-Run it when `lib/judge.md`, `lib/look.md`, `lib/again.md`, `lib/judge.py`, `told` and `fate` in `lib/past.py`, the way a message is read or the model changes. Try a change of wording on a few emails first. Read the reasons as well as the score.
+Run it when `lib/judge.md`, `lib/look.md`, `lib/again.md`, `lib/judge.py`, with `about_whole` and `BEFORE` in it, `told` and `fate` in `lib/past.py`, the way a message is read or the model changes. Try a change of wording on a few emails first. Read the reasons as well as the score.
 
-## What Claude does when a rule should change, or did something
+## What Claude does when a rule should change or did something, and with an email
 
 ```
-plugins/evals/run --tag mail --keep-temp      # ten cases, three runs each, about $0.26 per run
+plugins/evals/run --tag mail --keep-temp      # fourteen cases, three runs each, about $9 in all
 ```
 
-Run it when the skill, what the hook tells Claude, or what `inbox try`, `inbox status`, `inbox log` or `inbox senders` prints changes. Read what Claude did, as `plugins/evals/README.md` describes, and then delete the folders that `--keep-temp` left. When the runner says that the folder isn't trusted, stop and tell the user. Trusting it is their decision.
+Run it when one of the two skills, what the hook tells Claude, or what `inbox try`, `status`, `log`, `senders`, `find`, `read`, `write`, `answer` or `change` prints changes. Read what Claude did, as `plugins/evals/README.md` describes, and then delete the folders that `--keep-temp` left. When the runner says that the folder isn't trusted, stop and tell the user. Trusting it is their decision.
 
 ## A new file in the store
 
