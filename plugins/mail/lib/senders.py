@@ -84,11 +84,42 @@ def row(message, place, entry):
 
 
 def count(account, log):
-    """(a row for each email in an account, whether a folder is marked as its Trash)."""
+    """(a row for each email that came to an account, whether a folder is marked as its Trash). What the user wrote
+    didn't come from anyone. It can be anywhere: in a view of all mail, under the label of its conversation, or in the
+    Trash with the rest of it. The folders for it tell what they sent from another address."""
+    now, address = store.now(), account["address"].lower()
     with imap.connect(account) as mailbox:
-        if mailbox.marked("\\all"):  # what was archived is there alone, so wanted mail would be missing
-            raise Trouble("mail that was archived there can't be counted yet")
-        return [found for _, found in emails(mailbox, log, store.now() - SPAN)], bool(mailbox.trash)
+        if "X-GM-EXT-1" in mailbox.offers and not mailbox.marked("\\all"):  # kept mail would be missing
+            raise Trouble('Gmail doesn\'t show "All Mail" here, which has what was archived. Its settings have "Show '
+                          'in IMAP" for that, under "Labels"')
+        sent, drafts = (written(mailbox, mark, now - SPAN) for mark in ("\\sent", "\\drafts"))
+        # What comes during the count can be missing in a folder that was read before, and be in the view of all mail.
+        found = [(message, row) for message, row in emails(mailbox, log, now - SPAN) if message.received <= now]
+        trash = bool(mailbox.trash)
+    unsent, own = {message.key for message in drafts}, {message.key for message in sent + drafts}
+    answers = answered(sent + [message for message, row in found if message.sender == address
+                               and row.place in (TRASH, ARCHIVED) and message.key not in unsent])
+    return [row._replace(answered=row.answered or any((message.message_id, to) in answers
+                                                      for to in (message.sender, *message.reply_to)))
+            for message, row in found if message.sender != address and message.key not in own], trash
+
+
+def written(mailbox, mark, since):
+    """The user's emails in the folders with this mark. The count goes on without a folder that can't be read."""
+    found = []
+    for folder in mailbox.all_marked(mark):
+        try:
+            found += mailbox.messages(folder, since)
+        except Trouble as e:
+            print(f"{mailbox.name}: {clean_reason(e)}. So answers can be missing in the count.")
+    return found
+
+
+def answered(sent):
+    """(id, address) of each email that one of these answers, with each address that the answer went to. The mark for
+    that can be missing, as after an answer on Gmail's website. Both header lines that name earlier emails end with the
+    one that is answered. One that is only forwarded is named there too, so the address has to be its sender's."""
+    return {(message.thread[-1], address) for message in sent if message.thread for _, address in message.to}
 
 
 def emails(mailbox, log, since):
@@ -217,7 +248,8 @@ def in_words(history):
              f"{counted(history.days, 'day')}, {first}" + f" to {last}" * (first != last)]
     if history.by_hand:
         lines.append("by hand: " + in_places(history.by_hand, {TRASH: "in the Trash now",
-                                                               INBOX: "put back into the inbox"}))
+                                                               INBOX: "put back into the inbox",
+                                                               ARCHIVED: "archived"}))
     by_rules = sorted(history.by_rules.items(), key=lambda both: (-both[1].emails, both[0]))
     for (folder, rule, judged), filed in by_rules[:NAMED]:
         lines.append(f"by rules: {filed.emails:,} to {called(folder)} by [{clean(rule)}]" + " (Claude judged)" * judged
@@ -228,7 +260,7 @@ def in_words(history):
         lines.append(f"by rules: {sum(filed.emails for _, filed in by_rules[NAMED:]):,} others")
     if history.left:
         lines.append("the rest: " + in_places(history.left, {
-            INBOX: f"in the inbox, {history.unread:,} of them unread"}))
+            INBOX: f"in the inbox, {history.unread:,} of them unread", ARCHIVED: "archived"}))
     if history.junk:
         lines.append(f"in Junk, where the mail server puts what it takes for junk: {history.junk:,}")
     marks = [f"{number:,} {what}" for number, what in (
@@ -239,7 +271,8 @@ def in_words(history):
 
 
 def in_places(places, own):
-    """How many are where. `own` has the words for the Trash and the inbox, which come before the folders."""
+    """How many are where. `own` has the words for the Trash, the inbox and the archive, which come before the
+    folders."""
     folders = sorted((-number, place) for place, number in places.items() if place not in own)
     more = -sum(number for number, _ in folders[NAMED:])
     return ", ".join([*(f"{places[place]:,} {words}" for place, words in own.items() if places[place]),

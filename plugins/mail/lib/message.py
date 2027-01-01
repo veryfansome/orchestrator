@@ -304,8 +304,9 @@ def ref(item):
 
 
 class Message:
-    """One email. `to` has who is in its To and Cc lines, and `direct` the addresses in To alone. `trouble` says why it
-    can't be decided on, when the sender or the message can't be read, and `opened` whether its attachments were opened.
+    """One email. `to` has who is in its To and Cc lines, `direct` the addresses in To alone, and `reply_to` those that
+    its sender wants answers to go to, if it says so. `trouble` says why it can't be decided on, when the sender or the
+    message can't be read, and `opened` whether its attachments were opened.
     `confirmed` is whether the user's mail server says that it's from its address, or None when it doesn't say. For mail
     between two accounts of a provider that says nothing then, it's the provider, such as "iCloud". `confirms` is the
     name by which the server is known, or "". `wrote` has the days before it on which the user wrote to its address, as
@@ -320,7 +321,7 @@ class Message:
         self.sender, self.name, self.subject, self.list_id, self.to, self.direct = "", "", "", "", [], []
         self.text, self.attachments, self.cut, self.opened, self.trouble = "", [], False, False, None
         self.confirms, self.confirmed, self.wrote = server.name, None, None
-        self.message_id, self.thread = "", []
+        self.message_id, self.thread, self.reply_to = "", [], []
         try:
             self.read_headers(headers)
             if self.sender:
@@ -341,6 +342,8 @@ class Message:
                 self.to += recipients(value)
             if name == "to":
                 self.direct += [address for _, address in recipients(value)]
+            if name == "reply-to":
+                self.reply_to += [address for _, address in recipients(value)]
         senders = [value for name, value in lines if name == "from"]
         sender = mailbox(senders[0]) if len(senders) == 1 else None
         if sender:
