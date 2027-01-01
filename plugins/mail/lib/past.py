@@ -2,6 +2,7 @@
 import datetime
 import re
 import threading
+import time
 
 import imap
 import senders
@@ -12,6 +13,7 @@ from store import Trouble
 from words import called, clean, counted, shown
 
 SPAN = datetime.timedelta(days=730)  # not longer, since domains lapse and are bought by someone else
+FRESH = 20  # for how many seconds a look for answers counts
 MOST = 8  # how many earlier emails Claude gets for a second look
 
 
@@ -21,8 +23,13 @@ class Past:
     whoever shares one tries once. `failure` says why sent mail can't be read."""
 
     def __init__(self, account, since):
-        self.account, self.since, self.failure, self.found = account, since, None, {}
+        self.account, self.since, self.failure, self.found, self.looked = account, since, None, {}, None
         self.reading = threading.Lock()  # eight emails can be judged at once
+
+    def remarks(self):
+        """What the user should know about it."""
+        return [f"{self.account['name']}: your Sent folder couldn't be read ({self.failure}), so it isn't known to "
+                "whom you wrote, and an answer of yours can be missing."] * bool(self.failure)
 
     def once(self, read):
         """What `read` gives of the signed-in account."""
@@ -42,11 +49,16 @@ class Past:
         for folder in mailbox.all_marked("\\sent"):
             yield from mailbox.messages(folder, self.since - SPAN)
 
+    def answers(self, mailbox):
+        """What the user answered since then."""
+        return senders.answered(one for folder in mailbox.all_marked("\\sent")
+                                for one in mailbox.messages(folder, self.since)).items()
+
     def there(self, mailbox):
         """The others, each with its Row. The log is read right before, or what the job moved meanwhile would look like
         the user's doing. Like Junk, the archive goes by its name when no folder is marked as it."""
         archive = mailbox.marked("\\archive") or mailbox.named("Archive")
-        for one, row in senders.emails(mailbox, Log(), self.since - senders.SPAN):
+        for one, row in senders.emails(mailbox, Log(), self.since - senders.SPAN, self.account["address"]):
             yield one, row._replace(place=ARCHIVED) if row.place == archive else row
 
     def days(self, message, counts):
@@ -64,17 +76,27 @@ class Past:
             self.failure = str(e)
             return None
 
+    def answered(self, message):
+        """Whether the user answered an email that came since then. They can answer more during a long run, so this is
+        read anew after a while. When sent mail can't be read, only the mark says."""
+        if not self.failure and (self.looked is None or time.monotonic() - self.looked > FRESH):
+            self.found.pop(self.answers, None)
+            self.looked = time.monotonic()
+        try:
+            return message.answered or senders.was_answered(message, dict(self.once(self.answers)))
+        except Trouble as e:
+            self.failure = str(e)
+            return False
+
     def earlier(self, message):
         """What a second look at an email goes by, as `told` gives it. An email that the mail server couldn't confirm is
         no part of its sender's past, and one that it says nothing on is only that of an email like it. What Claude had
         moved shows nothing either, unless the user put it back or elsewhere, answered or flagged it."""
-        # A view of all mail has the user's own too, and a mailing list sends them back with other Received lines.
-        own = {one.message_id or one.key for one in self.once(self.sent)}
-        wrote, took_part = (self.days(message, counts) if own else None for counts in (
+        wrote, took_part = (self.days(message, counts) if self.once(self.sent) else None for counts in (
             lambda one: message.sender in one.direct, lambda one: related(one, message)))
         found = [(one, row) for one, row in self.once(self.there)
                  if message.received - senders.SPAN <= row.received < message.received
-                 and one.key != message.key and (one.message_id or one.key) not in own
+                 and one.key != message.key
                  and (one.confirmed or one.confirmed is message.confirmed)
                  and (one.sender == message.sender or related(one, message))
                  and (not row.judged or row.by_hand or row.answered or row.flagged)]

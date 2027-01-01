@@ -13,7 +13,7 @@ from message import LIMIT, SERVERS, Message, Server
 from store import Trouble
 
 TIMEOUT = 60
-HEADERS = ("FROM TO CC REPLY-TO SUBJECT LIST-ID DATE MESSAGE-ID IN-REPLY-TO REFERENCES RECEIVED "
+HEADERS = ("FROM TO CC REPLY-TO SUBJECT LIST-ID DATE MESSAGE-ID IN-REPLY-TO REFERENCES AUTO-SUBMITTED RECEIVED "
            "AUTHENTICATION-RESULTS")
 INBOX = "INBOX"
 # These stand for the Trash, Junk and the archive, whatever their names are. A rule can't name a folder like this.

@@ -216,6 +216,25 @@ class HeaderTest(unittest.TestCase):
         made = message("From: a@example.com\nSubject: " + "x" * 50_000 + "\n\nHi")
         self.assertLess(len(made.subject), 10_001)
 
+    def test_what_an_email_answers_in_a_long_conversation(self):
+        """In-Reply-To says it, before or after a References line that is cut."""
+        lines = ["In-Reply-To: <900@example.com>", "References:" + "".join(f" <{n}@example.com>" for n in range(901))]
+        for both in (lines, lines[::-1]):
+            self.assertEqual(message("\n".join(["From: a@example.com", *both, "\nHi"])).thread[-1], "<900@example.com>")
+
+    def test_when_an_email_came(self):
+        """By the line of the user's server, which is the first. The server can have given a copy a later date."""
+        then = datetime.datetime(2026, 12, 1, 9, 30, tzinfo=UTC)
+        for line, came in (("from a.example\n by b.example; Tue, 1 Dec 2026 10:30:00 +0100", then),
+                           ("from a.example; id 7; Tue, 1 Dec 2026 09:30:00 -0000 (UTC)", then),
+                           ("from a.example; Thu, 1 Dec 2050 09:30:00 +0000", None),
+                           ("from a.example; soon", None), ("from a.example", None), ("", None)):
+            with self.subTest(line):
+                made = message(f"Received: {line}\nReceived: from c.example; Mon, 30 Nov 2026 08:00:00 +0000\n"
+                               "From: a@example.com\n\nHi")
+                self.assertEqual((made.came, made.trouble), (came or made.received, None))
+        self.assertEqual((made := message("From: a@example.com\n\nHi")).came, made.received)
+
 
 class KeyTest(unittest.TestCase):
     HEADERS = {"Message-ID": "<1@example.com>", "From": "a@example.com", "Date": "Sat, 9 Jan 2027 07:48:30 +0000",

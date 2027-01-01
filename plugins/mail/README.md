@@ -297,7 +297,7 @@ A trial changes nothing. It lists the emails by what would happen to them, with 
 ## The job
 
 - **Each new email is decided on once.** One that waits because of `After` is decided on again when its time has come, by the rules as they are then.
-- **What you flagged or answered stays in the inbox,** whatever a rule would move. So does what you drag back there.
+- **What you flagged or answered stays in the inbox,** whatever a rule would move. So does what you drag back there. An email counts as answered when it's marked as that, or when your Sent folder has an answer to it, since an answer that you write on a website can leave no mark. An automatic reply doesn't count, such as one from a vacation responder, if it says that it's automatic. When no folder is marked as Sent, which `inbox check` tells you, only the mark counts.
 - **An email keeps its date and stays unread when it's moved.** It's copied, the copy is looked for, and then the original is removed. So when something is cut off, it's in both folders at worst, and the next run finishes it.
 - **What can't be judged or moved stays in the inbox.** After three tries the job leaves it alone. When Claude can't be reached, or there is more than a minute of judging to do, the rest waits for the next run.
 - **Mail that you move to the inbox from elsewhere is left alone,** for example out of Junk, when it came before the last run.

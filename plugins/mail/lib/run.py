@@ -263,7 +263,7 @@ class Check:
             return write(NOT_JUDGED, rule, why=decision.why, tries=tries + (not decision.down), down=decision.down)
         if now.flagged and (decision.folder or decision.outcome == FLAG):
             return write(KEEP, rule, why="it had a flag already")
-        if now.answered and decision.folder:
+        if decision.folder and self.past.answered(now):
             return write(KEEP, rule, why="you answered it")
         if decision.folder and store.now() < message.received + decision.wait:
             return write(WAITING, rule, why=decision.why, until=message.received + decision.wait)

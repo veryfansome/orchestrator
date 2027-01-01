@@ -17,7 +17,7 @@ from imap import ARCHIVED, INBOX, JUNK, TRASH
 from judge import Judge
 from log import Log
 from message import LIMIT, Message
-from past import SPAN, Past, fate, told
+from past import FRESH, SPAN, Past, fate, told
 from rules import parse
 from store import Trouble
 from sweep import read, wants_attachments
@@ -184,6 +184,17 @@ class PastTest(MailTest):
             "Moved on": 'moved to "Reading" by the person', "Answered": f"{by_rule}, answered by the person",
             "Flagged": f"{by_rule}, flagged by the person"})
 
+    def test_a_conversation_that_was_deleted(self):
+        """On Gmail that takes the user's own answers to the Trash too. They threw nobody's mail away with those, and
+        they did answer."""
+        self.serve().lay_out(GMAIL)
+        trash = "[Gmail]/Trash"
+        self.put("The plan", 5, trash, more="Message-ID: <1@example.org>\r\n")
+        self.put("My answer", 4, trash, sender="You <you@example.com>", domain="example.com",
+                 more="To: dana@example.org\r\nMessage-ID: <2@example.com>\r\nIn-Reply-To: <1@example.org>\r\n")
+        self.assertEqual(self.lines(self.past().earlier(message(more=self.ANSWER)[0])),
+                         {"The plan": "thrown away by the person, answered by the person"})
+
     def test_what_was_archived_is_not_said_to_be_wanted(self):
         """The log had it in the inbox. By its mark or its name, the archive isn't a folder that someone picked."""
         for folders, archive in (({"Archive": ""}, "Archive"), ({"Old mail": "\\Archive", "Archive": ""}, "Old mail")):
@@ -232,7 +243,26 @@ class PastTest(MailTest):
         with concurrent.futures.ThreadPoolExecutor(8) as pool:
             said = list(pool.map(past.earlier, [ours] * 8))
         self.assertEqual({looked for _, looked in said}, {"after a look at 1 earlier email"})
-        self.assertEqual(self.count("LOGIN", 'EXAMINE "Sent Messages"', 'EXAMINE "INBOX"'), [2, 1, 1])
+        self.assertEqual(self.count("LOGIN", 'EXAMINE "Sent Messages"', 'EXAMINE "INBOX"'), [2, 2, 1])  # a look each
+
+    def test_an_answer_during_a_long_run(self):
+        """What was read counts for some seconds, and what went wrong for good. With the mark, nothing is read."""
+        self.serve().lay_out(ICLOUD)
+        past, (ours, _) = self.past(), message(more="Message-ID: <1@example.org>\r\n")
+        self.assertFalse(past.answered(ours))
+        self.answer("1@example.org", to="dana@example.org")
+        self.assertFalse(past.answered(ours))
+        past.looked -= FRESH
+        self.assertTrue(past.answered(ours))
+        self.assertEqual(self.count("LOGIN"), [2])
+        self.server.happens["EXAMINE"] = lambda _: "NO not now"
+        past.looked -= FRESH
+        self.assertFalse(past.answered(ours))
+        past.looked -= FRESH
+        self.assertFalse(past.answered(ours))
+        ours.answered = True
+        self.assertTrue(past.answered(ours))
+        self.assertEqual(self.count("LOGIN"), [3])
 
     def test_what_goes_wrong_is_tried_once(self):
         """And trouble with the folders doesn't take away to whom they wrote."""

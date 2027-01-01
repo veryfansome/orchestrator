@@ -71,11 +71,11 @@ class MailTest(unittest.TestCase):
 
     def killed_at(self, command, *args, after=""):
         """Run `inbox`, and kill it when the server gets this IMAP command, before it's done. With `after`, the first
-        one after that other command counts."""
+        one after commands that fit that pattern counts."""
         started, earlier = threading.Event(), len(self.server.commands)
 
         def kill(_):
-            if after in " ".join(self.server.commands[earlier:]):
+            if re.search(after, " ".join(self.server.commands[earlier:])):
                 started.wait()
                 process.kill()
                 raise ConnectionResetError
@@ -139,6 +139,19 @@ class MailTest(unittest.TestCase):
         """The subjects of the messages in a folder, those that are marked as deleted with a "-" in front."""
         return ["-" * ("\\Deleted" in message["flags"]) + re.search(rb"Subject: (.*?)\r\n", message["raw"])[1].decode()
                 for message in self.server.folders.get(folder, [])]
+
+    def looks_for_answers(self):
+        """How often a run looked into sent mail for answers, and for whom the user wrote to, which takes two years."""
+        both = re.findall(r'EXAMINE "Sent Messages" UID SEARCH SINCE (\S+)', " ".join(self.server.commands))
+        long = [datetime.datetime.strptime(day, "%d-%b-%Y").replace(tzinfo=UTC) < ago(24 * 700)
+                for day in both]
+        return long.count(False), long.count(True)
+
+    def answer(self, id, to="priya@example.org", hours=0.5, more=""):
+        """Put an answer of the user to an email into the folder that is marked as Sent, and no mark on that email."""
+        sent = next(folder for folder, mark in self.server.marks.items() if mark == "\\Sent")
+        self.server.add(f"From: {ADDRESS}\r\nTo: {to}\r\nSubject: Re: Hello\r\nMessage-ID: <answer-{id}>\r\n"
+                        f"In-Reply-To: <{id}>\r\n{more}\r\nNo.\r\n".encode(), sent, ago(hours))
 
     def write(self, name, text):
         path = self.store / name

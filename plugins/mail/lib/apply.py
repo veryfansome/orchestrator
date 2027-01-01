@@ -86,6 +86,8 @@ def list_mail(days, name):
     if asked.down:
         print(f"Claude can't be asked now ({clean_reason(asked.down)}). Its answers so far are kept.")
         fine = False
+    for past in asked.pasts.values():
+        print("".join(f"{said}\n" for said in past.remarks()), end="")
     print_list(would + unsure, others, log)
     print(f"\n{counted(len(messages), 'message')} looked at in the inbox, from {counted(days, 'day')}. "
           f"{f'[{wanted.name}]' if wanted else 'The rules'} would act on {len(would):,}.")
@@ -236,10 +238,12 @@ class Listed(run.Check):
         self.extra, self.did = {"list": id}, did
 
     def go_through(self, listed):
+        oldest = min(one.received for one in listed)
+        self.past = Past(self.account, oldest)
         with imap.connect(self.account) as self.mailbox:
             self.mailbox.allow({folder for rule in self.rules for folder in rule.targets()})
             there = {}
-            for message in self.mailbox.messages(INBOX, min(one.received for one in listed)):
+            for message in self.mailbox.messages(INBOX, oldest):
                 if not message.deleted:
                     there.setdefault(message.key, message)
             failed = 0
@@ -252,6 +256,7 @@ class Listed(run.Check):
                 print(f"  {self.log.name(one)}  {shown(one.subject)}  {what}{why and ': '}{why}")
                 if failed == IN_A_ROW:
                     raise Trouble(f"{IN_A_ROW} messages in a row failed")
+        print("".join(f"{said}\n" for said in self.past.remarks()), end="")
 
     def act(self, one, message):
         """What became of a message of the list, and why it was left alone. `message` is what is in the inbox now."""
