@@ -311,7 +311,8 @@ class Message:
     between two accounts of a provider that says nothing then, it's the provider, such as "iCloud". `confirms` is the
     name by which the server is known, or "". `wrote` has the days before it on which the user wrote to its address, as
     `Past.wrote` gives them, or is None when nobody looked or could look. `message_id` is what other emails call it, or
-    "", and `thread` has what it calls those that it answers. Both are the sender's word."""
+    "", and `thread` has what it calls those that it answers. `automatic` is whether it says that a program wrote it,
+    such as a vacation responder. These three are the sender's word."""
 
     def __init__(self, account, folder, uid, received, headers, flags=(), size=0, server=Server()):
         self.account, self.folder, self.uid, self.received, self.size = account, folder, uid, received, size
@@ -321,7 +322,7 @@ class Message:
         self.sender, self.name, self.subject, self.list_id, self.to, self.direct = "", "", "", "", [], []
         self.text, self.attachments, self.cut, self.opened, self.trouble = "", [], False, False, None
         self.confirms, self.confirmed, self.wrote = server.name, None, None
-        self.message_id, self.thread, self.reply_to = "", [], []
+        self.message_id, self.thread, self.reply_to, self.automatic = "", [], [], False
         try:
             self.read_headers(headers)
             if self.sender:
@@ -344,6 +345,7 @@ class Message:
                 self.direct += [address for _, address in recipients(value)]
             if name == "reply-to":
                 self.reply_to += [address for _, address in recipients(value)]
+        self.automatic = not re.match(r"(no\b|$)", values.get("auto-submitted", ""), re.I)
         senders = [value for name, value in lines if name == "from"]
         sender = mailbox(senders[0]) if len(senders) == 1 else None
         if sender:

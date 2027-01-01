@@ -238,13 +238,14 @@ class AttachmentTest(MailTest):
             self.add(subject, sender=sender, files=self.MENU)
         self.claude(["Subject: Odd", "leave"], ["", "filter"])
         self.inbox("try")
-        self.assertNotIn("Sent", " ".join(self.server.commands))
+        self.assertEqual(self.looks_for_answers(), (1, 0))
         self.server.happens["EXAMINE"] = lambda folder: "NO not now" if "Sent" in folder else None
         for _ in range(2):
             output = self.inbox("try", self.draft)
             self.assertNotIn(COPIED, output)
             self.assertIn("\nyou: your Sent folder couldn't be read (the server didn't open \"Sent Messages\" (not "
-                          "now)), so it isn't known to whom you wrote.\n", output)
+                          "now)), so it isn't known to whom you wrote, and an answer of yours can be missing.\n",
+                          output)
             self.assertIn("in the rule [Menus], and your Sent folder couldn't be read).\n", output)
         self.server.happens.clear()
         first = self.inbox("try", self.draft)

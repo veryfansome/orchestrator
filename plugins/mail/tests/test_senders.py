@@ -6,7 +6,7 @@ import subprocess
 import sys
 import time
 
-from fake_imap import GMAIL, ICLOUD
+from fake_imap import GMAIL, ICLOUD, server_lines
 from home import PASSWORD, ago, email, group
 import senders
 from imap import ARCHIVED, INBOX, JUNK, TRASH
@@ -346,6 +346,42 @@ class FoldersTest(SendersTest):
                 self.assertEqual(self.became("@example.com"), {f"{who}@example.com": [IN_INBOX] for who in cases} | {
                     f"{who}@example.com": [IN_INBOX, "of these 1: 1 answered"]
                     for who in ("answered", "to-all", "elsewhere", "deleted-later")})
+
+    def test_an_answer_to_what_was_thrown_away_later(self):
+        """On a server that gives a copy a new date, which is after the answer."""
+        self.server.lay_out(ICLOUD)
+        self.add("Lunch", hours=3, more="Message-ID: <1@example.org>\r\n")
+        self.apply()
+        self.answer("1@example.org", hours=2)
+        self.server.folders["Deleted Messages"].append({**self.server.folders["INBOX"].pop(), "received": ago(0)})
+        self.assertEqual(self.became("priya@example.org"),
+                         {"priya@example.org": [THROWN_AWAY, "of these 1: 1 answered"]})
+
+    def test_what_a_mailing_list_sends_back(self):
+        """It has other Received lines than what the user sent, here from another address of theirs."""
+        self.server.lay_out(ICLOUD)
+        ours = dict(sender="you@choir.example", more="Message-ID: <1@choir.example>\r\n")
+        self.add("Rehearsal", folder="Sent Messages", **ours)
+        self.add("Rehearsal", lines="Received: from lists.example\r\n", **ours)
+        self.add("Re: Rehearsal")
+        self.senders()
+        self.assertEqual([row[0] for row in self.kept()["rows"]], ["priya@example.org"])
+
+    def test_what_a_stranger_passes_off_as_an_answer(self):
+        """They know the id of an email that they got from the user, and can write from the user's address."""
+        self.server.lay_out(ICLOUD)
+        self.server.add(b"From: you@example.com\r\nTo: eve@example.net\r\nMessage-ID: <1@example.com>\r\n\r\nHi.\r\n",
+                        "Sent Messages", ago(9))
+        eve, to_eve = "Eve <eve@example.net>", "To: eve@example.net\r\n"
+        for number, hours in ((1, 8), (2, 7)):
+            self.add(f"Offer {number}", sender=eve, hours=hours, more=f"Message-ID: <{number}@example.net>\r\n")
+        self.add("Re: Offer 1", sender=eve, hours=6, folder="Deleted Messages",
+                 more=f"{to_eve}Message-ID: <1@example.com>\r\nIn-Reply-To: <1@example.net>\r\n")
+        self.add("Re: Offer 2", sender="you@example.com", hours=5, folder="Deleted Messages", more=
+                 f"{to_eve}Message-ID: <3@example.net>\r\nIn-Reply-To: <2@example.net>\r\n",
+                 lines=server_lines("example.com", "fail"))
+        self.assertEqual(self.became("@example.net", "@example.com"), {
+            "eve@example.net": ["by hand: 1 in the Trash now", "the rest: 2 in the inbox, 2 of them unread"]})
 
     def test_no_folder_is_marked_as_the_trash(self):
         self.server.marks = {}

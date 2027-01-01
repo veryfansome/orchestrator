@@ -84,28 +84,50 @@ def row(message, place, entry):
 
 
 def count(account, log):
-    """(a row for each email that came to an account, whether a folder is marked as its Trash). What the user wrote
-    didn't come from anyone. It can be anywhere: in a view of all mail, under the label of its conversation, or in the
-    Trash with the rest of it. The folders for it tell what they sent from another address."""
-    now, address = store.now(), account["address"].lower()
+    """(a row for each email that came to an account, whether a folder is marked as its Trash)."""
+    now = store.now()
     with imap.connect(account) as mailbox:
         if "X-GM-EXT-1" in mailbox.offers and not mailbox.marked("\\all"):  # kept mail would be missing
             raise Trouble('Gmail doesn\'t show "All Mail" here, which has what was archived. Its settings have "Show '
                           'in IMAP" for that, under "Labels"')
-        sent, drafts = (written(mailbox, mark, now - SPAN) for mark in ("\\sent", "\\drafts"))
         # What comes during the count can be missing in a folder that was read before, and be in the view of all mail.
-        found = [(message, row) for message, row in emails(mailbox, log, now - SPAN) if message.received <= now]
-        trash = bool(mailbox.trash)
-    unsent, own = {message.key for message in drafts}, {message.key for message in sent + drafts}
-    answers = answered(sent + [message for message, row in found if message.sender == address
-                               and row.place in (TRASH, ARCHIVED) and message.key not in unsent])
-    return [row._replace(answered=row.answered or any((message.message_id, to) in answers
-                                                      for to in (message.sender, *message.reply_to)))
-            for message, row in found if message.sender != address and message.key not in own], trash
+        return [found for message, found in emails(mailbox, log, now - SPAN, account["address"])
+                if message.received <= now], bool(mailbox.trash)
+
+
+def emails(mailbox, log, since, address):
+    """(an email, its Row) for each one that came to this address since then. One that is in several folders counts
+    once: in the inbox, or else where the log has it, or else in the others, the Trash, Junk and the view of all mail,
+    in this order. What the user wrote didn't come from anyone. It can be anywhere: in a view of all mail, under the
+    label of its conversation, in the Trash with the rest of it, or sent back by a mailing list with other Received
+    lines. The folders for it tell what they sent from another address. Whoever got an email knows its id, so the
+    sender has to be the same too, and an answer that is elsewhere counts unless the server says that it's forged."""
+    def name(message):
+        return message.message_id or message.key, message.sender
+    sent, drafts = (written(mailbox, mark, since) for mark in ("\\sent", "\\drafts"))
+    own = {mailbox.trash: TRASH, mailbox.junk: JUNK, mailbox.marked("\\all"): ARCHIVED}
+    copies = collections.defaultdict(list)
+    for folder in [*(name for name in mailbox.mail_folders() if name not in own), *filter(None, own)]:
+        for message in mailbox.messages(folder, since):
+            if message.sender and not message.deleted:
+                copies[message.key].append(message)
+    others, unsent = [], {name(message) for message in drafts}
+    mine = unsent | {name(message) for message in sent}
+    for found in copies.values():
+        entry = log.of(found[0])
+        message = next((one for one in found if one.folder == INBOX or entry and entry.is_in(one.folder)), found[0])
+        place = own.get(message.folder, message.folder)
+        if message.sender != address.lower() and name(message) not in mine:
+            others.append((message, row(message, place, entry)))
+        elif place in (TRASH, ARCHIVED) and name(message) not in unsent and message.confirmed is not False:
+            sent.append(message)
+    answers = answered(sent)
+    for message, found in others:
+        yield message, found._replace(answered=was_answered(message, answers, found.received))
 
 
 def written(mailbox, mark, since):
-    """The user's emails in the folders with this mark. The count goes on without a folder that can't be read."""
+    """The user's emails in the folders with this mark. It goes on without a folder that can't be read."""
     found = []
     for folder in mailbox.all_marked(mark):
         try:
@@ -116,25 +138,21 @@ def written(mailbox, mark, since):
 
 
 def answered(sent):
-    """(id, address) of each email that one of these answers, with each address that the answer went to. The mark for
-    that can be missing, as after an answer on Gmail's website. Both header lines that name earlier emails end with the
-    one that is answered. One that is only forwarded is named there too, so the address has to be its sender's."""
-    return {(message.thread[-1], address) for message in sent if message.thread for _, address in message.to}
+    """{(id of an email, an address): when the user last sent it an answer to that}. Both header lines that name
+    earlier emails end with the one that is answered. One that is only forwarded is named there too, so the address has
+    to be its sender's. A vacation responder's answer isn't the user's."""
+    return {(message.thread[-1], address): message.received
+            for message in sorted(sent, key=lambda message: message.received)
+            if message.thread and not message.automatic for _, address in message.to}
 
 
-def emails(mailbox, log, since):
-    """(an email, its Row) for each one since then. One that is in several folders counts once: in the inbox, or else
-    where the log has it, or else in the others, the Trash, Junk and the view of all mail, in this order."""
-    own = {mailbox.trash: TRASH, mailbox.junk: JUNK, mailbox.marked("\\all"): ARCHIVED}
-    copies = collections.defaultdict(list)
-    for folder in [*(name for name in mailbox.mail_folders() if name not in own), *filter(None, own)]:
-        for message in mailbox.messages(folder, since):
-            if message.sender and not message.deleted:
-                copies[message.key].append(message)
-    for found in copies.values():
-        entry = log.of(found[0])
-        message = next((one for one in found if one.folder == INBOX or entry and entry.is_in(one.folder)), found[0])
-        yield message, row(message, own.get(message.folder, message.folder), entry)
+def was_answered(message, answers, received):
+    """Whether the user answered an email that was `received` then. The mark for that can be missing, as after an answer
+    on Gmail's website. An answer is no older than the email, or a stranger who was answered once could send more under
+    the same id."""
+    return message.answered or any(received <= answers[message.message_id, address]
+                                   for address in (message.sender, *message.reply_to)
+                                   if (message.message_id, address) in answers)
 
 
 # What is kept

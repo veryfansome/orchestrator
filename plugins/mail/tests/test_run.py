@@ -7,7 +7,7 @@ import types
 import unittest
 from unittest import mock
 
-from fake_imap import ICLOUD, server_lines
+from fake_imap import GMAIL, ICLOUD, server_lines
 from home import NEVER, PASSWORD, PDF, MailTest, ago, email
 import mailbox
 import run
@@ -352,6 +352,24 @@ class MoveTest(RunTest):
         self.server.happens["SELECT"] = lambda _: inbox.clear()
         self.apply()
         self.assertEqual((self.logged(), self.commands("COPY")), ({}, []))
+
+    def test_an_answer_that_left_no_mark(self):
+        """As one that was written on a website. It has to be to this email, and to its sender."""
+        for layout in (ICLOUD, GMAIL):
+            with self.subTest(layout):
+                self.begin_again()
+                self.server.lay_out(layout)
+                for number, subject in enumerate(("Winter sale", "Winter sale, answered", "Winter sale, sent again",
+                                                  "Winter sale, answered by a program")):
+                    self.add(subject, hours=3, more=f"Message-ID: <{number}@example.org>\r\n")
+                self.answer("0@example.org", to="dana@example.org")
+                self.answer("1@example.org", more="Auto-Submitted: No\r\n")
+                self.answer("3@example.org", more="Auto-Submitted: auto-replied\r\n")
+                for id in ("1@example.org", "2@example.org"):  # older than what came under these ids by now
+                    self.answer(id, hours=4)
+                self.apply()
+                self.assertEqual(self.there(), ["Winter sale, answered"])
+                self.assertEqual(self.last("Winter sale, answered")["why"], "you answered it")
 
     def test_flagged_and_answered_messages_stay(self):
         for number, (subject, flag) in enumerate([(subject, flag) for subject in ("Winter sale", "Your tickets")
@@ -777,7 +795,7 @@ class AttachmentTest(RunTest):
         self.assertEqual((plain["files"], "attachments" in plain), (None, False))
 
     def test_nothing_is_asked_that_nothing_hangs_on(self):
-        """Sent is read, and Claude looks first, only for a file that this can open."""
+        """Sent is read for whom the user wrote to, and Claude looks first, only for a file that this can open."""
         self.server.lay_out(ICLOUD)
         self.server.send("ann@example.org", ago(100))
         reading = NEWS.replace("- Do", "- Attachments: read\n- Do")
@@ -789,13 +807,13 @@ class AttachmentTest(RunTest):
                 ("Good news", "priya@example.org", {}), ("Forged news", "ann@example.org", {"lines": ""})]:
             self.add(subject, sender=sender, **{"files": [("news.pdf", PDF)], **more})
         self.apply()
-        self.assertEqual((len(self.commands("LOGIN")), len(self.looks()), len(self.questions())), (1, 1, 4))
-        self.assertNotIn('"Sent Messages"', " ".join(self.commands("EXAMINE", "SELECT")))
+        self.assertEqual((len(self.looks()), len(self.questions())), (1, 4))
+        self.assertEqual((self.looks_for_answers(), len(self.commands("LOGIN"))), ((1, 0), 2))
         for number in range(2):
             self.add(f"Good news {number}", hours=0, sender="ann@example.org", files=[("news.pdf", PDF)])
         self.apply()
-        self.assertEqual((len(self.commands("LOGIN")), len(self.looks()), len(self.questions())), (3, 3, 6))
-        self.assertEqual(self.commands("EXAMINE").count('EXAMINE "Sent Messages"'), 1)
+        self.assertEqual((len(self.looks()), len(self.questions())), (3, 6))
+        self.assertEqual((self.looks_for_answers(), len(self.commands("LOGIN"))), ((2, 1), 5))
 
     def test_when_sent_cannot_be_read(self):
         """The files stay closed, what the text says counts, and nothing waits."""
@@ -811,7 +829,7 @@ class AttachmentTest(RunTest):
         self.assertEqual([(self.last(subject)["outcome"], self.last(subject)["files"]) for subject in (
             "Urgent news", "Dull news")], [("flag", [0, 1, closed]), ("unsure", [0, 1, closed])])
         self.assertEqual((self.last("Good news")["outcome"], self.last("Good news")["files"][:2]), ("filter", [1, 1]))
-        self.assertEqual(self.commands("EXAMINE").count('EXAMINE "Sent Messages"'), 1)
+        self.assertEqual(self.commands("EXAMINE").count('EXAMINE "Sent Messages"'), 2)  # once for each reason
         self.server.happens.clear()
         self.assertIn("you: checked, 0 messages decided on", self.apply())
 
@@ -1178,16 +1196,18 @@ class OfferTest(RunTest):
         self.assertEqual((self.written()["addresses"], self.last("Hello")["outcome"]), ([], "keep"))
 
     def test_when_sent_cannot_be_read(self):
-        """No mail waits for it, and the next email of that sender is another chance."""
+        """No mail waits for it, and the next email of that sender is another chance. A mark for an answer counts."""
         self.server.happens["EXAMINE"] = lambda folder: "NO not now" if "Sent" in folder else None
         self.add("Winter sale", sender=self.DANA)
+        self.add("Spring sale", flags=["\\Answered"])
         self.apply()
         state = self.state()
         self.assertEqual((self.there("Filtered"), state["error"], state["checked"]), (["Winter sale"], None, state["tried"]))
-        self.assertEqual((self.written()["addresses"], self.opened().count("Sent Messages")), ([], 1))
+        self.assertEqual(self.there(), ["Spring sale"])
+        self.assertEqual((self.written()["addresses"], self.opened().count("Sent Messages")), ([], 2))
         self.server.happens.clear()
         self.apply()
-        self.assertEqual((self.written()["addresses"], self.opened().count("Sent Messages")), ([], 1))
+        self.assertEqual((self.written()["addresses"], self.opened().count("Sent Messages")), ([], 2))
         self.add("Hello", sender=self.DANA, hours=0)
         self.apply()
         self.assertEqual(self.written()["addresses"], [self.listed])
@@ -1197,7 +1217,7 @@ class OfferTest(RunTest):
         self.write("rules.md", FLAGS_NEWS)
         self.claude(["", "suspicious"])
         self.add("Good news", sender=self.DANA)
-        self.killed_at("EXAMINE", "run", after='EXAMINE "Sent Messages"')
+        self.killed_at("EXAMINE", "run", after='(EXAMINE "Sent Messages".*){2}')  # the first is for an answer to it
         state = self.written()
         self.assertEqual((len(state["suspicious"]), state["addresses"]), (1, []))
         self.assertEqual((self.there("Suspicious"), "checked" in self.state()), (["Good news"], True))

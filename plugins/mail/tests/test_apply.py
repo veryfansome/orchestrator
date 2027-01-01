@@ -119,6 +119,10 @@ class ListTest(ApplyTest):
                  lambda: (self.write("rules.md", later), self.add("Winter sale"), self.apply())),
                 ("flagged", "with a flag or an answer", lambda: self.add("Winter sale", hours=120, flags=[FLAG])),
                 ("answered", "with a flag or an answer", lambda: self.add("Winter sale", hours=120, flags=[ANSWERED])),
+                ("answered, without a mark", "with a flag or an answer",
+                 lambda: (self.server.folders.update({"Sent Messages": []}),
+                          self.server.marks.update({"Sent Messages": "\\Sent"}), self.answer("1@example.org"),
+                          self.add("Winter sale", hours=120, more="Message-ID: <1@example.org>\r\n"))),
                 ("put back", "that you dealt with yourself",
                  lambda: (self.add("Winter sale"), self.apply(), by_number("Winter sale", "undo"))),
                 ("dragged back", "that you dealt with yourself",
@@ -392,9 +396,10 @@ class YesTest(ApplyTest):
 
     def test_what_changed_since_the_list_is_left_alone(self):
         self.write("rules.md", SALE + ANN + TICKETS)
+        self.server.folders["Sent Messages"], self.server.marks["Sent Messages"] = [], "\\Sent"
         for subject in ("Gone sale", "Flagged sale", "Answered sale", "Moved sale", "Named sale", "Winter sale",
-                        "Trashed sale", "Your tickets"):
-            self.add(subject, hours=30)
+                        "Trashed sale", "Your tickets", "Discussed sale"):
+            self.add(subject, hours=30, more=f"Message-ID: <{subject[:3]}@example.org>\r\n")
         self.add("Hello", hours=30, sender="Ann <ann@example.org>")
         _, name = self.ask()
         self.inbox("flag", self.name("Named sale"))
@@ -404,6 +409,7 @@ class YesTest(ApplyTest):
         self.server.folders["INBOX"].remove(inbox["Gone sale"])
         inbox["Flagged sale"]["flags"].add(FLAG)
         inbox["Answered sale"]["flags"].add(ANSWERED)
+        self.answer("Dis@example.org")
         inbox["Hello"]["flags"].add(FLAG)
         inbox["Your tickets"]["flags"].add(FLAG)
         self.add("Another sale", hours=30)
@@ -411,12 +417,28 @@ class YesTest(ApplyTest):
         self.assertEqual(self.said(output), {
             "Gone sale": "left alone: it has left the inbox", "Flagged sale": "left alone: it had a flag already",
             "Answered sale": "left alone: you answered it", "Named sale": "left alone: you dealt with it since",
+            "Discussed sale": "left alone: you answered it",
             "Hello": "left alone: it had a flag already", "Your tickets": "left alone: it had a flag already",
             "Trashed sale": "left alone: you dealt with it since", "Moved sale": "filtered", "Winter sale": "filtered"})
-        self.assertIn("\n7 left alone, 2 filtered.\n", output)
+        self.assertIn("\n8 left alone, 2 filtered.\n", output)
         self.assertEqual((sorted(self.there()), sorted(self.there("Filtered"))), (
-            ["Another sale", "Answered sale", "Flagged sale", "Hello", "Named sale", "Your tickets"],
+            ["Another sale", "Answered sale", "Discussed sale", "Flagged sale", "Hello", "Named sale", "Your tickets"],
             ["Moved sale", "Winter sale"]))
+
+    def test_when_sent_cannot_be_read(self):
+        """An email whose answer left no mark can be in the list then, so the user is told."""
+        self.server.folders["Sent Messages"], self.server.marks["Sent Messages"] = [], "\\Sent"
+        self.server.happens["EXAMINE"] = lambda folder: "NO not now" if "Sent" in folder else None
+        self.add("Winter sale", hours=30)
+        said = ("you: your Sent folder couldn't be read (the server didn't open \"Sent Messages\" (not now)), so it "
+                "isn't known to whom you wrote, and an answer of yours can be missing.\n")
+        output, name = self.ask()
+        self.assertIn(said, output)
+        self.assertIn(said, self.do(name))
+        self.server.happens.clear()
+        self.add("Spring sale", hours=30)
+        output, name = self.ask()
+        self.assertNotIn("Sent", output + self.do(name))
 
     def test_a_yes_under_which_nothing_is_done(self):
         self.add("Winter sale", hours=30)

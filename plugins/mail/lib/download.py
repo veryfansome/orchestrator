@@ -18,7 +18,8 @@ from store import Trouble
 FILE = "mail.json"
 VALUES = ("account", "folder", "uid", "size", "key", "flagged", "answered", "deleted", "seen", "sender", "name",
           "subject", "list_id", "to", "direct", "text", "attachments", "cut", "opened", "trouble", "confirms",
-          "confirmed", "wrote", "message_id", "thread", "reply_to")
+          "confirmed", "wrote", "message_id", "thread", "reply_to",
+          "automatic")
 
 
 class Mail:
@@ -48,9 +49,7 @@ def download(accounts, days, wanted):
         except Trouble as e:
             remarks.append(f"{account['name']}: {e}")
             complete = False
-        if past.failure:
-            remarks.append(f"{account['name']}: your Sent folder couldn't be read ({past.failure}), so it isn't known "
-                           "to whom you wrote.")
+        remarks += past.remarks()
     return Mail(messages, at, remarks, complete)
 
 
@@ -76,6 +75,7 @@ def with_texts(mailbox, folder, since, wanted, past):
                     found.trouble = "the server didn't send it"
                 else:
                     sweep.read(found, raw, wanted, past)
+                found.answered = past.answered(found)
                 yield found
     except Trouble as e:
         for found in missing.values():
