@@ -443,7 +443,7 @@ inbox drop 4c1f9a
 
 - **Claude looks at an email before a conversation gets it,** once, whatever a rule decided. One with [text that tries to give orders to an AI](#suspicious-mail) is held back, also when you have put it back into the inbox. So is one that Claude couldn't be asked about. You can look at it in your mail app, or tell Claude to read it all the same.
 - **An email that isn't sent stays for a week after its last change.** `inbox status` lists it. Once it's in your Drafts folder, it's no longer here, and Claude can't change it there. Delete the old draft before a new version goes there.
-- **Your name** is that of your newest sent email. It's `sender` in `config.json`, where you can change it, or leave it empty to have the address alone.
+- **Your name** is that of your newest sent email. It's `sender` in `config.json`, where you can change it, or leave it empty to have the address alone. When none is found, Claude tells you.
 - **Emails and answers are plain text,** without files. An answer quotes the original as text.
 - **When you send an answer from your mail app,** that app may not mark the original as answered. The rules see the answer in your Sent folder, as with each answer of yours, but not when it went to another address than the email names.
 

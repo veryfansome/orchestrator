@@ -389,7 +389,11 @@ def look_up(made, bcc, account, original, name):
         name = signed(sent, account["address"])
         if name:
             keep_name(account["name"], name)
-    return name, list(remarks(everyone(made, bcc), made.to, account, original, saved, own, new, sent))
+    odd = list(remarks(everyone(made, bcc), made.to, account, original, saved, own, new, sent))
+    if not name and account.get("sender") is None:  # the user can have left it empty, to have the address alone
+        odd.append(f"Your name isn't in it, since no email that you sent from {account['address']} lately has one. It can "
+                   "be set as sender in config.json")
+    return name, odd
 
 
 def signed(sent, address):

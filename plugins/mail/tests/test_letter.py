@@ -124,6 +124,17 @@ class BuildTest(unittest.TestCase):
         self.assertNotIn(socket.gethostname(), data)
         self.assertNotIn(getpass.getuser(), data)
 
+    def test_apple_mail_takes_it_for_its_own_draft(self):
+        """Or it would leave the old draft there when it sends a changed one. Each draft has an id of its own."""
+        ids = set()
+        for _ in range(2):
+            found = email.message_from_bytes(letter.complete(letter.build(made()), [DANA[1]], DATE))
+            self.assertEqual(found.get_all("X-Uniform-Type-Identifier"), ["com.apple.mail-draft"])
+            ids.add(*found.get_all("X-Universally-Unique-Identifier"))
+        self.assertEqual(len(ids), 2)
+        for one in ids:
+            self.assertRegex(one, r"^[0-9A-F]{8}-[0-9A-F]{4}-4[0-9A-F]{3}-[89AB][0-9A-F]{3}-[0-9A-F]{12}$")
+
 
 class AnswerTest(unittest.TestCase):
     def test_the_quote(self):
