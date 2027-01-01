@@ -11,7 +11,7 @@ plugins/evals/run --case save-a-contact --runs 5
 plugins/evals/run --ablation with-without       # each case without the plugins as well
 ```
 
-This needs `git`, Python 3 and a logged-in Claude Code, and uses [`claude plugin eval`](https://code.claude.com/docs/en/plugin-evals.md). The runs count towards your plan's usage: about $0.12 each at list price, and twice that for `mail`, so about $18 for everything and $7.90 for `--tag mail`. That's too much for every commit, so run them when you change a memory's wording, an index line, a hook, a skill or what `inbox` or `versions` prints, and put the scores in that pull request's description.
+This needs `git`, Python 3 and a logged-in Claude Code, and uses [`claude plugin eval`](https://code.claude.com/docs/en/plugin-evals.md). The runs count towards your plan's usage: about $0.12 each at list price, and twice that for `mail`, so about $18 for everything and $7.90 for `--tag mail`. That's too much for every commit, so run them when you change a memory's wording, an index line, a hook, a skill or what `inbox` or `versions` prints.
 
 Look at `index-is-loaded` first. When it fails, Claude didn't have the index, and the other results mean nothing.
 
