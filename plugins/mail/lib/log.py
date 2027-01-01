@@ -5,7 +5,6 @@ confirmed. Later lines with the same id add to it, and one with a `rule` in it i
 read is skipped, and one can have keys that this version doesn't know.
 """
 import json
-import os
 
 import store
 from imap import INBOX
@@ -173,10 +172,5 @@ class Log:
 
     def write(self, line):
         line = {"id": line.pop("id"), "at": store.written(store.now()), **line}
-        store.make_folder()
-        with os.fdopen(os.open(store.path(FILE), os.O_RDWR | os.O_APPEND | os.O_CREAT, 0o600), "ab+") as f:
-            size = f.seek(0, os.SEEK_END)
-            f.seek(max(size - 1, 0))
-            torn = f.read(1) not in (b"", b"\n")  # or this line would be lost with the one that was cut off
-            f.write(b"\n" * torn + json.dumps(line).encode() + b"\n")
+        store.add_line(FILE, line)
         return self.take(line)

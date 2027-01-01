@@ -7,7 +7,6 @@ import email.header
 import email.headerregistry
 import email.message
 import email.policy
-import email.utils
 import re
 import secrets
 import typing
@@ -95,14 +94,19 @@ def read(raw, own):
 
 
 def complete(raw, bcc, date):
-    """The email as it goes into the folder for drafts, with the line that has the hidden recipients, or the mail app
-    would send it without them.
-
-    By the two `X-` lines, Apple's Mail takes it for a draft of its own. Without them, it leaves the old draft in the
-    folder when someone changes and sends it in one go, and that can be sent again (tried with Mail 16)."""
+    """The bytes of an email with its `date`, as a header line has it, and with a line for its hidden recipients. That
+    line is for the user's own folders: a mail app goes by it when it sends a draft, and keeps it in what was sent. For
+    what goes out, `bcc` is empty."""
     hidden = "Bcc: " + ",\r\n ".join(bcc) + "\r\n" if bcc else ""
-    return (f"Date: {email.utils.format_datetime(date)}\r\n{hidden}X-Uniform-Type-Identifier: com.apple.mail-draft\r\n"
-            f"X-Universally-Unique-Identifier: {str(uuid.uuid4()).upper()}\r\n{raw}").encode("latin-1")
+    return f"Date: {date}\r\n{hidden}{raw}".encode("latin-1")
+
+
+def as_draft(raw):
+    """`raw` for the folder for drafts, and for nowhere else. By these two lines, Apple's Mail takes it for a draft of
+    its own. Without them, it leaves the old draft in the folder when someone changes and sends it in one go, and that
+    can be sent again (tried with Mail 16)."""
+    return ("X-Uniform-Type-Identifier: com.apple.mail-draft\r\n"
+            f"X-Universally-Unique-Identifier: {str(uuid.uuid4()).upper()}\r\n{raw}")
 
 
 def too_long(data):
@@ -151,13 +155,15 @@ def new_id(address):
     return f"<{secrets.token_hex(16)}@{address.rpartition('@')[2]}>"
 
 
-def view(waiting):
-    """An email that waits, as the user sees it, from what is in its file alone. Each line begins with two spaces, or
-    with "| " when it's someone else's. When each recipient has the email that is quoted, one line of it is enough,
-    since hundreds of them would hide the few that matter."""
+def view(waiting, odd):
+    """An email that waits, as the user sees it wherever it's shown: what is `odd` about it, a remark for each thing,
+    and then the email, from what is in its file alone. Each line begins with two spaces, or with "| " when it's
+    someone else's. When each recipient has the email that is quoted, one line of it is enough, since hundreds of them
+    would hide the few that matter."""
     letter, bcc = read(waiting["raw"], waiting["own"]), [("", address) for address in waiting["bcc"]]
     sender, = addressed("From", [letter.sender])
-    lines = [f"{sender}  ({waiting['account']})", *addressed("To", letter.to), *addressed("Cc", letter.cc),
+    above = ["LOOK AT THIS FIRST:", *(f"- {said}" for said in odd), ""] if odd else []
+    lines = [*above, f"{sender}  ({waiting['account']})", *addressed("To", letter.to), *addressed("Cc", letter.cc),
              *addressed("Bcc", bcc), labelled("Subject", letter.subject), "", *letter.text.split("\n")]
     quoted = []
     if letter.quote:

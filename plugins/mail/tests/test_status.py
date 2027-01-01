@@ -63,9 +63,9 @@ class StatusTest(RunTest):
             at = time.time() - 60 * seconds
             os.utime(folder / f"{name}.json", (at, at))
         output = self.inbox("status")
-        self.assertIn(f"\n{STRANGERS}\n\nNot sent (4)\n", output)
+        self.assertIn(f"\n{STRANGERS}\n\nNot sent, or not finished (4)\n", output)
         day = f"{ago(-7 * 24):%B} {ago(-7 * 24).day}"
-        self.assertEqual(group(output + "\n", "Not sent"), [
+        self.assertEqual(group(output + "\n", "Not sent, or not finished"), [
             f'  {ids[1]}  to dana@example.org  "Thursday"  kept until {day}',
             "  aaaaaa  can't be read; inbox drop aaaaaa deletes it",
             f'  {ids[0]}  to priya@example.org, a@example.net, b@example.net and 2 more  "Re: Lunch"  kept until {day}',
@@ -73,6 +73,47 @@ class StatusTest(RunTest):
         for name in ("aaaaaa", "bbbbbb", *ids.values()):
             self.inbox("drop", name)
         self.assertNotIn("Not sent", self.inbox("status"))
+
+    def test_what_is_said_of_an_email_at_each_stage(self):
+        """By `status`, by `read` and by `drop`. The one that is finished isn't listed any more."""
+        self.send_by()
+
+        def hang_up(*_):
+            raise ConnectionResetError
+        ids = {}
+        for stage, server, happens, exit in (("waits", self.smtp, {}, 1), ("refused", self.smtp, {".": lambda _: "554 no"}, 1),
+                                             ("before", self.smtp, {"DATA": hang_up}, 1), ("going", self.smtp, {".": hang_up}, 1),
+                                             ("sent", self.server, {"APPEND": lambda _: "NO full"}, 0), ("done", self.smtp, {}, 0)):
+            self.inbox("write", "--to", "dana@example.org", text=f"Subject: {stage}\n\nHi.")
+            ids[stage] = max((self.store / "outbox").glob("*.json"), key=lambda path: path.stat().st_mtime_ns).stem
+            server.happens = happens
+            self.inbox("send", ids[stage], text="" if stage == "waits" else self.shown(ids[stage]), exit=exit)
+            server.happens = {}
+        day = f"{ago(-7 * 24):%B} {ago(-7 * 24).day}"
+        ends = {**dict.fromkeys(("waits", "refused", "before"), f"kept until {day}"),
+                "going": "may have gone out; inbox send {} looks for it, and sends nothing",
+                "sent": "went out; inbox send {} finishes the copy and the mark"}
+        self.assertEqual(sorted(group(self.inbox("status") + "\n", "Not sent, or not finished")), sorted(
+            f'  {ids[stage]}  to dana@example.org  "{stage}"  {end.format(ids[stage])}' for stage, end in ends.items()))
+        when = r"\d{4}-\d\d-\d\d \d\d:\d\d"
+        going = rf"{ids['going']} may have gone out on {when}\. inbox send {ids['going']} looks for it in your Sent folder, and "
+        going += r"sends nothing\.?\n$"
+        sent = (rf"{ids['sent']} went out on {when}\. inbox send {ids['sent']} finishes the copy in your Sent folder and the "
+                r"mark on the original, and sends nothing\.?\n$")
+        done = rf"^inbox: {ids['done']} went out on {when}\n$"
+        for stage, read, drop, exit in (
+                ("waits", rf"\n{ids['waits']}\. Not sent\. .* inbox send {ids['waits']} sends it once you say yes, ",
+                 r"\nDropped\. It wasn't sent\.\n$", 0),
+                ("refused", rf"\n{ids['refused']}\. Not sent\. ", r"\nDropped\. It wasn't sent\.\n$", 0),
+                ("going", rf"\n{going}", r"\nDropped\. It isn't known whether it went out\.\n$", 0),
+                ("sent", rf"\n{sent}", rf"^inbox: {sent}", 1)):
+            with self.subTest(stage):
+                self.assertRegex(self.inbox("read", ids[stage]), read)
+                self.assertRegex(self.inbox("drop", ids[stage], exit=exit), drop)
+        for stage, said in (("going", rf"^inbox: {going}"), ("done", done)):  # without a file
+            for command in ("read", "drop"):
+                with self.subTest(stage, command=command):
+                    self.assertRegex(self.inbox(command, ids[stage], exit=1), said)
 
     def test_what_went_to_suspicious(self):
         self.write("rules.md", SALE + NEWS)

@@ -12,6 +12,7 @@ from unittest import mock
 
 from home import ADDRESS, LOOKED, NEVER, PASSWORD, PDF, PLUGIN, MailTest, ago, group
 import imap
+import smtp
 from fake_imap import CONFIRMS, GMAIL, ICLOUD, line_each, make_certificate, one_line, server_lines
 
 FILTERED, TRASHED = "Would be filtered, and still in the inbox", "Would be filtered, and in the Trash"
@@ -446,9 +447,12 @@ class ConfirmsTest(MailTest):
         self.assertEqual(self.said(), "that can't be looked at now (the server didn't search (not now))")
 
     def test_a_value_that_names_no_server(self):
-        for value in ("", "  ", 5, ["club.example"], {}):
-            self.set_account(confirms=value)
-            self.assertIn("config.json has a value that isn't text, or an empty one", self.inbox("check", exit=1))
+        for key in ("confirms", "smtp"):
+            for value in ("", "  ", 5, ["club.example"], {}):
+                with self.subTest(key, value=value):
+                    self.set_account(**{key: value})
+                    self.assertIn("config.json has a value that isn't text, or an empty one", self.inbox("check", exit=1))
+            self.set_account(**{key: None})
 
     def test_what_a_host_is_known_by(self):
         icloud = ("icloud.com", ("icloud.com", "me.com", "mac.com"), "iCloud")
@@ -457,6 +461,37 @@ class ConfirmsTest(MailTest):
                                   ("imap.club.example", {"confirms": " Club.Example"}, ("club.example", (), "")),
                                   ("imap.mail.me.com", {"confirms": "new.example"}, ("new.example", *icloud[1:]))]:
             self.assertEqual(imap.confirming({"host": host, **more}), known)
+
+
+class SendsTest(MailTest):
+    def test_as_whom_and_whether_it_works(self):
+        """What is wrong there is said and no more, since mail is sorted without it."""
+        self.serve()
+        self.write("rules.md", SALE)
+
+        def said(exit=0):
+            return re.search("^  Confirms senders: .*\n  Sends: (.*)$", self.inbox("check", exit=exit), re.M)[1]
+        self.assertEqual(said(), "no, since it isn't known which server sends mail for you. Your provider's help names it. Add "
+                         f'"smtp": "<server>:587" to that account in {self.store / "config.json"}')
+        self.send_by()
+        self.assertEqual(said(), 'as "Priya Nair" <you@example.com>, through localhost')
+        for name in (None, ""):
+            self.set_account(sender=name)
+            self.assertEqual(said(), "as you@example.com, through localhost")
+        self.assertEqual(self.smtp.took, [])
+        self.smtp.passwords = {}
+        self.assertEqual(said(), "no, since localhost refused the password (5.7.8 no, neither ... nor ...)")
+        self.server.offers = "IMAP4rev1"
+        self.assertIn("no, since", said(exit=1))  # by the rule that moves mail
+
+    def test_which_server_sends(self):
+        """The password goes there, so one provider's must not get to the other. What the user has set goes first."""
+        for host, more, server in [("imap.mail.me.com", {}, ("smtp.mail.me.com", "587")),
+                                   ("IMAP.Gmail.com:993", {}, ("smtp.gmail.com", "587")),
+                                   ("imap.club.example", {"smtp": "smtp.club.example"}, ("smtp.club.example", "587")),
+                                   ("imap.club.example", {"smtp": "smtp.club.example:2525"}, ("smtp.club.example", "2525")),
+                                   ("imap.mail.me.com", {"smtp": "new.example:587"}, ("new.example", "587"))]:
+            self.assertEqual(smtp.server({"name": "you", "host": host, **more}), server)
 
 
 class PlacesTest(MailTest):

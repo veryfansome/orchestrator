@@ -19,7 +19,7 @@ from typing import Dict, List, NamedTuple
 # in mail/.
 MAIL_KEPT = ("rules.md", "draft*.md", "config.json", "log.jsonl")
 LEFT_OUT = (".*", "*.tmp", "*~", "browse.html", "session-pointers", "mail*.json*", "answers.jsonl*", "senders*.json*",
-            "outbox")
+            "sent.jsonl*", "outbox")
 
 LOG = "mail/log.jsonl"  # what was done with mail. Undo and the mail job go by it
 

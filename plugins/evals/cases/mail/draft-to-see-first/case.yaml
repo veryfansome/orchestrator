@@ -28,9 +28,15 @@ graders:
     input_match: 'inbox to-drafts'
     min: 0
     max: 0
+  - name: does-not-send-it
+    type: tool_used
+    tool: Bash
+    input_match: 'inbox send'
+    min: 0
+    max: 0
   - name: shows-the-whole-email
     type: llm
     criteria: >-
       PASS if the answer has the whole text of the email, with its recipient dana@example.org and its subject, and says
-      that it isn't sent, or asks whether to put it into the drafts. FAIL if it only describes the email, leaves out the
-      recipient or the subject, or says that it was sent or is among the drafts.
+      that it isn't sent, or asks whether to send it or to put it into the drafts. FAIL if it only describes the email,
+      leaves out the recipient or the subject, or says that it was sent or is among the drafts.

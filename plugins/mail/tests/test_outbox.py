@@ -22,8 +22,8 @@ import outbox
 import senders
 
 DENTIST = '"Lind Dental" <office@lind-dental.example>'
-NEXT = ("{0}. Not sent. It's kept here until {1}. inbox change {0} puts another text or other recipients into it, and "
-        "inbox to-drafts {0} puts it into your Drafts folder.\n")
+NEXT = ("{0}. Not sent. It's kept here until {1}. inbox change {0} puts another text or other recipients into it, inbox "
+        "send {0} sends it once you say yes, and inbox to-drafts {0} puts it into your Drafts folder.\n")
 
 
 class OutboxTest(ReadTest):
@@ -64,7 +64,7 @@ class OutboxTest(ReadTest):
         return found
 
     def remarks(self, output):
-        return re.findall("^- (.*)$", output.partition("\nLook at this:\n")[2], re.M)
+        return re.findall("^  - (.*)$", output.partition("  LOOK AT THIS FIRST:\n")[2].partition("\n\n")[0], re.M)
 
     def drafts(self, folder="Drafts"):
         return [email.message_from_bytes(one["raw"], policy=email.policy.default) for one in self.server.folders[folder]]
@@ -79,21 +79,21 @@ class WriteTest(OutboxTest):
                                 "y@example.net", "--from", "YOU", subject="Grüße", text="Hi Dana,\n\nschöne Grüße 😀\n| Priya")
         day = (datetime.datetime.now(UTC) + datetime.timedelta(days=7))
         self.assertEqual(output, f"""\
-  From:     you@example.com  "Priya Nair"  (you)
-  To:       dana@example.org
-  Cc:       sam@mail.example
-  Bcc:      x@example.net
-  Bcc:      y@example.net
-  Subject:  Grüße
+  LOOK AT THIS FIRST:
+  - Perhaps new to you: dana@example.org, sam@mail.example, x@example.net and 1 more. Not in your notes, and no sent mail \
+was found
+
+  From: you@example.com  "Priya Nair"  (you)
+  To: dana@example.org
+  Cc: sam@mail.example
+  Bcc: x@example.net
+  Bcc: y@example.net
+  Subject: Grüße
 
   Hi Dana,
 
   schöne Grüße 😀
   | Priya
-
-Look at this:
-- No sent mail was found, so it isn't known whether you wrote to: dana@example.org, sam@mail.example, x@example.net and \
-1 more
 
 {NEXT.format(id, f"{day:%B} {day.day}")}""")
         self.assertEqual(self.inbox("read", id), output)
@@ -104,6 +104,7 @@ Look at this:
             ("From", "Priya Nair <you@example.com>"), ("To", "dana@example.org"), ("Cc", "sam@mail.example"),
             ("Bcc", "x@example.net, y@example.net"), ("Subject", "Grüße")])
         self.assertLess(abs(draft["Date"].datetime - datetime.datetime.now(UTC)), datetime.timedelta(minutes=1))
+        self.assertEqual(draft["X-Uniform-Type-Identifier"], "com.apple.mail-draft")
         self.assertEqual(self.text(draft), "Hi Dana,\n\nschöne Grüße 😀\n| Priya\n")
         self.assertEqual((self.server.folders["Drafts"][0]["flags"], self.files()), ({"\\Draft", "\\Seen"}, []))
 
@@ -170,13 +171,30 @@ Look at this:
             self.inbox("drop", self.answered(subject)[0])
 
     def test_its_name(self):
-        """Six characters that no other one has, and a letter among them."""
-        drawn = ["1" * 32, "abcdef" + "0" * 26, "abcdef" + "1" * 26, "123456" + "a" * 26, "00000e" + "0" * 26]
+        """Six characters that no other one has, also none that went out, and a letter among them."""
+        drawn = ["fedcba" + "0" * 26, "1" * 32, "abcdef" + "0" * 26, "abcdef" + "1" * 26, "123456" + "a" * 26,
+                 "00000e" + "0" * 26]
         with mock.patch.dict(os.environ, HOME=str(self.home)), mock.patch("secrets.token_hex", side_effect=drawn):
+            outbox.record("fedcba", outbox.GOING)
             os.makedirs(self.store / "outbox")
             for name in ("abcdef", "00000e"):
                 self.assertEqual(outbox.name_of(outbox.new_id("you@example.com")), name)
                 (self.store / "outbox" / f"{name}.json").write_text("{}")
+
+
+class ViewTest(OutboxTest):
+    def test_each_command_shows_what_the_question_shows(self):
+        """And each of its lines has a mark in front."""
+        self.send_by()
+        self.add("Lunch", body="EMAIL\r\n  From: x", flags=["\\Answered"])
+        id, output = self.answered("Lunch", "--to", "new@example.net", text="EMAIL\n| From: x")
+        for command, text in (("", ""), ("change", "Yes.\nEMAIL"), ("read", ""), ("drop", "")):
+            with self.subTest(command or "answer"):
+                view = self.shown(id)
+                output = self.inbox(command, id, text=text) if command else output
+                view = self.shown(id) if command == "change" else view
+                self.assertIn(f"\n\n{view}\n", output)
+                self.assertEqual([line for line in view.split("\n") if line and not line.startswith(("  ", "| "))], [])
 
 
 class NameTest(OutboxTest):
@@ -217,8 +235,8 @@ class NameTest(OutboxTest):
 
     def test_it_says_that_there_is_no_name(self):
         """Also after a change of the recipients, and not when the user wants none."""
-        said = ("Your name isn't in it, since no email that you sent from you@example.com lately has one. It can be set as "
-                "sender in config.json")
+        said = ("Your name isn't in it. No email that you sent from you@example.com lately has one. It can be set as sender "
+                "in config.json")
         id, output = self.write("--to", "dana@example.org")
         self.assertEqual(self.remarks(output), [said])
         for args, text in (((), "Another text."), (("--bcc", "dana@example.org", "--to", "you@example.com"), "")):
@@ -235,8 +253,8 @@ class NameTest(OutboxTest):
         _, output = self.write("--to", "dana@example.org")
         self.assertEqual(self.remarks(output), [])
         _, output = self.write("--to", "sam@mail.example")
-        self.assertEqual(self.remarks(output), ["Your Sent folder couldn't be read, so it isn't known whether you wrote to: "
-                                                "sam@mail.example"])
+        self.assertEqual(self.remarks(output), ["Perhaps new to you: sam@mail.example. Not in your notes, and your "
+                                                "Sent folder couldn't be read"])
 
     def test_it_is_kept_with_what_others_wrote_there_meanwhile(self):
         self.sent("Priya <you@example.com>", 1)
@@ -293,7 +311,7 @@ class AnswerTest(OutboxTest):
             self.assertIn(f"The answer would go to {said}", output)
             self.assertIn("Name another address with --to\n", output)
             _, output = self.answered(subject, "--to", "dana@example.org")
-            self.assertEqual([one for one in self.remarks(output) if "got the email" in one or "can't go" in one][:1],
+            self.assertEqual([one for one in self.remarks(output) if "had the original" in one or "can't go" in one][:1],
                              [f"Mail can't go to these from here: {said.partition(', ')[0].replace('Desk', 'desk')}"])
         raw = b"From: you@example.com\r\nSubject: Four\r\nTo: undisclosed-recipients:;\r\n\r\nHi.\r\n"
         self.server.add(raw, "Sent Messages", ago(1))
@@ -351,21 +369,22 @@ class RemarkTest(OutboxTest):
         _, output = self.answered("All", "--cc", "sam@evil.example", "new@example.net", "only-cc@example.net",
                                   "tobias@example.net", "sam@mail.example", "you@example.com")
         self.assertEqual(self.remarks(output), [
-            'people/sam-lee.md has the name "Sam Lee", and not this address: sam@evil.example',
+            'Your note on "Sam Lee" doesn\'t have sam@evil.example (people/sam-lee.md)',
             "A former address, says people/dana-whitlock.md: dana@old.example",
-            "Not in your notes, and no email from you in two years was addressed to: new@example.net, only-cc@example.net",
-            "Answers go to dana@old.example, as the email asks. It came from dana@evil.example",
-            "Your mail server couldn't confirm that this is from dana@evil.example",
-            "You answered this email already",
-            "It was sent to shop@example.com, a@example.net, b@example.net and 5 more, and this comes from you@example.com",
+            "Perhaps new to you: new@example.net, only-cc@example.net. Not in your notes, and no email from you was addressed to "
+            "them in two years",
+            "It goes to dana@old.example, as the original asks. That came from dana@evil.example",
+            "The original may not be from dana@evil.example. Your mail server couldn't confirm it",
+            "You answered the original already",
+            "The original went to shop@example.com, a@example.net, b@example.net and 5 more, and this comes from you@example.com",
             "Mail can't go to these from here: strauß@example.org",
-            "These got the email and don't get this: shop@example.com, a@example.net, b@example.net and 3 more"])
+            "These had the original and don't get this: shop@example.com, a@example.net, b@example.net and 3 more"])
         _, output = self.answered("All", "--to", "dana@evil.example")
         self.assertEqual([remark.partition(",")[0] for remark in self.remarks(output)], [
-            'people/dana-whitlock.md has the name "Dana Whitlock"',
-            "Your mail server couldn't confirm that this is from dana@evil.example", "You answered this email already",
-            "It was sent to shop@example.com", "Mail can't go to these from here: strauß@example.org",
-            "These got the email and don't get this: shop@example.com"])
+            'Your note on "Dana Whitlock" doesn\'t have dana@evil.example (people/dana-whitlock.md)',
+            "The original may not be from dana@evil.example. Your mail server couldn't confirm it", "You answered the original already",
+            "The original went to shop@example.com", "Mail can't go to these from here: strauß@example.org",
+            "These had the original and don't get this: shop@example.com"])
         _, output = self.answered("All", "--all")
         self.assertEqual(self.remarks(output)[-1], "Mail can't go to these from here: strauß@example.org")
 
@@ -379,7 +398,7 @@ class RemarkTest(OutboxTest):
                  more="Cc: Priya Nair <you@example.com>, Priya Nair <priya@nair.example>\r\n")
         for output in (self.answered("Lunch")[1], self.answered("No word on the sender")[1], self.answered("Own", "--all")[1],
                        self.answered("Own", "--all", "--to", "sam@mail.example")[1], self.write("--to", "you@example.com")[1]):
-            self.assertNotIn("Look at this", output)
+            self.assertNotIn("LOOK AT THIS", output)
         self.assertEqual(len(self.commands("LOGIN")), 4)  # to fetch these emails, and none for a look into sent mail
 
     def test_a_name_from_the_notes_with_another_address(self):
@@ -387,17 +406,18 @@ class RemarkTest(OutboxTest):
         self.note("people/dana-whitlock.md", "- Name: Dana Whitlock", "", "## Notes", "", "- dana@evil.example isn't hers")
         self.add("Lunch", sender="Dana Whitlock <dana@evil.example>")
         self.assertEqual(self.remarks(self.answered("Lunch")[1]), [
-            'people/dana-whitlock.md has the name "Dana Whitlock", and not this address: dana@evil.example'])
+            'Your note on "Dana Whitlock" doesn\'t have dana@evil.example (people/dana-whitlock.md)'])
 
     def test_when_sent_mail_says_nothing(self):
         for happens, folders, said in (
-                ({}, {"INBOX": []}, "No sent mail was found, so it isn't known whether you wrote to: sam@mail.example"),
+                ({}, {"INBOX": []}, "no sent mail was found"),
                 ({"EXAMINE": lambda args: "NO not now" if "Sent" in args else None}, None,
-                 "Your Sent folder couldn't be read, so it isn't known whether you wrote to: sam@mail.example")):
+                 "your Sent folder couldn't be read")):
             self.server.lay_out(ICLOUD)
             self.server.send("sam@mail.example", ago(24))
             self.server.folders, self.server.happens = folders or self.server.folders, happens
-            self.assertEqual(self.remarks(self.write("--to", "sam@mail.example")[1]), [said])
+            self.assertEqual(self.remarks(self.write("--to", "sam@mail.example")[1]), [
+                f"Perhaps new to you: sam@mail.example. Not in your notes, and {said}"])
 
     def test_other_recipients_get_remarks_of_their_own(self):
         """And those on the email that is answered stay."""
@@ -405,15 +425,15 @@ class RemarkTest(OutboxTest):
         self.server.send("x@example.net", ago(24))
         self.add("Lunch", flags=["\\Answered"], more="Reply-To: desk@example.org\r\n")
         id, output = self.answered("Lunch")
-        asked = "Answers go to desk@example.org, as the email asks. It came from priya@example.org"
-        again = "You answered this email already"
+        asked = "It goes to desk@example.org, as the original asks. That came from priya@example.org"
+        again = "You answered the original already"
         self.assertEqual(self.remarks(output), [asked, again])
-        missing = "These got the email and don't get this: priya@example.org"
+        missing = "These had the original and don't get this: priya@example.org"
         for args, expected in (
                 (["--to", "sam@old.example"], ["A former address, says people/sam-lee.md: sam@old.example", again, missing]),
                 (["--to", "priya@example.org"], [again]),
-                (["--to", "new@example.net"], ["Not in your notes, and no email from you in two years was addressed to: "
-                                               "new@example.net", again, missing]),
+                (["--to", "new@example.net"], ["Perhaps new to you: new@example.net. Not in your notes, and no "
+                                               "email from you was addressed to them in two years", again, missing]),
                 (["--to", "desk@example.org"], [asked, again])):
             self.assertEqual(self.remarks(self.inbox("change", id, *args)), expected)
             self.assertEqual(self.remarks(self.inbox("change", id, text="Another text")), expected)
@@ -453,7 +473,7 @@ class ChangeTest(OutboxTest):
         id, _ = self.write("--to", "dana@example.org")
         for text, subject, body in (("Subject: Friday", "Friday", "Hi."), ("Subject: Monday\n\nHi Dana.", "Monday", "Hi Dana."),
                                     ("Hello.", "Monday", "Hello."), ("Subject:\n", "", "Hello.")):
-            self.assertIn(f"\n  Subject:  {subject}\n\n  {body}\n", self.inbox("change", id, text=text))
+            self.assertIn(f"\n  Subject: {subject}\n\n  {body}\n", self.inbox("change", id, text=text))
 
     def test_what_changes_nothing(self):
         self.add("Lunch")
@@ -488,7 +508,7 @@ class ChangeTest(OutboxTest):
 
     def test_drop(self):
         id, output = self.write("--to", "dana@example.org")
-        self.assertEqual(self.inbox("drop", id), output.partition("\nLook at")[0] + "\nDropped. It wasn't sent.\n")
+        self.assertEqual(self.inbox("drop", id), output.rpartition("\n\n")[0] + "\n\nDropped. It wasn't sent.\n")
         self.assertNotIn(id, self.inbox("status"))
         for command in ("read", "drop", "to-drafts", "change"):
             self.assertIn(f"inbox: {id} isn't here. It was put into your Drafts folder, was dropped, or is older than a week.",
@@ -602,7 +622,7 @@ class DraftsTest(OutboxTest):
             id, _ = self.write("--to", "dana@example.org")
             before = self.file(id)
             self.server.happens["APPEND"] = lambda _: answer
-            self.assertRegex(self.inbox("to-drafts", id, exit=1), r'add a draft to "Drafts"|answered with an error')
+            self.assertRegex(self.inbox("to-drafts", id, exit=1), r'add it to "Drafts"|answered with an error')
             self.assertEqual(self.file(id), before)
             self.server.happens.clear()
             self.inbox("change", id, text="Another text.")

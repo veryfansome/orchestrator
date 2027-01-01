@@ -162,7 +162,7 @@ class NoticeTest(HookTest):
 
     def test_the_hooks_tell_the_user_and_claude(self):
         self.assertEqual({event: [hook["timeout"] for hook in hooks] for event, hooks in self.hooks().items()},
-                         {"SessionStart": [10], "UserPromptSubmit": [10]})
+                         {"SessionStart": [10], "UserPromptSubmit": [10], "PreToolUse": [10]})
         for event in ("SessionStart", "UserPromptSubmit"):
             self.says()
             self.assertIsNone(self.hook(event, event))

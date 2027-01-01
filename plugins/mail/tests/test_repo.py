@@ -1,5 +1,6 @@
 """What has to hold for the files of the repo, and not for the code."""
 import datetime
+import fcntl
 import re
 import shutil
 import subprocess
@@ -8,6 +9,7 @@ import textwrap
 import unittest
 
 from home import PLUGIN, MailTest, ago
+from message import Message
 from rules import parse
 
 PLUGINS = PLUGIN.parent
@@ -41,9 +43,9 @@ class PrivateDataTest(unittest.TestCase):
 class LiveTest(MailTest):
     """tests/live, which is for real mailboxes, on the server of these tests."""
 
-    def live(self, exit):
-        done = subprocess.run([sys.executable, str(PLUGIN / "tests" / "live"), "you"], env=self.environment(), text=True,
-                              capture_output=True, timeout=60)
+    def live(self, exit, *args):
+        done = subprocess.run([sys.executable, str(PLUGIN / "tests" / "live"), "you", *args], text=True, timeout=60,
+                              env=self.environment(INBOX_ARRIVE_SECONDS="1"), capture_output=True)
         self.assertEqual(done.returncode, exit, done.stdout + done.stderr)
         return done.stdout + done.stderr
 
@@ -68,6 +70,52 @@ class LiveTest(MailTest):
         self.server.happens.clear()
         self.server.folders["Orchestrator test"] = []
         self.assertIn("delete it first", self.live(1))
+
+    def test_it_sends_to_the_account_itself(self):
+        """And leaves no more than the two emails in the Trash, also when something isn't as it should be."""
+        for google in (False, True):
+            with self.subTest(google=google):
+                self.serve()
+                self.send_by(google)
+                self.smtp.puts_into.append((self.server, "INBOX"))
+                self.add("Hello", more="Message-ID: <hello@example.org>\r\n")
+                before, config = repr(self.server.folders["INBOX"]), (self.store / "config.json").read_text()
+                held = []
+
+                def is_held(_):
+                    with open(self.store / "lock") as f:
+                        try:
+                            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        except BlockingIOError:
+                            held.append(True)
+                self.smtp.happens["."] = self.server.happens["COPY"] = is_held
+                output = self.live(0, "--send")
+                self.assertNotIn("BAD", output)
+                self.assertEqual(output.count(f"     in Sent, where the {'server' if google else 'plugin'} puts it, after "), 2)
+                self.assertGreater(len(held), 3)
+                self.assertEqual([recipients for _, recipients, _ in self.smtp.took], [["you@example.com"]] * 2)
+                self.assertEqual(min(len(Message("", "", "", ago(0), raw).message_id) for _, _, raw in self.smtp.took), 120)
+                self.left(before, 2)
+                self.assertEqual(config, (self.store / "config.json").read_text())
+                self.assertEqual(sorted(path.name for path in self.store.iterdir()), ["config.json", "lock"])
+
+                take = self.smtp.take
+                self.smtp.take = lambda sender, recipients, raw: take(sender, recipients, re.sub(
+                    rb"(?s)\r\nSubject: .*?\r\nM", b"\r\nSubject: Changed\r\nM", raw))
+                self.assertIn("BAD  its subject in INBOX is as it was: Changed", self.live(1, "--send"))
+                self.left(before, 4 if google else 6)  # the plugin's copies have the subject that was sent
+                self.smtp.take = take
+                self.smtp.puts_into.pop()
+                output = self.live(1, "--send")
+                self.assertIn("BAD  the email is in the inbox once: 0 times", output)
+                self.assertIn("One may still arrive.", output)
+                self.left(before, 5 if google else 7)
+
+    def left(self, inbox, trashed):
+        """Whether the inbox is as it was, and Sent is empty."""
+        sent, trash = (self.server.folders[next(name for name, marked in self.server.marks.items() if marked == mark)]
+                       for mark in ("\\Sent", "\\Trash"))
+        self.assertEqual((repr(self.server.folders["INBOX"]), sent, len(trash)), (inbox, [], trashed))
 
 
 class ReadmeTest(MailTest):
