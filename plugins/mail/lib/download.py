@@ -19,7 +19,8 @@ FILE = "mail.json"
 VALUES = ("account", "folder", "uid", "size", "key", "flagged", "answered", "deleted", "seen", "sender", "name",
           "subject", "list_id", "to", "direct", "text", "attachments", "cut", "opened", "trouble", "confirms",
           "confirmed", "wrote", "message_id", "thread", "reply_to",
-          "automatic")
+          "automatic", "draft")
+TIMES = ("received", "came")
 
 
 class Mail:
@@ -95,7 +96,8 @@ def origin(accounts):
 def save(mail, accounts, days):
     store.replace(FILE, json.dumps({
         **origin(accounts), "days": days, "at": mail.at.isoformat(), "remarks": mail.remarks,
-        "messages": [{"received": found.received.isoformat(), **{name: getattr(found, name) for name in VALUES}}
+        "messages": [{**{name: getattr(found, name).isoformat() for name in TIMES},
+                      **{name: getattr(found, name) for name in VALUES}}
                      for found in mail.messages]}))
 
 
@@ -124,5 +126,5 @@ def restored(values):
     found = message.Message.__new__(message.Message)
     vars(found).update({name: values[name] for name in VALUES}, to=[tuple(mailbox) for mailbox in values["to"]],
                        attachments=[message.Attachment(*one) for one in values["attachments"]],
-                       received=datetime.datetime.fromisoformat(values["received"]))
+                       **{name: datetime.datetime.fromisoformat(values[name]) for name in TIMES})
     return found

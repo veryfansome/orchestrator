@@ -131,7 +131,8 @@ class CopyTest(MailTest):
         for raw in (email(), email("=?utf-8?q?Caf=C3=A9?= \U0001f388", body="Zo\u00eb \U0001f388\x00",
                                    more="List-Id: <a.example>\r\nCc: B <b@example.com>, c@example.com\r\n"
                                         "Message-ID: <2@example.com>\r\nReferences: <1@example.com>\r\n"
-                                        "Reply-To: D <d@example.com>\r\n"),
+                                        "Reply-To: D <d@example.com>\r\n"
+                                        "Received: from a.example; Tue, 1 Dec 2026 10:30:00 +0100\r\n"),
                     email(sender="<a@example.com> <b@example.com>"),
                     email(more="Content-Type: application/pdf; name=\"a.pdf\"\r\n")):
             found = Message("you", "INBOX", "7", ago(len(messages)), raw, ("\\flagged", "\\answered"), 6 * 1024 * 1024)
@@ -141,7 +142,7 @@ class CopyTest(MailTest):
         found.open(found.read(email(files=[("menu.pdf", PDF), ("invite.ics", b"BEGIN")])))
         found.wrote = ["2026-11-03", "2026-12-02"]
         messages.append(found)
-        self.assertEqual({*download.VALUES, "received"}, set(vars(messages[0])))
+        self.assertEqual({*download.VALUES, *download.TIMES}, set(vars(messages[0])))
         accounts = [{"name": "you", "address": ADDRESS, "host": "imap.example"}]
         with mock.patch.object(download.store, "path", lambda *names: str(self.store.joinpath(*names))):
             download.save(download.Mail(messages, datetime.datetime.now(UTC), ["Remark"]), accounts, 7)

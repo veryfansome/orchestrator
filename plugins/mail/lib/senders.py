@@ -100,10 +100,10 @@ def emails(mailbox, log, since, address):
     once: in the inbox, or else where the log has it, or else in the others, the Trash, Junk and the view of all mail,
     in this order. What the user wrote didn't come from anyone. It can be anywhere: in a view of all mail, under the
     label of its conversation, in the Trash with the rest of it, or sent back by a mailing list with other Received
-    lines. The folders for it tell what they sent from another address. Whoever got an email knows its id, so the
-    sender has to be the same too, and an answer that is elsewhere counts unless the server says that it's forged."""
-    def name(message):
-        return message.message_id or message.key, message.sender
+    lines and maybe the list's own address. The folders for it tell what they sent from another address. Whoever got
+    an email knows its id, so that alone doesn't make one the user's. An answer that is elsewhere counts unless it's a
+    draft or the server says that it's forged."""
+    address = address.lower()
     sent, drafts = (written(mailbox, mark, since) for mark in ("\\sent", "\\drafts"))
     own = {mailbox.trash: TRASH, mailbox.junk: JUNK, mailbox.marked("\\all"): ARCHIVED}
     copies = collections.defaultdict(list)
@@ -111,19 +111,22 @@ def emails(mailbox, log, since, address):
         for message in mailbox.messages(folder, since):
             if message.sender and not message.deleted:
                 copies[message.key].append(message)
-    others, unsent = [], {name(message) for message in drafts}
-    mine = unsent | {name(message) for message in sent}
+    others, unsent = [], {message.key for message in drafts}
+    mine = {message.message_id or message.key: message.sender for message in sent + drafts}
     for found in copies.values():
         entry = log.of(found[0])
         message = next((one for one in found if one.folder == INBOX or entry and entry.is_in(one.folder)), found[0])
         place = own.get(message.folder, message.folder)
-        if message.sender != address.lower() and name(message) not in mine:
-            others.append((message, row(message, place, entry)))
-        elif place in (TRASH, ARCHIVED) and name(message) not in unsent and message.confirmed is not False:
+        by = mine.get(message.message_id or message.key)
+        if message.sender not in (address, by) and not (by and message.list_id):
+            others.append((message, place, entry))
+        elif message.sender == address and place in (TRASH, ARCHIVED) and message.confirmed is not False and not (
+                message.draft or message.key in unsent):
             sent.append(message)
     answers = answered(sent)
-    for message, found in others:
-        yield message, found._replace(answered=was_answered(message, answers, found.received))
+    for message, place, entry in others:
+        message.answered = was_answered(message, answers)
+        yield message, row(message, place, entry)
 
 
 def written(mailbox, mark, since):
@@ -146,11 +149,10 @@ def answered(sent):
             if message.thread and not message.automatic for _, address in message.to}
 
 
-def was_answered(message, answers, received):
-    """Whether the user answered an email that was `received` then. The mark for that can be missing, as after an answer
-    on Gmail's website. An answer is no older than the email, or a stranger who was answered once could send more under
-    the same id."""
-    return message.answered or any(received <= answers[message.message_id, address]
+def was_answered(message, answers):
+    """Whether the user answered an email. The mark for that can be missing, as after an answer on Gmail's website. An
+    answer is no older than the email, or a stranger who was answered once could send more under the same id."""
+    return message.answered or any(message.came <= answers[message.message_id, address]
                                    for address in (message.sender, *message.reply_to)
                                    if (message.message_id, address) in answers)
 

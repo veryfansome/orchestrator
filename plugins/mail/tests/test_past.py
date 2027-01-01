@@ -17,7 +17,7 @@ from imap import ARCHIVED, INBOX, JUNK, TRASH
 from judge import Judge
 from log import Log
 from message import LIMIT, Message
-from past import SPAN, Past, fate, told
+from past import FRESH, SPAN, Past, fate, told
 from rules import parse
 from store import Trouble
 from sweep import read, wants_attachments
@@ -244,6 +244,25 @@ class PastTest(MailTest):
             said = list(pool.map(past.earlier, [ours] * 8))
         self.assertEqual({looked for _, looked in said}, {"after a look at 1 earlier email"})
         self.assertEqual(self.count("LOGIN", 'EXAMINE "Sent Messages"', 'EXAMINE "INBOX"'), [2, 2, 1])  # a look each
+
+    def test_an_answer_during_a_long_run(self):
+        """What was read counts for some seconds, and what went wrong for good. With the mark, nothing is read."""
+        self.serve().lay_out(ICLOUD)
+        past, (ours, _) = self.past(), message(more="Message-ID: <1@example.org>\r\n")
+        self.assertFalse(past.answered(ours))
+        self.answer("1@example.org", to="dana@example.org")
+        self.assertFalse(past.answered(ours))
+        past.looked -= FRESH
+        self.assertTrue(past.answered(ours))
+        self.assertEqual(self.count("LOGIN"), [2])
+        self.server.happens["EXAMINE"] = lambda _: "NO not now"
+        past.looked -= FRESH
+        self.assertFalse(past.answered(ours))
+        past.looked -= FRESH
+        self.assertFalse(past.answered(ours))
+        ours.answered = True
+        self.assertTrue(past.answered(ours))
+        self.assertEqual(self.count("LOGIN"), [3])
 
     def test_what_goes_wrong_is_tried_once(self):
         """And trouble with the folders doesn't take away to whom they wrote."""

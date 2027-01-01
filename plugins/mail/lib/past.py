@@ -2,6 +2,7 @@
 import datetime
 import re
 import threading
+import time
 
 import imap
 import senders
@@ -12,6 +13,7 @@ from store import Trouble
 from words import called, clean, counted, shown
 
 SPAN = datetime.timedelta(days=730)  # not longer, since domains lapse and are bought by someone else
+FRESH = 20  # for how many seconds a look for answers counts
 MOST = 8  # how many earlier emails Claude gets for a second look
 
 
@@ -21,7 +23,7 @@ class Past:
     whoever shares one tries once. `failure` says why sent mail can't be read."""
 
     def __init__(self, account, since):
-        self.account, self.since, self.failure, self.found = account, since, None, {}
+        self.account, self.since, self.failure, self.found, self.looked = account, since, None, {}, None
         self.reading = threading.Lock()  # eight emails can be judged at once
 
     def remarks(self):
@@ -75,10 +77,13 @@ class Past:
             return None
 
     def answered(self, message):
-        """Whether the user answered an email that came since then. When sent mail can't be read, only the mark says."""
+        """Whether the user answered an email that came since then. They can answer more during a long run, so this is
+        read anew after a while. When sent mail can't be read, only the mark says."""
+        if not self.failure and (self.looked is None or time.monotonic() - self.looked > FRESH):
+            self.found.pop(self.answers, None)
+            self.looked = time.monotonic()
         try:
-            return message.answered or senders.was_answered(
-                message, dict(self.once(self.answers)), message.received)
+            return message.answered or senders.was_answered(message, dict(self.once(self.answers)))
         except Trouble as e:
             self.failure = str(e)
             return False

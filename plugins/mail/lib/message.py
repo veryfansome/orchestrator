@@ -6,7 +6,10 @@ parser takes the wrong sender from some forged lines and raises on malformed one
 """
 import base64
 import binascii
+import contextlib
+import datetime
 import email
+import email.utils
 import functools
 import hashlib
 import html.parser
@@ -312,17 +315,18 @@ class Message:
     name by which the server is known, or "". `wrote` has the days before it on which the user wrote to its address, as
     `Past.wrote` gives them, or is None when nobody looked or could look. `message_id` is what other emails call it, or
     "", and `thread` has what it calls those that it answers. `automatic` is whether it says that a program wrote it,
-    such as a vacation responder. These three are the sender's word."""
+    such as a vacation responder. These three are the sender's word. `came` is when it was received by its first
+    Received line, which the user's mail server wrote. Some servers give a copy a new date, and that line stays."""
 
     def __init__(self, account, folder, uid, received, headers, flags=(), size=0, server=Server()):
         self.account, self.folder, self.uid, self.received, self.size = account, folder, uid, received, size
-        self.flagged, self.answered, self.deleted, self.seen = (
-            mark in flags for mark in ("\\flagged", "\\answered", "\\deleted", "\\seen"))
+        self.flagged, self.answered, self.deleted, self.seen, self.draft = (
+            mark in flags for mark in ("\\flagged", "\\answered", "\\deleted", "\\seen", "\\draft"))
         self.key = key(headers)
         self.sender, self.name, self.subject, self.list_id, self.to, self.direct = "", "", "", "", [], []
         self.text, self.attachments, self.cut, self.opened, self.trouble = "", [], False, False, None
         self.confirms, self.confirmed, self.wrote = server.name, None, None
-        self.message_id, self.thread, self.reply_to, self.automatic = "", [], [], False
+        self.message_id, self.thread, self.reply_to, self.automatic, self.came = "", [], [], False, received
         try:
             self.read_headers(headers)
             if self.sender:
@@ -336,9 +340,13 @@ class Message:
         self.subject = decoded(values.get("subject", ""))
         self.list_id = in_brackets(values.get("list-id", "")).casefold()
         self.message_id = (ID.findall(values.get("message-id", "")) or [""])[0]
+        # The last id is the email that this one answers. In-Reply-To says it too, and a long References line is cut.
+        self.thread = [id for wanted in ("references", "in-reply-to") for name, value in lines if name == wanted
+                       for id in ID.findall(value)]
+        with contextlib.suppress(Exception):  # there is no such line, or no date in it
+            came = email.utils.parsedate_to_datetime(values["received"].rpartition(";")[2])
+            self.came = min(self.received, came if came.tzinfo else came.replace(tzinfo=datetime.timezone.utc))
         for name, value in lines:
-            if name in ("references", "in-reply-to"):
-                self.thread += ID.findall(value)
             if name in ("to", "cc"):
                 self.to += recipients(value)
             if name == "to":
