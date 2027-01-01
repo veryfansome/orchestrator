@@ -18,7 +18,8 @@ from typing import Dict, List, NamedTuple
 # hold mail or its senders are in it for copies of the mail folder. An old state.json, apply.json or lock would do harm
 # in mail/.
 MAIL_KEPT = ("rules.md", "draft*.md", "config.json", "log.jsonl")
-LEFT_OUT = (".*", "*.tmp", "*~", "browse.html", "session-pointers", "mail*.json*", "answers.jsonl*", "senders*.json*")
+LEFT_OUT = (".*", "*.tmp", "*~", "browse.html", "session-pointers", "mail*.json*", "answers.jsonl*", "senders*.json*",
+            "outbox")
 
 LOG = "mail/log.jsonl"  # what was done with mail. Undo and the mail job go by it
 

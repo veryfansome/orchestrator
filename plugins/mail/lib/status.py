@@ -7,6 +7,7 @@ import imap
 import job
 import notes
 import notice
+import outbox
 import senders
 import store
 from imap import INBOX
@@ -62,14 +63,18 @@ def status():
         "Put back": sorted(back, key=lambda entry: entry.id),
         f'In "{FILTERED}" and not put there by the job': dragged}
     addresses = list(may_belong(state["addresses"], notes.read()))
-    if any(groups.values()) or addresses:
+    outbox.tidy()
+    not_sent = outbox.listed()
+    if any(groups.values()) or addresses or not_sent:  # an answer has the subject of a stranger
         print(f"\n{STRANGERS}")
     for title, found in groups.items():
         show(title, [listed(item, log) for item in reversed(found)])
     show("May belong to someone in your notes", addresses)
+    show("Not sent", not_sent)
     calls, cost = store.judging_cost(since)
     if calls:
-        print(f"\n{counted(calls, 'answer')} from Claude in {DAYS} days, ${cost:.2f} at list price, trials included.")
+        print(f"\n{counted(calls, 'answer')} from Claude in {DAYS} days, ${cost:.2f} at list price, trials and looks "
+              "at emails before they were read included.")
     if log.unreadable:
         print(f"\n{counted(log.unreadable, 'line')} of the log can't be read ({store.path('log.jsonl')}).")
     return 0 if reached else 1

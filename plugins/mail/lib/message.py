@@ -1,5 +1,5 @@
 """What rules and the judge see of an email: who sent it, to whom, its subject, its text and the names of its
-attachments. What is in those is read when it's wanted.
+attachments. What is in those is read when it's wanted. And `whole`: what someone sees who reads it.
 
 Everything here was written by strangers. Header lines are read by the code below, because Python's
 parser takes the wrong sender from some forged lines and raises on malformed ones.
@@ -28,8 +28,11 @@ ENCODED_WORD = re.compile(r"=\?([^?*\s]+)(?:\*[^?\s]*)?\?([bq])\?([^?]*)\?=", re
 HIDING_STYLE = re.compile(r"(?<![\w-])(?:display\s*:\s*none|max-height\s*:\s*0(?![\d.]))", re.I)
 HIDDEN = {"script", "style", "head"}
 VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"}
+PARAGRAPHS = {"p", "h1", "h2", "h3", "h4", "h5", "h6", "ul", "ol", "table", "hr", "pre"}
 INLINE = {"a", "abbr", "b", "bdi", "bdo", "big", "cite", "code", "del", "em", "font", "i", "img", "ins", "kbd", "label",
           "mark", "q", "s", "samp", "small", "span", "strike", "strong", "sub", "sup", "time", "tt", "u", "var", "wbr"}
+
+QUOTE, END = "\x0e", "\x0f"  # where a quote begins and ends, while an HTML text is put together
 
 # The files that Claude can read, by how they begin.
 KINDS = {rb"%PDF-": "application/pdf", rb"\x89PNG\r\n\x1a\n": "image/png", rb"\xff\xd8\xff": "image/jpeg",
@@ -121,8 +124,14 @@ def masked(value):
 
 
 def mailbox(value):
-    """(name, address) of the one address in a header value, or None. The address is looked for before
-    anything is decoded, and outside quotes, because a name can be made to look like an address."""
+    """The same as `written`, with the address as it's compared. That can be another one: "ß" becomes "ss"."""
+    found = written(value)
+    return found and (found[0], found[1].casefold())
+
+
+def written(value):
+    """(name, address) of the one address in a header value, as it's written there, or None. The address is looked for
+    before anything is decoded, and outside quotes, because a name can be made to look like an address."""
     plain = masked(value)
     if "<" in plain or ">" in plain:
         found = re.fullmatch(r"[^<>]*<([^<>]*)>[^<>@]*", plain)
@@ -135,7 +144,7 @@ def mailbox(value):
     address = plain[start:end].strip()
     if not ADDRESS.fullmatch(address):
         return None
-    return decoded(re.sub(r'\\(.)|"', lambda m: m[1] or "", name)), address.casefold()
+    return decoded(re.sub(r'\\(.)|"', lambda m: m[1] or "", name)), address
 
 
 def unfolded(raw):
@@ -256,17 +265,22 @@ class PlainText(html.parser.HTMLParser):
                   or bool(HIDING_STYLE.search(attrs.get("style") or "")))
         if tag not in VOID:  # those have no end tag, so nothing would end what they hide
             self.open.append((tag, hidden))
-        if not hidden:
-            self.out.append(f" {attrs.get('alt') or ''} " if tag == "img" else "" if tag in INLINE else "\n")
+        self.say(f" {attrs.get('alt') or ''} " if tag == "img" else self.gap(tag, True), hidden)
 
     def handle_endtag(self, tag):
-        if not self.hidden() and tag not in INLINE:
-            self.out.append("\n")
+        self.say(self.gap(tag, False), self.hidden())
         self.close_through(tag)
 
     def handle_data(self, data):
-        if not self.hidden():
-            self.out.append(re.sub(r"\s+", " ", data))
+        self.say(re.sub(r"\s+", " ", data), self.hidden())
+
+    def gap(self, tag, begins):
+        """What stands for a tag in the text, where the element begins or ends."""
+        return "" if tag in INLINE else "\n"
+
+    def say(self, words, hidden):
+        if not hidden:
+            self.out.append(words)
 
 
 def html_text(source):
@@ -277,6 +291,95 @@ def html_text(source):
     return "\n".join(line for line in lines if line)
 
 
+class WholeText(PlainText):
+    """The same for a reader: with the addresses of links, a line between paragraphs, "> " in front of what is quoted,
+    what the HTML hides in `unseen`, and how many `pictures` it shows."""
+
+    def __init__(self):
+        super().__init__()
+        self.unseen, self.pictures = [], 0
+        self.links = []  # (how deep in it is, its address, whether it's hidden, where its words begin)
+
+    def handle_starttag(self, tag, attrs):
+        super().handle_starttag(tag, attrs)
+        address = " ".join((dict(reversed(attrs)).get("href") or "").split())
+        if tag == "a" and address and not address.startswith("#"):
+            self.links.append((len(self.open), address, self.hidden(), len(self.out)))
+        self.pictures += tag == "img" and not self.hidden()
+
+    def close_through(self, tag):
+        super().close_through(tag)
+        self.end_links()
+
+    def end_links(self):
+        """Write the address behind the words of each link that has ended, unless it's the words themselves."""
+        while self.links and self.links[-1][0] > len(self.open):
+            _, address, hidden, start = self.links.pop()
+            if hidden or "".join(self.out[start:]).strip() not in (address, address.replace("mailto:", "", 1)):
+                self.say(f" <{address}>", hidden)
+
+    def gap(self, tag, begins):
+        if tag == "blockquote":
+            return "\f" + QUOTE if begins else END + "\f"
+        if tag == "br" and begins:  # and not where it ends, or <br/> would be two
+            return "\v"
+        return "\f" if tag in PARAGRAPHS else super().gap(tag, begins)
+
+    def say(self, words, hidden):
+        if not hidden:
+            self.out.append(words)
+        elif not any(tag in HIDDEN for tag, _ in self.open):
+            self.unseen.append(words)
+
+    def close(self):
+        """And end what was never closed."""
+        super().close()
+        self.open.clear()
+        self.end_links()
+
+    def text(self):
+        """What is seen, with an empty line where a mail app shows one: at the edge of a paragraph, for two line breaks
+        in a row, and for one in a block of its own. One at the end of a block shows nothing."""
+        def gap(found):
+            ends = begins = 0
+            for mark in found[0]:
+                if mark == END and begins:  # a quote without words
+                    begins -= 1
+                else:
+                    ends, begins = ends + (mark == END), begins + (mark == QUOTE)
+            return END * ends + ("\n\n" if re.search(r"\f|\v *\v|\n *\v", found[0]) else "\n") + QUOTE * begins
+        words = re.sub(f"[ {QUOTE}{END}]*[\n\v\f][ \n\v\f{QUOTE}{END}]*", gap, re.sub(" +", " ", "".join(self.out)))
+        depth, found = 0, []
+        for line in words.split("\n"):
+            depth += line.count(QUOTE)
+            found.append(("> " * min(depth, 9) + visible(line)).rstrip())  # or a stranger's depth could fill the memory
+            depth = max(depth - line.count(END), 0)
+        return "\n".join(found).strip()
+
+    def hides(self):
+        """The lines with words that the HTML hides and that aren't in the text as well."""
+        there = set(worded(self.out))
+        return "\n".join(visible(line) for line in worded(self.unseen) if line not in there and re.search(r"\w", line))
+
+
+def worded(words):
+    """The lines with words of a text in pieces, with one space between words."""
+    words = re.sub(f"[{QUOTE}{END}]", "", "".join(words))
+    return [line for line in (" ".join(line.split()) for line in re.split("[\n\v\f]", words)) if line]
+
+
+def visible(text):
+    """Without the characters that nobody sees: control characters, and those of Unicode's format class but for the two
+    that join letters and emoji. Each kind of line break becomes the usual one."""
+    return "".join(c for c in "\n".join(text.splitlines())
+                   if c in "\n\t\u200c\u200d" or unicodedata.category(c) not in ("Cc", "Cf"))
+
+
+def in_line(text):
+    """The same on one line, for a name or a subject."""
+    return " ".join(visible(text).split())
+
+
 def parts(part):
     """The parts of a message that aren't containers. An attached message counts as one part."""
     if part.get_content_maintype() == "multipart" and part.is_multipart():
@@ -284,6 +387,82 @@ def parts(part):
             yield from parts(inner)
     else:
         yield part
+
+
+def kind_of(part):
+    """What kind of text or file a part is. A container without parts is shown as text by mail apps."""
+    kind = part.get_content_type()
+    return "text/plain" if kind.startswith("multipart/") else kind
+
+
+def is_file(part):
+    return bool(part.get_filename()) or kind_of(part) not in ("text/plain", "text/html")
+
+
+def seen(part):
+    """(text, what is hidden, number of pictures) of each part that a mail app shows as text. Of several versions of
+    one text it's the last with words."""
+    if part.get_content_maintype() == "multipart" and part.is_multipart():
+        versions = [list(seen(inner)) for inner in part.get_payload()]
+        if part.get_content_subtype() == "alternative":
+            versions = [one for one in versions if any(text for text, _, _ in one)][-1:] or versions[-1:]
+        for version in versions:
+            yield from version
+    elif not is_file(part):
+        text = to_text(part.get_payload(decode=True) or b"", part.get_content_charset())
+        if kind_of(part) == "text/html":
+            parser = WholeText()
+            parser.feed(re.sub(f"[{QUOTE}{END}]", "", text))  # also from addresses and `alt`. `&#14;` gives nothing
+            parser.close()
+            yield parser.text(), parser.hides(), parser.pictures
+        else:
+            yield visible(text).strip(), "", 0
+
+
+class Whole(typing.NamedTuple):
+    """An email for someone who reads it: the `text` that a mail app shows, what its HTML has `hidden`, how many
+    `pictures` are in the text, the `files` as (name, bytes or None), the `people` as `people` gives them, and the names
+    of the header lines that are too `long` to be read whole. Everything in it but the addresses is `visible`."""
+    text: str
+    hidden: str
+    pictures: int
+    files: list
+    people: dict
+    long: list
+
+    @property
+    def length(self):
+        """How many characters there are to look at."""
+        return sum(map(len, [self.text, self.hidden, *(name for name, _ in self.files),
+                             *(name + address for found in self.people.values() for name, address in found)]))
+
+
+def whole(raw):
+    """A message as it was sent, as `Whole`. What a session gets of an email is made from this alone, and so is the
+    question whether it may have that, so that it can't get a word that wasn't looked at."""
+    mail = email.message_from_bytes(raw)
+    found = list(seen(mail))
+    files = [(in_line(decoded(part.get_filename() or kind_of(part))),
+              None if part.is_multipart() else len(part.get_payload(decode=True) or b""))  # an attached email has parts
+             for part in parts(mail) if is_file(part)]
+    return Whole("\n\n".join(text for text, _, _ in found if text),
+                 "\n".join(hidden for _, hidden, _ in found if hidden),
+                 sum(pictures for _, _, pictures in found), files, *people(raw))
+
+
+def people(raw):
+    """({"from", "reply-to", "to", "cc" and "bcc": [(name, address as it's written)]}, the names of the header lines
+    that are cut because of their length) of a message as it was sent. What can't be read has its words as the name and
+    no address."""
+    lines = re.split(rb"\r?\n\r?\n", raw, maxsplit=1)[0]
+    found = {name: [] for name in ("from", "reply-to", "to", "cc", "bcc")}
+    for name, value in header_lines(lines):
+        for piece in [value] if name == "from" else between(value) if name in found else ():
+            if "@" in piece:
+                who, address = written(piece) or (decoded(piece), "")
+                found[name].append((in_line(who), address))
+    return found, [line.partition(b":")[0].strip().lower().decode("ascii", "replace") for line in unfolded(lines)
+                   if len(line) >= HEADER_LIMIT]
 
 
 class Attachment(typing.NamedTuple):
@@ -366,14 +545,11 @@ class Message:
         `open`, since whether they're wanted can depend on the text."""
         plain, rich, attached = [], [], []
         for part in parts(email.message_from_bytes(raw)):
-            kind, name = part.get_content_type(), part.get_filename()
-            if kind.startswith("multipart/"):  # it names no parts, so mail apps show it as text
-                kind = "text/plain"
-            if name or kind not in ("text/plain", "text/html"):
-                attached.append((decoded(name or kind), part))
+            if is_file(part):
+                attached.append((decoded(part.get_filename() or kind_of(part)), part))
                 continue
             text = to_text(part.get_payload(decode=True) or b"", part.get_content_charset())
-            if kind == "text/html":
+            if kind_of(part) == "text/html":
                 rich.append(html_text(text))
             else:
                 plain.append(text.strip())
@@ -396,9 +572,13 @@ class Message:
 
 def recipients(value):
     """(name, address) of each recipient in a To or Cc line that can be read."""
+    return [found for found in map(mailbox, between(value)) if found]
+
+
+def between(value):
+    """What is between the commas of a line with several addresses."""
     plain = re.sub(r"<[^<>]*>", lambda m: " " * len(m[0]), masked(value))
-    start, found = 0, []
+    start = 0
     for end in [m.start() for m in re.finditer("[,;]", plain)] + [len(value)]:
-        found.append(mailbox(value[start:end]))
+        yield value[start:end]
         start = end + 1
-    return [mailbox for mailbox in found if mailbox]

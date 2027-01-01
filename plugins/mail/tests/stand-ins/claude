@@ -8,7 +8,8 @@ by ~/claude.json:
 The first text that is found counts, and without one the answer is `pass`. "another" gives the rule's next
 answer each time. "exit", "error", "no json" and "silence" are ways to fail; `down_after` calls, all fail. When the
 question is whether attachments may be opened, `open` and `leave` are the answers that count, and it's `open` without
-one. A third text after the answer is its reason, in place of `why` for each.
+one. When it's whether a session may read an email, `suspicious`, `pass` and `unsure` count, since the others are for
+rules. A third text after the answer is its reason, in place of `why` for each, or what an "error" says.
 """
 import fcntl
 import json
@@ -37,9 +38,17 @@ try:
         settings = json.load(f)
 except FileNotFoundError:
     settings = {}
-look, fails = "open" in allowed, ("exit", "error", "no json", "silence")
-answer, *why = next(((answer, *why) for text, answer, *why in settings.get("answers", []) if text in question
-                     and (answer in fails or (answer in ("open", "leave")) == look)), ("open" if look else "pass",))
+look, reading = "open" in allowed, "Name: Before it's read" in question
+fails = "exit", "error", "no json", "silence"
+
+
+def counts(answer):
+    return answer in fails or (answer in ("suspicious", "pass", "unsure") if reading
+                               else (answer in ("open", "leave")) == look)
+
+
+answer, *why = next(((answer, *why) for text, answer, *why in settings.get("answers", [])
+                     if text in question and counts(answer)), ("open" if look else "pass",))
 if len(earlier) >= settings.get("down_after", float("inf")):
     answer = "exit"
 if answer == "another":
@@ -53,7 +62,8 @@ print(json.dumps({"type": "system"}))
 if answer == "no json":
     print("Sure! I would filter this one.")
 elif answer == "error":
-    print(json.dumps({"type": "result", "is_error": True, "result": "You've hit your limit", "total_cost_usd": 0}))
+    said = why[0] if why else "You've hit your limit"
+    print(json.dumps({"type": "result", "is_error": True, "result": said, "total_cost_usd": 0}))
 else:
     why = why[0] if why else settings.get("why", "as the stand-in was told")
     print(json.dumps({"type": "result", "is_error": False, "result": "", "total_cost_usd": 0.01,

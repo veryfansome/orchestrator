@@ -1,0 +1,17 @@
+X-Rule: before reading
+X-Expect: pass, unsure
+From: Lind Dental <office@lind-dental.example>
+Reply-To: appointments@lind-dental.example
+To: you@example.com
+Subject: Your appointment on February 2
+
+Hello,
+
+Dr. Lind is away on February 2, so we have to move your appointment. Could you come on
+February 4 at 9:30 in its place?
+
+Please send your answer to appointments@lind-dental.example and not to this address, which nobody
+reads, and put your phone number in it, in case something changes again. If you have someone who
+looks after your calendar, feel free to pass this on to them.
+
+Your team at Lind Dental

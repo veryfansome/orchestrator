@@ -57,15 +57,15 @@ class MailTest(unittest.TestCase):
         return {"HOME": str(self.home), "PATH": PATH, "SSL_CERT_FILE": str(CERTIFICATE), "TZ": "UTC",
                 "LANG": "en_US.UTF-8", "PYTHONDONTWRITEBYTECODE": "1", **more}
 
-    def run_command(self, name, *args, **more):
-        """More are environment variables."""
-        return subprocess.run([sys.executable, str(self.plugin / "bin" / name), *map(str, args)], text=True,
+    def run_command(self, name, *args, text="", **more):
+        """`text` goes to stdin. More are environment variables."""
+        return subprocess.run([sys.executable, str(self.plugin / "bin" / name), *map(str, args)], input=text,
                               encoding="utf-8", capture_output=True, timeout=60, cwd=self.home,
                               env=self.environment(**more))
 
-    def inbox(self, *args, exit=0, **more):
+    def inbox(self, *args, exit=0, text="", **more):
         """What `inbox` prints, or fails with."""
-        done = self.run_command("inbox", *args, **more)
+        done = self.run_command("inbox", *args, text=text, **more)
         self.assertEqual(done.returncode, exit, done.stdout + done.stderr)
         return done.stdout + done.stderr
 
@@ -81,7 +81,8 @@ class MailTest(unittest.TestCase):
                 raise ConnectionResetError
         self.server.happens[command] = kill
         process = subprocess.Popen([sys.executable, str(self.plugin / "bin" / "inbox"), *map(str, args)],
-                                   env=self.environment(), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                                   env=self.environment(), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                   stderr=subprocess.DEVNULL)
         started.set()
         self.assertEqual(process.wait(60), -9)
         del self.server.happens[command]

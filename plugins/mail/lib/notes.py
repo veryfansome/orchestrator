@@ -81,6 +81,14 @@ def whose(notes, name, address):
     return [file for file, text in notes.items() if compared(name) in names_and_orgs(text)[0]]
 
 
+def has_name(notes, name, address):
+    """The notes on whoever has this name, when no note has the address in a line of its own. This is for a warning, so
+    one that is only mentioned, as someone else's perhaps, doesn't count as theirs."""
+    if address.casefold() in addresses(notes):
+        return []
+    return [file for file, text in notes.items() if compared(name) in names_and_orgs(text)[0]]
+
+
 def stands_for(notes, file, own=()):
     """(the addresses that a mail rule means by this note, the members that have none). An address counts unless the
     note that has it calls it former. The members of an org are the notes that belong to it. The user's `own` addresses

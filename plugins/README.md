@@ -6,7 +6,7 @@ Claude Code plugins, served from this repo as a local marketplace.
 
 - **[build-feature](build-feature/)**: takes a feature from request to reviewed PR, with a design skill that stops for your approval and a build skill that implements, reviews and ships it.
 - **[memory-extended](memory-extended/)**: extends auto memory with shared memories, session pointers, notes on people and orgs, and todos, each of which comes up when it matters.
-- **[mail](mail/)**: one set of rules for the email of all your accounts, from plain matches to policies in ordinary words that Claude judges: try them on recent mail, then have them applied to new mail in the background.
+- **[mail](mail/)**: one set of rules for the email of all your accounts, from plain matches to policies in ordinary words that Claude judges: try them on recent mail, then have them applied to new mail in the background. Claude can also read, write and answer email with you, up to a draft in your mail app.
 - **[history](history/)**: keeps earlier versions of the private files that these plugins have in `~/.orchestrator/`, so that one that was deleted or badly edited can be put back.
 
 The plugins' effect on what Claude does is tested in [evals](evals/).

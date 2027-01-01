@@ -54,7 +54,7 @@ Plugin commands are on Claude's PATH, not your terminal's. From a clone, `plugin
 | Where | Kept |
 |---|---|
 | `mail/` | `rules.md`, `draft*.md`, `config.json` and `log.jsonl`. **Not the texts of your mail,** `answers.jsonl`, or anything else that is there. The log has the sender and subject of each message, the names of attachments from confirmed senders, and for a policy Claude's short reason, which can mention what the message was about |
-| Everywhere else in `~/.orchestrator/` | Everything but names that begin with a dot or end in `.tmp` or `~`, `browse.html`, `session-pointers/`, and copies of what has mail or its senders in it (`mail*.json*`, `answers.jsonl*`, `senders*.json*`) |
+| Everywhere else in `~/.orchestrator/` | Everything but names that begin with a dot or end in `.tmp` or `~`, `browse.html`, `session-pointers/`, and copies of what has mail or its senders in it (`mail*.json*`, `answers.jsonl*`, `senders*.json*`, `outbox/`) |
 
 - A new file in `mail/` stays out until this plugin knows it, since it's probably mail. A new file elsewhere is kept.
 - Links are followed, so a note that is a link into another folder is kept with its text.

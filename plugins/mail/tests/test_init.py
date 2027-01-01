@@ -91,6 +91,7 @@ class InitTest(MailTest):
         for name in ("answers.jsonl", "draft.md", "mail.json", "mail.json.tmp", "senders.json", "senders.json.tmp",
                      "apply.json", "log.jsonl"):
             self.write(name, "")
+        self.write("outbox/4c1f9a.json", "{}")
         self.keychain(items={"you@gmail.com": PASSWORD, "gone@example.com": PASSWORD})
         self.assertIn("Removed 2 passwords from the keychain.\n", self.init("--uninstall"))
         self.assertEqual(json.loads((self.home / "keychain.json").read_text())["items"], {})

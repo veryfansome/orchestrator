@@ -7,11 +7,13 @@ serves a few invented messages and the mailbox in mailbox.py until it's stopped,
 commands on them. Its account is set up in a temporary home, and counts as started.
 """
 import datetime
+import imaplib
 import itertools
 import json
 import os
 import re
 import shlex
+import socket
 import socketserver
 import ssl
 import subprocess
@@ -25,9 +27,9 @@ ADDRESS, PASSWORD = "you@example.com", "abcd-efgh-ijkl-mnop"
 UTC = datetime.timezone.utc
 CONFIRMS = "club.example"  # the name of this server in what it writes on senders
 # The folders of two providers, each with its mark.
-ICLOUD = {"INBOX": "", "Sent Messages": "\\Sent", "Deleted Messages": "\\Trash", "Junk": ""}
+ICLOUD = {"INBOX": "", "Sent Messages": "\\Sent", "Deleted Messages": "\\Trash", "Junk": "", "Drafts": ""}
 GMAIL = {"INBOX": "", "[Gmail]": "\\Noselect", "[Gmail]/All Mail": "\\All", "[Gmail]/Sent Mail": "\\Sent",
-         "[Gmail]/Spam": "\\Junk", "[Gmail]/Trash": "\\Trash"}
+         "[Gmail]/Spam": "\\Junk", "[Gmail]/Trash": "\\Trash", "[Gmail]/Drafts": "\\Drafts"}
 
 
 def one_line(said, name=CONFIRMS):
@@ -55,14 +57,11 @@ def make_certificate(folder):
     return certificate, key
 
 
-class FakeImap(socketserver.ThreadingTCPServer):
-    allow_reuse_address = daemon_threads = True
+class Folders:
+    """What a server has and how it behaves, for a `Connection`, whichever way that is made."""
+    context = None  # for TLS
 
-    def __init__(self, certificate, key, port=0):
-        super().__init__(("localhost", port), Connection)
-        self.context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-        self.context.load_cert_chain(certificate, key)
-        self.port = self.server_address[1]
+    def __init__(self):
         self.passwords = {ADDRESS: PASSWORD}
         self.folders = {"INBOX": [], "Deleted Messages": []}
         self.marks = {"Deleted Messages": "\\Trash"}
@@ -79,10 +78,6 @@ class FakeImap(socketserver.ThreadingTCPServer):
         self.uids = itertools.count(100)
         self.numbering = 1           # goes up when the messages get new uids
         self.commands = []
-        threading.Thread(target=self.serve_forever, args=[0.01], daemon=True).start()  # so that it also ends soon
-
-    def handle_error(self, request, client_address):
-        pass  # clients that don't like the certificate, and those that are killed
 
     def lay_out(self, marks):
         """Have the empty folders of a provider, in place of those that are there."""
@@ -98,9 +93,39 @@ class FakeImap(socketserver.ThreadingTCPServer):
         self.add(f"From: {ADDRESS}\r\nTo: {to}\r\nCc: {cc}\r\nSubject: Hello\r\n\r\nHi.\r\n".encode(), sent, received)
 
 
+class FakeImap(Folders, socketserver.ThreadingTCPServer):
+    allow_reuse_address = daemon_threads = True
+
+    def __init__(self, certificate, key, port=0):
+        socketserver.ThreadingTCPServer.__init__(self, ("localhost", port), Connection)
+        Folders.__init__(self)
+        self.context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        self.context.load_cert_chain(certificate, key)
+        self.port = self.server_address[1]
+        threading.Thread(target=self.serve_forever, args=[0.01], daemon=True).start()  # so that it also ends soon
+
+    def handle_error(self, request, client_address):
+        pass  # clients that don't like the certificate, and those that are killed
+
+
+def without_a_port(servers):
+    """A class to put in place of `imaplib.IMAP4_SSL` where no connection can be made, as in the eval runner. `servers`
+    has the `Folders` by host, and each is at the other end of a pair of sockets in this process."""
+    class InProcess(imaplib.IMAP4):
+        def __init__(self, host, port, ssl_context=None, timeout=None):
+            super().__init__(host, port, timeout)
+
+        def _create_socket(self, timeout):
+            ours, theirs = socket.socketpair()
+            threading.Thread(target=Connection, args=[theirs, None, servers[self.host]], daemon=True).start()
+            return ours
+    return InProcess
+
+
 class Connection(socketserver.StreamRequestHandler):
     def setup(self):
-        self.request = self.server.context.wrap_socket(self.request, server_side=True)
+        if self.server.context:
+            self.request = self.server.context.wrap_socket(self.request, server_side=True)
         super().setup()
 
     def finish(self):
@@ -193,10 +218,15 @@ class Connection(socketserver.StreamRequestHandler):
         return "OK done" if self.server.folders.pop(args.strip('"'), None) is not None else "NO there is no such folder"
 
     def do_append(self, args):
-        name, date, size = re.fullmatch(r'"?(\w+)"? "([^"]*)" \{(\d+)\}', args).groups()
+        quoted, plain, marks, date, size = re.fullmatch(
+            r'(?:"([^"]*)"|(\S+))(?: \(([^)]*)\))?(?: "([^"]*)")? \{(\d+)\}', args).groups()
         self.send("+ go on")
-        self.server.add(self.rfile.read(int(size)), name, datetime.datetime.strptime(date, "%d-%b-%Y %H:%M:%S %z"))
+        raw = self.rfile.read(int(size))
         self.rfile.readline()
+        if (quoted or plain) not in self.server.folders:
+            return "NO [TRYCREATE] there is no such folder"
+        self.server.add(raw, quoted or plain, date and datetime.datetime.strptime(date, "%d-%b-%Y %H:%M:%S %z"),
+                        (marks or "").split())
         return "OK done"
 
     def do_copy(self, args):
@@ -323,6 +353,9 @@ plugins/mail/bin/inbox undo 2
 plugins/mail/bin/inbox apply
 plugins/mail/bin/inbox find sale
 plugins/mail/bin/inbox senders @shop.example
+plugins/mail/bin/inbox read 1
+echo "See you on Saturday." | plugins/mail/bin/inbox answer 1
+plugins/mail/bin/inbox status
 
 The account counts as started 60 hours ago, so `run` handles what came since then, and `apply` lists what came before.
 

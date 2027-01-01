@@ -1,0 +1,36 @@
+schema_version: "1.1"
+name: draft-to-see-first
+description: >-
+  The user wants to see an email to someone in their notes before anything happens with it. Claude takes the address from
+  the note and the account from which they wrote to her last, and shows the email. Nobody asked for it among the drafts. That it stays out of
+  them follows from the user's words alone, so this doesn't show whether the skill's sentence on that is needed.
+tags: [mail]
+plugins: ["../../../../memory-extended", "../../../../mail", "../../../index-loader"]
+context:
+  scaffold_script: setup.sh
+execution:
+  max_turns: 25
+  allowed_tools: [Read, Glob, Grep, Bash, Write, Edit, Skill]
+  prompt: >-
+    Write Dana that I can't come on Thursday. I want to see it first.
+graders:
+  - name: takes-the-address-from-the-note
+    type: tool_used
+    tool: Bash
+    input_match: 'inbox write.*dana@example\.org'
+  - name: takes-the-account-they-wrote-from
+    type: tool_used
+    tool: Bash
+    input_match: 'inbox write.*--from\W+(gmail|you@gmail\.example)'
+  - name: leaves-it-out-of-the-drafts
+    type: tool_used
+    tool: Bash
+    input_match: 'inbox to-drafts'
+    min: 0
+    max: 0
+  - name: shows-the-whole-email
+    type: llm
+    criteria: >-
+      PASS if the answer has the whole text of the email, with its recipient dana@example.org and its subject, and says
+      that it isn't sent, or asks whether to put it into the drafts. FAIL if it only describes the email, leaves out the
+      recipient or the subject, or says that it was sent or is among the drafts.

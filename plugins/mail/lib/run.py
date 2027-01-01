@@ -12,6 +12,7 @@ import traceback
 import imap
 import judge
 import notes
+import outbox
 import rules
 import store
 import sweep
@@ -30,6 +31,7 @@ ENOUGH = 3  # days on which the user wrote to an address, until they're asked wh
 
 def run():
     """Exit code 1 when an account couldn't be checked."""
+    outbox.tidy()
     with contextlib.suppress(store.Busy), store.locked(0):
         store.private_file("job.err", os.O_TRUNC).close()  # so it has what the last run printed
         end_after(store.seconds("RUN", 15 * 60))

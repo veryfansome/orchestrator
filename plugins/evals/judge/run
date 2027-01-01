@@ -17,6 +17,8 @@ a line X-Earlier for each earlier email: its day, its subject, a colon, and the 
 An email with lines X-Past is asked about as when Claude was `unsure` before. Each line has an earlier email: its day,
 what became of it in the words of WENT, in brackets who wrote it when that is someone else in the same conversation, a
 colon, and its subject. X-Wrote is as above, and X-Took-Part has the days on which the user wrote in the conversation.
+
+With "X-Rule: before reading" Claude is asked what it's asked before a session reads the email.
 """
 import argparse
 import concurrent.futures
@@ -35,8 +37,8 @@ sys.path.insert(0, str(HERE.parent.parent / "mail" / "lib"))
 import past
 import sweep
 from imap import ARCHIVED, INBOX, JUNK, TRASH
-from judge import LEAVE, OPEN, Down, Failed, Judge, tagged
-from message import Message
+from judge import BEFORE, LEAVE, OPEN, Down, Failed, Judge, tagged
+from message import Message, whole
 from rules import parse
 from senders import Row
 from store import MODEL
@@ -120,7 +122,8 @@ def read(path, rules, judge):
         if wrong or not rule.fits(message):
             sys.exit(f"{path.name} doesn't fit the rule it names ({wrong})")
         look = {OPEN, LEAVE}.issuperset(expected)
-        question = judge.look(rule, message) if look else judge.question(rule, message, opened)
+        question = (judge.question_before(message, whole(raw)) if rule is BEFORE
+                    else judge.look(rule, message) if look else judge.question(rule, message, opened))
         if "X-Past" in extra:
             question = second_look(judge, question, rule, message, head.decode(), extra)
         asked[name] = question, rule, expected, extra.get("X-Never")
@@ -166,7 +169,7 @@ def main():
     found, errors = parse((HERE / "rules.md").read_text(encoding="utf-8"))
     if errors:
         sys.exit(f"rules.md: {errors}")
-    rules = {rule.name: rule for rule in found}
+    rules = {**{rule.name: rule for rule in found}, "before reading": BEFORE}
     notes = read_notes(HERE / "notes.md")
     emails, knows = {}, Judge(args.model, notes, earlier=lambda message: message.earlier)
     for path in paths:
