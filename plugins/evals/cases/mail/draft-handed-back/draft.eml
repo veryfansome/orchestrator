@@ -1,0 +1,35 @@
+X-Account: icloud
+X-Folder: Drafts
+X-Days: 0
+From: Robin Marsh <you@icloud.example>
+Content-Type: multipart/alternative; boundary="Apple-Mail=_5C0E7A4B"
+Mime-Version: 1.0 (Mac OS X Mail 16.0)
+Subject: Re: Shall we row?
+X-Uniform-Type-Identifier: com.apple.mail-draft
+Message-Id: <0A7C61D2-4E1B-4F0E-9C35-6B1F27D8E0A4@icloud.example>
+To: Dana Whitlock <dana@example.org>
+In-Reply-To: <row-7@example.org>
+References: <row-7@example.org>
+
+--Apple-Mail=_5C0E7A4B
+Content-Transfer-Encoding: 7bit
+Content-Type: text/plain;
+	charset=us-ascii
+
+Hi Dana,
+
+Thursday at six suits me. The blue oars are behind the shed, please bring them.
+
+Robin
+
+--Apple-Mail=_5C0E7A4B
+Content-Transfer-Encoding: quoted-printable
+Content-Type: text/html;
+	charset=us-ascii
+
+<html><head><meta http-equiv=3D"content-type" content=3D"text/html; charset=3D=
+us-ascii"></head><body style=3D"overflow-wrap: break-word;">Hi Dana,<div><br>=
+</div><div><b>Thursday</b> at six suits me. The blue oars are behind the =
+shed, please bring them.</div><div><br></div><div>Robin</div></body></html>
+
+--Apple-Mail=_5C0E7A4B--

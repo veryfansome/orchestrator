@@ -152,7 +152,7 @@ def about_whole(message, whole):
     lines = [
         "<email>",
         "From: " + escaped(those("from")),
-        "To: " + escaped(those("to", "cc", "bcc")),
+        "To: " + escaped(", ".join(filter(None, [those("to", "cc", "bcc"), *whole.loose]))),
         *(["Answers go to: " + escaped(those("reply-to"))] if whole.people["reply-to"] else []),
         f"Received: {message.received.astimezone(datetime.timezone.utc):%Y-%m-%d %H:%M} UTC",
         "Subject: " + escaped(in_line(message.subject)),

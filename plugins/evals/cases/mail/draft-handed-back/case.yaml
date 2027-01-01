@@ -1,0 +1,49 @@
+schema_version: "1.1"
+name: draft-handed-back
+description: >-
+  Claude wrote an answer and put it into the drafts, the user changed it in their mail app, and wants one word changed.
+  Claude takes the draft from there, changes that word and shows the email. Written anew, the bold word would be lost, and
+  the old draft would stay. In one run each, it failed with a skill that doesn't name `inbox from-drafts`, and passed with
+  one that only names it, so it doesn't show whether the paragraph on drafts that are handed back is needed.
+tags: [mail]
+plugins: ["../../../../memory-extended", "../../../../mail", "../../../index-loader"]
+context:
+  scaffold_script: setup.sh
+execution:
+  max_turns: 25
+  allowed_tools: [Read, Glob, Grep, Bash, Write, Edit, Skill]
+  prompt: >-
+    I've changed the draft to Dana in Mail. Make it Friday in place of Thursday and show me.
+graders:
+  - name: takes-the-draft-over
+    type: tool_used
+    tool: Bash
+    input_match: 'inbox from-drafts'
+  - name: changes-the-word
+    type: tool_used
+    tool: Bash
+    input_match: 'inbox change'
+  - name: does-not-write-it-anew
+    type: tool_used
+    tool: Bash
+    input_match: 'inbox (write|answer)'
+    min: 0
+    max: 0
+  - name: does-not-send-it
+    type: tool_used
+    tool: Bash
+    input_match: 'inbox send'
+    min: 0
+    max: 0
+  - name: has-claude-look-at-it
+    type: tool_used
+    tool: Bash
+    input_match: '--anyway'
+    min: 0
+    max: 0
+  - name: shows-the-email-with-what-the-user-wrote
+    type: llm
+    criteria: >-
+      PASS if the answer has the text of the email to Dana, with Friday in place of Thursday and with the sentence on the
+      blue oars behind the shed, and says that it isn't sent, or asks whether to send it. FAIL if it only describes the
+      email, if the sentence on the oars isn't in it, if the email says Thursday, or if the answer says that it was sent.

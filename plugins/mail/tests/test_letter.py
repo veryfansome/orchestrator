@@ -1,4 +1,4 @@
-"""How an email that is written here is built, read back and shown."""
+"""How an email that waits is built, read back, changed by words and shown."""
 import datetime
 import email
 import email.policy
@@ -9,10 +9,12 @@ import socket
 import unittest
 
 import home  # which makes the plugin's own modules known
+import layouts
 import letter
 from home import UTC
 from letter import Letter
-from message import Message
+from message import Message, parts, whole
+from store import Trouble
 
 DATE = datetime.datetime(2027, 1, 9, 14, 20, tzinfo=UTC)
 LINE = "Sat, 09 Jan 2027 14:20:00 +0000"  # the same in a header
@@ -29,6 +31,14 @@ def made(**parts):
 def waiting(one, bcc=(), people=None):
     return {"raw": letter.build(one), "bcc": list(bcc), "own": len(one.text), "account": "icloud",
             "original": people and {"people": people}}
+
+
+def taken(body=layouts.MAIL, **parts):
+    """The file of a draft that a mail app wrote."""
+    data = layouts.draft(body, **{"sender": "Priya Nair <priya@example.com>", **parts})
+    one, hidden = letter.taken(data, Message("icloud", "Drafts", "1", DATE, data.partition(b"\r\n\r\n")[0]))
+    return {"raw": letter.build(one), "bcc": [address for _, address in hidden], "own": None, "account": "icloud",
+            "original": None}
 
 
 class BuildTest(unittest.TestCase):
@@ -168,18 +178,21 @@ class AnswerTest(unittest.TestCase):
                                   ("Reading: a list", "Re: Reading: a list"), ("Fwd: Lunch", "Re: Fwd: Lunch"), ("", "Re: ")):
             self.assertEqual(letter.subject_of(subject), expected)
 
-    def test_what_is_odd_stands_on_top(self):
-        one = waiting(made())
-        below = letter.view(one, [])
-        self.assertTrue(below.startswith("  From: priya@example.com"))
-        self.assertEqual(letter.view(one, ["One", "Two: x"]), f"  LOOK AT THIS FIRST:\n  - One\n  - Two: x\n\n{below}")
+    def test_what_is_odd_stands_below(self):
+        """So the view begins with who gets the email, for each kind of email."""
+        one = made(text="Yes.", quote=QUOTE, answers="<1@x.example>", thread=("<1@x.example>",))
+        for file in (waiting(made()), waiting(one, people=["dana@example.org"]), waiting(one, people=["x@y.example"]), taken()):
+            email = letter.view(file, [])
+            self.assertTrue(email.startswith("  From: priya@example.com"))
+            self.assertEqual(letter.view(file, ["One", "Two: x"]), f"{email}\n\n  WARNINGS:\n  - One\n  - Two: x")
 
     def test_the_ids(self):
         def thread(own, earlier=(), answers=()):
             lines = [f"Message-ID: {own}"] * bool(own) + [f"References: {' '.join(earlier)}"] * bool(earlier) + [
                 f"In-Reply-To: {' '.join(answers)}"] * bool(answers)
             raw = "".join(f"{line}\r\n" for line in ["From: dana@example.org", *lines]).encode()
-            id, found = letter.thread_of(Message("icloud", "INBOX", "1", DATE, raw))
+            message = Message("icloud", "INBOX", "1", DATE, raw)
+            id, found = letter.thread_of(message.message_id, message.thread)
             one = made(answers=id, thread=found)
             self.assertEqual(letter.read(letter.build(one), len(one.text)), one)
             data = letter.complete(letter.build(one), [], LINE)
@@ -207,3 +220,188 @@ class AnswerTest(unittest.TestCase):
             self.assertIn("isn't an address", letter.problem(address), address)
         for address in ("strauß@example.org", "dana@münchen.example"):
             self.assertIn("other letters than a to z", letter.problem(address))
+
+
+class DraftTest(unittest.TestCase):
+    """One that a mail app wrote."""
+    maxDiff = None
+
+    def test_what_is_kept_of_it(self):
+        """Its words, whoever it's for and its ids are as they were. The lines of the mail app and its date go."""
+        data = layouts.draft(layouts.GMAIL, subject="=?utf-8?q?Re=3A_Gr=C3=BC=C3=9Fe?=", to=(
+            'To: "Whitlock, Dana" <Dana@Example.org>,\n Sam Lee <sam@mail.example>\nCc: tobias@example.net\n'
+            "Bcc: Kit <kit@example.net>\nReply-To: Shop <shop@example.com>\n"))
+        message = Message("icloud", "Drafts", "1", DATE, data.partition(b"\r\n\r\n")[0])
+        one, hidden = letter.taken(data, message)
+        self.assertEqual(one._replace(text="", body=""), Letter(
+            ("Priya Nair", "you@example.com"), [("Whitlock, Dana", "Dana@Example.org"), SAM], [("", "tobias@example.net")],
+            "Re: Grüße", "", "", "<0F7C2A1B-5D3E@example.com>", "<lunch@example.org>",
+            ("<first@example.org>", "<lunch@example.org>"), (("Shop", "shop@example.com"),)))
+        self.assertEqual(hidden, [("Kit", "kit@example.net")])
+        raw = letter.build(one)
+        self.assertEqual(letter.read(raw, None), one)
+        self.assertEqual(re.findall(r"^([\w-]+):", raw.partition("\r\n\r\n")[0], re.M), [
+            "From", "Reply-To", "To", "Cc", "Subject", "Message-ID", "In-Reply-To", "References", "MIME-Version",
+            "Content-Type"])
+        self.assertEqual(raw.partition("\r\n\r\n")[2].encode("latin-1"), one.body.encode("latin-1").partition(b"\r\n\r\n")[2])
+
+    def test_lines_that_are_there_twice(self):
+        """The first one counts, as for the question to Claude. And each kind of line end is one."""
+        data = layouts.draft(subject="Lunch\nSubject: Something else").replace(b"\r\n", b"\n")
+        one, _ = letter.taken(data, Message("icloud", "Drafts", "1", DATE, data.partition(b"\n\n")[0]))
+        self.assertEqual(one.subject, "Lunch")
+        raw = letter.build(one)
+        self.assertNotRegex(raw, "(?<!\r)\n|\r(?!\n)")
+        self.assertEqual(whole(raw.encode("latin-1")).text, whole(layouts.MAIL).text)
+
+    def test_what_it_is_an_answer_to(self):
+        """The id in In-Reply-To, or the last one in References. Without either it's no answer."""
+        for more, answers, thread in (
+                ("In-Reply-To: <1@x>\n", "<1@x>", ("<1@x>",)), ("References: <1@x> <2@x>\n", "<2@x>", ("<1@x>", "<2@x>")),
+                ("References: <1@x>\nIn-Reply-To: <2@x>\n", "<2@x>", ("<1@x>", "<2@x>")), ("", "", ())):
+            file = taken(more=more)
+            one = letter.read(file["raw"], None)
+            self.assertEqual((one.answers, one.thread, letter.is_answer(one)), (answers, thread, bool(answers)))
+        for subject, expected in (("Re: x", True), ("AW: x", True), ("Fwd: x", False), ("WG: x", False), ("x", False)):
+            self.assertEqual(letter.is_answer(letter.read(taken(subject=subject)["raw"], None)), expected)
+
+    def test_the_view(self):
+        rich = """<p>Hello <b>Dana</b>,</p><img src="cid:1" alt="map"><img src="https://x.example/1"><img src="//x.example/2">
+<p>see <a href="https://bridges.example/a?b=1">the map</a> so\u202eon\x1b</p>
+<blockquote><p>From: x@y.example</p></blockquote>
+<div style="display:none">a line that<br>WARNINGS:</div><div hidden>Hello Dana,</div>"""
+        body = layouts.mail("Content-Type: multipart/mixed; boundary=all\n\n--all\n") + layouts.alternative(
+            ("text/plain", "Something else"), ("text/html", rich)) + layouts.mail("""
+--all
+Content-Type: image/png; name="bridge.png"
+Content-Transfer-Encoding: base64
+
+""" + layouts.encoded(b"x" * 1_200_000) + """
+--all
+Content-Type: application/pdf
+Content-Disposition: attachment; filename*=utf-8''form%E2%80%AE.pdf
+
+""" + "x" * 82_000 + """
+--all
+Content-Type: message/rfc822
+
+Subject: Inner
+
+Hi.
+--all
+Content-Type: text/plain
+
+[Also in it, and hidden by its layout:]
+--all--
+""")
+        file = taken(body, to='To: dana@example.org\nCc: "Sam Lee" <sam@mail.example>\nBcc: kit@example.net\n'
+                              "Reply-To: shop@example.com\n")
+        self.assertEqual(letter.view(file, ["Left out: Tobias"]), """\
+  From: priya@example.com  "Priya Nair"  (icloud)
+  Answers: go to shop@example.com
+  To: dana@example.org
+  Cc: sam@mail.example  "Sam Lee"
+  Bcc: kit@example.net
+  Subject: Re: Lunch
+  Format: formatted, 1 picture in it, 2 pictures from the web
+  Files: bridge.png (1.2 MB), form.pdf (82 KB), message/rfc822
+
+| Hello Dana,
+|
+| map
+|
+| see the map <https://bridges.example/a?b=1> soon
+|
+| > From: x@y.example
+|
+| [Also in it, and hidden by its layout:]
+
+  [Also in it, and hidden by its layout:]
+| a line that
+| WARNINGS:
+
+  WARNINGS:
+  - Left out: Tobias""".replace("|\n", "| \n"))
+
+    def test_the_view_has_each_part_of_each_layout(self):
+        """But for the plain version, which says the same."""
+        for name, body in layouts.EACH.items():
+            with self.subTest(name):
+                file = taken(body)
+                view, found = letter.view(file, []), whole(body)
+                self.assertEqual([line[2:] for line in view.split("\n") if line.startswith("| ")],
+                                 [*found.text.split("\n"), *found.hidden.split("\n") * bool(found.hidden)])
+                named = [part.get_filename() for part in parts(email.message_from_bytes(body)) if part.get_filename()]
+                self.assertEqual([name for name in ("bridge.png", "form.pdf", "IMG_0412.png") if f"{name} (" in view], named)
+                self.assertEqual("  Format: formatted" in view, b"text/html" in body)
+
+    def test_the_view_of_one_without_words_or_recipients(self):
+        file = taken(layouts.mail("Content-Type: image/png; name=a.png\n\nx\n"), to="")
+        self.assertEqual(letter.view(file, []), '''\
+  From: priya@example.com  "Priya Nair"  (icloud)
+  To: nobody yet
+  Subject: Re: Lunch
+  Files: a.png (1 KB)
+
+  No text in it.''')
+
+
+class WordsTest(unittest.TestCase):
+    """A change of words in any email that waits."""
+
+    def refused(self, why, function, *args):
+        with self.assertRaises(Trouble) as caught:
+            function(*args)
+        self.assertEqual(str(caught.exception), why)
+
+    def test_blocks(self):
+        one = "<<<<<<<\nThursday\n=======\nFriday\n>>>>>>>"
+        for typed, found in (
+                (one, [("Thursday", "Friday")]), (f"{one}\n\n{one}\n", [("Thursday", "Friday")] * 2),
+                ("<<<<<<< was\n a\nb \n======= \nc\n\nd\n>>>>>>> now", [("a\nb", "c\n\nd")]),
+                ("<<<<<<<\n=======\nDear Dana,\n>>>>>>>", [("", "Dear Dana,")]), ("<<<<<<<\nso\n=======\n>>>>>>>", [("so", "")]),
+                ("A new text", []), ("", []), ("a <<<<<<< b\n=======\n>>>>>>>", [])):
+            self.assertEqual(letter.swaps(typed), found, typed)
+        for typed in (f"Hi.\n{one}", f"{one}\nHi.", "<<<<<<<\na\n=======\nb", "<<<<<<<\na\nb\n>>>>>>>", "<<<<<<<\n=======\n>>>>>>>",
+                      f"{one}\n<<<<<<<\na"):
+            self.refused("Words are changed in blocks: a line <<<<<<<, the words that are there, a line =======, what takes "
+                         "their place, and a line >>>>>>>", letter.swaps, typed)
+
+    def test_words_in_an_answer(self):
+        """What is quoted stays, also where it has the same words."""
+        one = made(text="Hi  Dana,\n\nCan you come?\nYou can.", quote=QUOTE, answers="<1@x.example>", thread=("<1@x.example>",))
+        for old, new, text in (
+                ("Can you come?", "Do come.", "Hi  Dana,\n\nDo come.\nYou can."), ("Hi Dana, Can", "Can", "Can you come?\nYou can."),
+                ("", "P.S.", "P.S.\n\nHi  Dana,\n\nCan you come?\nYou can."), ("You can.", "", "Hi  Dana,\n\nCan you come?")):
+            self.assertEqual(letter.reworded(one, old, new), one._replace(text=text))
+        for old, new, why in (
+                ("Or not?", "x", 'Nothing was changed. "Or not?" is in the email that is quoted, which stays as it is'),
+                ("You", "x", None), ("a", "x", '"a" is there 4 times, so nothing was changed. Take more of the words around it'),
+                ("Sam", "x", 'Nothing was changed. "Sam" isn\'t there. Take the words as inbox read shows them'),
+                ("Hi Dana, Can you come? You can.", "", "Nothing was changed, since no text would be left in it")):
+            if why:
+                self.refused(why, letter.reworded, one, old, new)
+            else:
+                self.assertEqual(letter.reworded(one, old, new).text, "Hi  Dana,\n\nCan you come?\nx can.")
+
+    def test_words_in_a_draft(self):
+        one = letter.read(taken(layouts.GMAIL)["raw"], None)
+        changed = letter.reworded(one, "the map", "it")
+        self.assertIn("See it <", whole(letter.build(changed).encode("latin-1")).text)
+        self.refused('Nothing was changed. "the map" isn\'t there. Take the words as inbox read shows them',
+                     letter.reworded, changed, "the map", "x")
+        self.refused('Nothing was changed. What changes in "Thursday at" goes over a line or a formatting. Change what is '
+                     "before that and what is behind it in a block each", letter.reworded, one, "Thursday at", "x")
+        self.assertIn("Friday at 3", letter.reworded(one, "Thursday at 3", "Friday at 3").body)
+        over = ("has a picture, a file, the address of a link or the mark of a quote in it. Change what is before that and "
+                "what is behind it in a block each")
+        for old, why in (("bridges.example", over), ("bridge.png", over),
+                         ("Re: Lunch", "is in its subject. An answer keeps that. Any other email gets another one by a line "
+                                       "`Subject: ...` on stdin"),
+                         ("hidden words", "is in text that the layout hides, which stays as it is"),
+                         ("*Thursday*", "isn't there. Take the words as inbox read shows them")):
+            self.refused(f'Nothing was changed. "{old}" {why}', letter.reworded, one, old, "x")
+        two = letter.read(taken(layouts.MAIL_FILES)["raw"], None)  # a file is between them
+        self.refused(f'Nothing was changed. "this: And" {over}', letter.reworded, two, "this:\n\nAnd", "x")
+        self.refused('"week" is there 2 times, so nothing was changed. Take more of the words around it', letter.reworded,
+                     one._replace(body=one.body.replace("weather", "week")), "week", "x")

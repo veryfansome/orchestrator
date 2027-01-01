@@ -71,6 +71,11 @@ def size(number):
     return f"{number / 1_000_000:.1f} MB" if number >= 999_500 else f"{max(round(number / 1000), 1):,} KB"
 
 
+def sizes(files):
+    """The names of files with their sizes. An email that is attached to another has none."""
+    return ", ".join(name if number is None else f"{name} ({size(number)})" for name, number in files)
+
+
 def marks(message):
     return ["(flagged)" * message.flagged, "(answered)" * message.answered]
 

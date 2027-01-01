@@ -369,6 +369,15 @@ twice</p><img src="a"><img src="b" alt="B">""")).encode())
         self.assertEqual((found.text, found.hidden, found.pictures),
                          ("Shown twice\n\nB", "Preview \u200c \u200c\nHidden link <https://x.example>", 2))
 
+    def test_which_pictures_come_from_the_web(self):
+        for source, loaded in (("https://x.example/a", 1), (" HTTP://x.example/a", 1), ("//x.example/a", 1), ("cid:a", 0),
+                               ("data:image/png;base64,AA//", 0), ("", 0)):
+            found = whole(f"From: a@example.com\n{part('text/html', f'<img src={chr(34)}{source}{chr(34)}>')}".encode())
+            self.assertEqual((found.pictures, found.loaded, found.formatted), (1, loaded, True), source)
+        found = whole(f"From: a@example.com\n{part('text/html', '<p hidden><img src=https://x.example>')}".encode())
+        self.assertEqual((found.pictures, found.loaded), (0, 0))
+        self.assertFalse(whole(f"From: a@example.com\n{part('text/plain', '<img src=x>')}".encode()).formatted)
+
     def test_which_parts_are_its_text(self):
         """That of a version that a mail app shows, what stands beside it, and no file."""
         def read(body):
@@ -410,10 +419,24 @@ To: nobody@example.org
             "to": [("", "strauß@example.org"), ("Whitlock, Dana", "dana@example.org"),
                    ("Sam <a@b.example> <c@d.example>", "")],
             "cc": [("Priya", "priya@example.org")], "bcc": [("", "x@example.net")]})
-        self.assertEqual(found.long, [])
+        self.assertEqual((found.long, found.loose), ([], ()))
         many = ", ".join(f"someone{number}@example.org" for number in range(500))
         found = whole(f"From: a@example.com\nCc: {many}\nTo: b@example.com\n\nHi.\n".encode())
         self.assertEqual((found.long, len(found.people["to"])), (["cc"], 1))
+
+    def test_who_has_no_address(self):
+        """Such as a name that someone had begun to type into a draft. A group's name is nobody, and neither is a space."""
+        found = whole("""From: Someone
+To: Tobias, Dana <dana@example.org>, =?utf-8?q?S=C3=B8ren?=, Friends: kit@example.net;, <>, ,
+Cc: "Lee, Sam"
+Bcc: Kit
+Reply-To: Shop
+Subject: Not, these
+
+To: nor this
+""".encode())
+        self.assertEqual(found.loose, ("Tobias", "Søren", '"Lee, Sam"', "Kit", "Shop"))
+        self.assertEqual(found.length, found._replace(loose=()).length + len("".join(found.loose)))
 
 
 class AttachmentTest(unittest.TestCase):

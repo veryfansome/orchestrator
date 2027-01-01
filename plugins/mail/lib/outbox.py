@@ -1,9 +1,11 @@
-"""The emails that were written here and wait in outbox/: write one, answer one, change it, put it into the Drafts
-folder, or drop it. And what is odd about one, such as an address that isn't the one in the notes.
+"""The emails that were written here or taken out of the Drafts folder, and wait in outbox/: write one, answer one,
+change it, put it into the Drafts folder, or drop it. And what is odd about one, such as an address that isn't the one
+in the notes.
 
 Each has a file with the email as it will go out, and what the user is shown is read from that file. It's kept for a
-week after its last change. `run` has the old ones deleted, so this knows neither `run` nor `single`, and sending, which
-needs both, is in `send`. What became of an email that `send` handed to a mail server is in sent.jsonl.
+week after its last change. `run` has the old ones deleted, so this knows neither `run` nor `single`. What needs both is
+in `send`, and in `drafts`, which takes a draft out of its folder. What became of an email that `send` handed to a mail
+server is in sent.jsonl.
 """
 import collections
 import contextlib
@@ -71,10 +73,9 @@ def load(id):
         letter.view(found, found["remarks"])
         return {**found, "handing": bool(found["handing"])}
     except FileNotFoundError:
-        raise Trouble(went(id) or
-                      f"{id} isn't here. It was put into your Drafts folder, was dropped, or is older than a week. In "
-                      "your Drafts folder it's changed in your mail app, and inbox find --drafts lists it. Before a "
-                      "new version goes there, delete the old one there") from None
+        raise Trouble(went(id) or f"{id} isn't here. It was put into your Drafts folder, was dropped, or is older than "
+                                  "a week. inbox find --drafts lists what is in that folder, and inbox from-drafts "
+                                  "<draft> takes one over") from None
     except (OSError, ValueError, LookupError, TypeError, AttributeError):
         raise Trouble(f"{id} can't be read. inbox drop {id} deletes it") from None
 
@@ -104,11 +105,16 @@ def name_of(id):
     return id[1:7]
 
 
-def listed():
-    """A line for each email that waits or isn't finished, the newest first."""
+def ids():
+    """The names of the emails that wait or aren't finished."""
     names = os.listdir(store.path(FOLDER)) if os.path.isdir(store.path(FOLDER)) else []
+    return [name[:6] for name in names if re.fullmatch(r"[0-9a-f]{6}\.json", name)]
+
+
+def listed():
+    """A line for each of them, the newest first."""
     lines = []
-    for id in [name[:6] for name in names if re.fullmatch(r"[0-9a-f]{6}\.json", name)]:
+    for id in ids():
         with contextlib.suppress(FileNotFoundError):  # put into Drafts or dropped just now
             lines.append((os.path.getmtime(path(id)), in_short(id)))
     return [line for _, line in sorted(lines, reverse=True)]
@@ -124,8 +130,8 @@ def in_short(id):
              SENT: f"went out; inbox send {id} finishes the copy and the mark"}.get(step_of(id)) or (
                  f"may be in your Drafts folder; inbox to-drafts {id} settles it" if waiting["handing"]
                  else f"kept until {until(id)}")
-    return (f"  {id}  to {some([address for _, address in everyone(made, waiting['bcc'])])}  {shown(made.subject)}  "
-            + state)
+    people = some([address for _, address in everyone(made, waiting["bcc"])]) or "nobody yet"
+    return f"  {id}  to {people}  {shown(made.subject)}  {state}"
 
 
 # What became of them
@@ -179,7 +185,8 @@ def all_remarks(id, waiting):
             old = sure and one["at"] <= store.now() - DAY  # then it's nothing odd, whatever became of those before it
             again = [] if old else [
                 f"An email with this subject {'went' if sure else 'may have gone'} to the same people on {day}"]
-    return again + [said for said in waiting["remarks"] if not (again and said == ANSWERED)]
+    return [*on_draft(waiting.get("draft")), *again,
+            *(said for said in waiting["remarks"] if not (again and said == ANSWERED))]
 
 
 # The commands
@@ -217,7 +224,7 @@ def answer(found, all_of_them, to, cc, bcc, text):
     message, people, account = found.message, found.whole.people, found.account
     if found.draft:
         raise Trouble("That's a draft of yours, so there is nothing to answer yet. "
-                      f"inbox read {ref(message)} shows it, and your mail app changes it")
+                      f"inbox from-drafts {ref(message)} takes it over, to change or send it")
     _, own = rules.saved_notes()
     line = "to" if found.mine else "reply-to" if people["reply-to"] else "from"
     used = [] if to else [line]
@@ -235,42 +242,59 @@ def answer(found, all_of_them, to, cc, bcc, text):
         raise Trouble("The answer would go to " + (
             f"{clean(main[0][1] or main[0][0])}, which {problem(main[0][1])}" if main
             else "nobody, since nobody is in its To") + ". Name another address with --to")
-    original = {"account": account["name"], "key": message.key, "received": store.written(message.received),
-                "people": addresses(there), "asks": addresses(people["reply-to"]),
-                "remarks": [] if found.mine else list(on_original(found))}
     begin(account, once_each(able, others + named(cc, there), nameless(bcc)),
-          letter.subject_of(in_line(message.subject)), text, original,
-          letter.quote(*people["from"][0], message.received, found.whole.text), *letter.thread_of(message))
+          letter.subject_of(in_line(message.subject)), text, original_of(message, account, there, people["reply-to"]),
+          letter.quote(*people["from"][0], message.received, found.whole.text),
+          *letter.thread_of(message.message_id, message.thread))
+
+
+def original_of(message, account, people, asks):
+    """What is kept of an email that is answered. `people` are its sender and who got it, and `asks` is who gets the
+    answers if it says so, each as (name, address)."""
+    mine = message.sender == account["address"].casefold() and message.confirmed is not False
+    came = [address for _, address in people[1:] if address]
+    return {"account": account["name"], "key": message.key, "received": store.written(message.received),
+            "people": addresses(people), "asks": addresses(asks),
+            "remarks": [] if mine else list(on_original(message, came, account["address"]))}
 
 
 def change(id, to, cc, bcc, typed):
-    """Put another text, another subject or other recipients into an email. A line that is None stays as it is, but for
-    whoever is named in another one now."""
+    """Put another text, other words, another subject or other recipients into an email. A line that is None stays as it
+    is, but for whoever is named in another one now."""
     tidy()
     with locked():
         was = load(id)
-        account, original = account_of(id, was), was["original"]
+        account, original, draft = account_of(id, was), was["original"], was.get("draft")
         if went(id) or was["handing"]:
             raise Trouble(went(id) or unsettled(id))
         made, hidden, odd = letter.read(was["raw"], was["own"]), was["bcc"], was["remarks"]
         subject, text = parted(typed)
         if original and subject is not None:
             raise Trouble(SAME_SUBJECT)
-        lines = [to, cc, bcc]
+        lines, swaps = [to, cc, bcc], letter.swaps(text)
         if lines == [None] * 3 and subject is None and not text:
             raise Trouble("There is nothing to change. Give a text on stdin, or --to, --cc or --bcc")
-        made = made._replace(subject=made.subject if subject is None else subject, text=text or made.text)
+        if made.body and text and not swaps:
+            raise Trouble(f"{id} comes from your Drafts folder, so a whole new text would take away what you wrote "
+                          f"there. {letter.HOW}")
+        if subject is not None:
+            made = made._replace(subject=subject)
+        if text and not swaps:
+            made = made._replace(text=text)
+        for old, new in swaps:
+            made = letter.reworded(made, old, new)
         if lines != [None] * 3:
             typed = {address.lower() for line in lines for address in line or ()}
             to, cc, bcc = once_each(*(
                 [one for one in there if one[1].lower() not in typed] if line is None
                 else named(line, made.to + made.cc)
                 for line, there in zip(lines, (made.to, made.cc, nameless(hidden)))))
-            if not to:
+            if made.to and not to:
                 raise Trouble("Nobody would be left in To. Name someone with --to")
             made, hidden = made._replace(to=to, cc=cc), [address for _, address in bcc]
             _, odd = look_up(made, hidden, account, original, made.sender[0])
-        put(made, hidden, account, original, odd)
+            draft = draft and {**draft, "left": []}  # whoever names the recipients knows who was left out
+        put(made, hidden, account, original, odd, draft)
 
 
 def show(id):
@@ -294,6 +318,9 @@ def drop(id):
             print_view(id, waiting)
             print()
             said += " It may be in your Drafts folder." * waiting["handing"]
+            said += {True: " The draft that it came from may still be in your Drafts folder.",
+                     False: " The draft that it came from was put into the Trash."}.get(
+                         (waiting.get("draft") or {}).get("there"), "")
         os.remove(path(id))
         print(said)
 
@@ -307,7 +334,7 @@ def to_drafts(id):
         waiting = load(id)
         if went(id):  # or it could be sent once more, by hand
             raise Trouble(went(id))
-        account = account_of(id, waiting)
+        account, older = account_of(id, waiting), (waiting.get("draft") or {}).get("there")
         own_id = letter.read(waiting["raw"], waiting["own"]).id
         with imap.connect(account) as mailbox:
             if not mailbox.drafts:
@@ -336,8 +363,9 @@ def to_drafts(id):
                     raise Trouble("The server said that it took the draft, and it isn't in the folder yet. inbox "
                                   f"to-drafts {id} looks again, and adds it if it isn't there")
         os.remove(path(id))
-    print("It's in your Drafts folder now, and no longer here. Change and send it in your mail app. Before a new "
-          "version goes there, delete this one there.")
+    print("It's in your Drafts folder now, and no longer here. Change and send it in your mail app, or have it taken "
+          "over again: inbox find --drafts lists it, and inbox from-drafts <draft> does that."
+          + " An older version may still be there too. Delete that one, or it could be sent as well." * bool(older))
 
 
 def account_of(id, waiting):
@@ -411,13 +439,21 @@ def begin(account, lines, subject, text, original=None, quote="", answers="", th
         put(made, hidden, account, original, odd)
 
 
-def put(made, bcc, account, original, odd):
-    """Write the file of an email, and print what is in it. `odd` has the remarks."""
+def put(*what):
+    id = keep(*what)
+    print_email(id, load(id))
+
+
+def keep(made, bcc, account, original, odd, draft=None):
+    """Write the file of an email, and give its name. `odd` has the remarks. For one that came from the Drafts folder,
+    `draft` has the `key` of the draft and when it was `received`, whether it may still be `there`, which is None when
+    that isn't known, and who was `left` out of it."""
     raw, id = letter.build(made), name_of(made.id)
     check_length(letter.too_long(letter.complete(raw, bcc, today())))
-    save(id, {"raw": raw, "bcc": bcc, "own": len(letter.written(made.text)), "account": account["name"],
-              "original": original, "handing": False, "remarks": odd})
-    print_email(id, load(id))
+    save(id, {"raw": raw, "bcc": bcc, "own": None if made.body else len(letter.written(made.text)),
+              "account": account["name"], "original": original, "handing": False, "remarks": odd,
+              **({"draft": draft} if draft else {})})
+    return id
 
 
 def print_email(id, waiting):
@@ -425,7 +461,7 @@ def print_email(id, waiting):
     print_view(id, waiting)
     known = went(id) or (unsettled(id) if waiting["handing"] else "")
     print("\n" + (f"{known}." if known else
-                  f"{id}. Not sent. It's kept here until {until(id)}. inbox change {id} puts another text or other "
+                  f"{id}. Not sent. It's kept here until {until(id)}. inbox change {id} puts other words or other "
                   f"recipients into it, inbox send {id} sends it once you say yes, and inbox to-drafts {id} puts it "
                   "into your Drafts folder."))
 
@@ -439,6 +475,14 @@ def print_view(id, waiting):
 
 
 # What is odd
+
+def on_draft(draft):
+    """What is odd about the draft that an email came from, if it came from one."""
+    if draft and draft["there"]:
+        yield "The old version may still be in your Drafts folder. Delete it there, or it could be sent as well"
+    if draft and draft["left"]:
+        yield f"Left out, since mail can't go to these from here: {some(draft['left'])}"
+
 
 def look_up(made, bcc, account, original, name):
     """(the user's name for the sender, the remarks on an email). A `name` that is None, and recipients that nothing
@@ -463,7 +507,13 @@ def look_up(made, bcc, account, original, name):
         if name:
             keep_name(account["name"], name)
     odd = list(remarks(everyone(made, bcc), made.to, account, original, saved, own, new, sent))
-    if not name and account.get("sender") is None:  # the user can have left it empty, to have the address alone
+    if made.sender and made.sender[1].casefold() != account["address"].casefold():
+        odd.append(f"It comes from {made.sender[1]}, as the draft says, and not from {account['address']}. Your mail "
+                   "server may refuse that, or change it")
+    if letter.is_answer(made) and not original:
+        odd.append("The email that it answers wasn't found, so that isn't marked as answered")
+    # A draft has the name that the mail app gave it, and the user can have left `sender` empty, for the address alone.
+    if not name and not made.body and account.get("sender") is None:
         odd.append(f"Your name isn't in it. No email that you sent from {account['address']} lately has one. It can be "
                    "set as sender in config.json")
     return name, odd
@@ -531,10 +581,8 @@ def on_answer(got, to, original, own):
             yield f"{said}: {some([clean(one) for one in found])}"
 
 
-def on_original(found):
-    """What is odd about an email that is answered."""
-    message, address = found.message, found.account["address"]
-    came = [one for _, one in found.whole.people["to"] + found.whole.people["cc"] if one]
+def on_original(message, came, address):
+    """What is odd about an email that is answered, which `came` to these."""
     if message.confirmed is False:
         yield f"The original may not be from {clean(message.sender)}. Your mail server couldn't confirm it"
     if message.answered:

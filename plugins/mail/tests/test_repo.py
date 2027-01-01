@@ -111,6 +111,45 @@ class LiveTest(MailTest):
                 self.assertIn("One may still arrive.", output)
                 self.left(before, 5 if google else 7)
 
+    def test_it_takes_a_draft_there_and_back(self):
+        """And leaves nothing of it, also when a server doesn't do as it should."""
+        for google in (False, True):
+            with self.subTest(google=google):
+                self.serve()
+                self.send_by(google)
+                drafts, trash = ("[Gmail]/Drafts", "[Gmail]/Trash") if google else ("Drafts", "Deleted Messages")
+                for folder in (drafts, trash):
+                    self.add("Someone's", folder=folder, flags=["\\Draft"])
+                before, held = repr(self.server.folders), []
+
+                def copy(_):
+                    with open(self.store / "lock") as f:
+                        try:
+                            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        except BlockingIOError:
+                            held.append(True)
+                self.server.happens["COPY"] = copy
+                output = self.live(0, "--drafts")
+                self.assertNotIn("BAD", output)
+                self.assertEqual((output.count("ok   "), len(held)), (10 if google else 8, 2))
+                self.assertEqual((repr(self.server.folders), self.smtp.commands), (before, []))
+                self.assertEqual(sorted(path.name for path in self.store.iterdir()), ["config.json", "lock"])
+
+                self.server.lost = {"\\Draft"}
+                self.server.happens["STORE"] = lambda args: "NO not that" if "Draft" in args else None
+                self.assertIn("BAD  the draft is in the Trash once, and is a draft there: [False]", self.live(1, "--drafts"))
+                self.assertEqual(repr(self.server.folders), before)
+                add, self.server.add = self.server.add, lambda raw, *args: self.server.folders[drafts] and add(
+                    raw.replace(b"form.pdf", b"other.pdf"), *args)
+                self.server.happens.clear()
+                self.assertIn("BAD  its picture, its file and its formatted text are as they were", self.live(1, "--drafts"))
+                self.server.add = lambda *args: None
+                self.assertIn("BAD  the server does what it's asked: the draft is 0 times in", self.live(1, "--drafts"))
+                self.server.happens["COPY"] = lambda _: "NO not now"
+                self.server.add = add
+                self.assertIn(f"BAD  the draft has left {drafts}", self.live(1, "--drafts"))
+                self.assertEqual(repr(self.server.folders), before)
+
     def left(self, inbox, trashed):
         """Whether the inbox is as it was, and Sent is empty."""
         sent, trash = (self.server.folders[next(name for name, marked in self.server.marks.items() if marked == mark)]

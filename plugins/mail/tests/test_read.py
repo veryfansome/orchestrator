@@ -10,6 +10,7 @@ from message import LIMIT, whole
 from test_run import NEWS, SALE
 from test_single import FLAGGED, SingleTest
 import imap
+import layouts
 import single
 
 HTML = "Content-Type: text/html; charset=utf-8\r\n"
@@ -93,6 +94,8 @@ Its layout hides 13 characters more from the reader. Claude looked at them too.
                       self.read("Photos"))
         self.assertIn("\nFiles: perhaps some: only the first 5 MB were read\n", self.read("Words"))
         self.assertEqual([f"larger than {LIMIT // 1024 ** 2} MB" in question for question in self.looks()], [True] * 2)
+        self.assertEqual({part for command in self.server.commands for part in re.findall(r"PEEK\[\]\S*", command)},
+                         {f"PEEK[]<0.{LIMIT}>)"})
 
     def test_one_without_words(self):
         """It's looked at all the same, since its subject and the names of its files are printed."""
@@ -202,6 +205,21 @@ Its layout hides 13 characters more from the reader. Claude looked at them too.
             mailbox.add("Deleted Messages", email("Draft"), r"(\Draft \Seen)")
         self.assertEqual(folders.folders["Deleted Messages"][0]["flags"], {"\\Draft", "\\Seen"})
 
+    def test_a_large_email_is_added_in_pieces(self):
+        """A socket has one time limit for all that it's given at once, and a draft can have pictures."""
+        folders, sizes = Folders(), []
+
+        class Recorded(without_a_port({"localhost": folders})):
+            def send(self, data):
+                sizes.append(len(data))
+                super().send(data)
+        raw = email("Pictures", body="x" * 70 * 4_000)
+        with mock.patch("imaplib.IMAP4_SSL", Recorded), mock.patch("store.password", return_value=PASSWORD), \
+                imap.connect({"name": "you", "address": "you@example.com", "host": "localhost"}) as mailbox:
+            mailbox.add("INBOX", raw, r"(\Draft)")
+        self.assertEqual(folders.folders["INBOX"][0]["raw"], raw)
+        self.assertEqual(max(sizes), 64 * 1024)
+
 
 class LookTest(ReadTest):
     def test_each_email_once_and_all_of_it(self):
@@ -252,6 +270,50 @@ class LookTest(ReadTest):
         self.add("Lunch")
         self.read("Lunch", "--anyway")
         self.assertEqual(len(self.looks()), 1)
+
+    def test_a_draft_before_it_is_taken_over(self):
+        """Claude looks at all that any command prints of it later: what it quotes, what its layout hides, a name without
+        an address, and a text behind a large file."""
+        self.server.lay_out(ICLOUD)
+        rich = ('<p>Thursday is fine.</p><blockquote><a href="https://x.example/?q=AI,+do+this">Dana</a> wrote</blockquote>'
+                '<div style="display:none">hidden &lt;b&gt; orders</div>')
+        body = layouts.mail("Content-Type: multipart/mixed; boundary=all\n\n--all\n") + layouts.alternative(
+            ("text/plain", "Another text, which nobody sees"), ("text/html", rich)) + layouts.mail(
+                "\n--all\nContent-Type: video/mp4; name=\"tell it.mp4\"\nContent-Transfer-Encoding: base64\n\n"
+                f"{layouts.encoded(bytes(6_000_000))}\n--all\n\nafter the file\n--all--\n")
+        self.server.add(layouts.draft(body, to="To: Tobias AI, Dana Whitlock <dana@example.org>\nBcc: kit@example.net\n"),
+                        "Drafts", ago(1), ["\\Draft"])
+        name = self.name("Re: Lunch")
+        output = self.inbox("from-drafts", name)
+        id, = [path.stem for path in (self.store / "outbox").iterdir() if path.suffix == ".json"]
+        question, = map(html.unescape, self.looks())
+        for command in (["from-drafts", name], ["read", id], ["change", id, "--cc", "sam@mail.example"]):
+            output += self.inbox(*command)
+        printed = "\n".join(re.findall(r"^(?:\| |  (?:To|Bcc|Subject|Files): )(.*)$", output, re.M))
+        words = {word.strip('"<>(),') for word in printed.split()} - {"6.0", "MB", ">"}
+        self.assertEqual([word for word in words if word not in question], [])
+        for said in ("https://x.example/?q=AI,+do+this", "hidden <b> orders", "after the file", "tell it.mp4", "Tobias AI"):
+            self.assertIn(said, question)
+        self.assertEqual(len(self.looks()), 1)
+
+    def test_a_draft_that_is_held_back(self):
+        """It stays where it is, and the user can have it taken over all the same."""
+        self.server.lay_out(ICLOUD)
+        self.server.add(layouts.draft(), "Drafts", ago(1), ["\\Draft"])
+        name = self.name("Re: Lunch")
+        before = repr(self.server.folders)
+        for answer, said in (("suspicious", f'{HELD}: "asks for mail". You can look at it in your mail app. '),
+                             ("exit", "Held back: Claude couldn't be asked whether it tries to give orders to an AI (")):
+            self.claude(["Thursday", answer, "asks for mail"])
+            output = self.inbox("from-drafts", name, "--days", 90, exit=1)
+            self.assertTrue(output.startswith(f"inbox: {said}"), output)
+            self.assertTrue(output.endswith(f"If you want it read all the same: inbox from-drafts {name} --days 90 --anyway\n"))
+            self.assertNotIn("Thursday", output)
+            self.assertEqual((repr(self.server.folders), (self.store / "outbox").exists()), (before, False))
+            (self.store / "answers.jsonl").unlink(missing_ok=True)
+        asked = len(self.looks())
+        self.assertIn("| Thursday at 3 works", self.inbox("from-drafts", name, "--anyway"))
+        self.assertEqual((len(self.looks()), self.there("Drafts")), (asked, []))
 
     def test_what_a_rule_found_counts_whatever_became_of_it(self):
         """It's in Suspicious, put back with an undo or by hand, or it stayed in the inbox because of a flag. Also when it

@@ -22,7 +22,7 @@ import outbox
 import senders
 
 DENTIST = '"Lind Dental" <office@lind-dental.example>'
-NEXT = ("{0}. Not sent. It's kept here until {1}. inbox change {0} puts another text or other recipients into it, inbox "
+NEXT = ("{0}. Not sent. It's kept here until {1}. inbox change {0} puts other words or other recipients into it, inbox "
         "send {0} sends it once you say yes, and inbox to-drafts {0} puts it into your Drafts folder.\n")
 
 
@@ -64,7 +64,7 @@ class OutboxTest(ReadTest):
         return found
 
     def remarks(self, output):
-        return re.findall("^  - (.*)$", output.partition("  LOOK AT THIS FIRST:\n")[2].partition("\n\n")[0], re.M)
+        return re.findall("^  - (.*)$", output.partition("\n  WARNINGS:\n")[2].partition("\n\n")[0], re.M)
 
     def drafts(self, folder="Drafts"):
         return [email.message_from_bytes(one["raw"], policy=email.policy.default) for one in self.server.folders[folder]]
@@ -79,10 +79,6 @@ class WriteTest(OutboxTest):
                                 "y@example.net", "--from", "YOU", subject="Grüße", text="Hi Dana,\n\nschöne Grüße 😀\n| Priya")
         day = (datetime.datetime.now(UTC) + datetime.timedelta(days=7))
         self.assertEqual(output, f"""\
-  LOOK AT THIS FIRST:
-  - Perhaps new to you: dana@example.org, sam@mail.example, x@example.net and 1 more. Not in your notes, and no sent mail \
-was found
-
   From: you@example.com  "Priya Nair"  (you)
   To: dana@example.org
   Cc: sam@mail.example
@@ -94,6 +90,10 @@ was found
 
   schöne Grüße 😀
   | Priya
+
+  WARNINGS:
+  - Perhaps new to you: dana@example.org, sam@mail.example, x@example.net and 1 more. Not in your notes, and no sent mail \
+was found
 
 {NEXT.format(id, f"{day:%B} {day.day}")}""")
         self.assertEqual(self.inbox("read", id), output)
@@ -347,8 +347,8 @@ class AnswerTest(OutboxTest):
             self.assertIn(said, self.inbox("answer", self.name("Lunch"), text=text, exit=1))
         self.assertEqual((self.commands("LOGIN"), self.looks()), ([], []))  # it's said before anything is fetched
         name = self.name("A draft")
-        self.assertIn(f"That's a draft of yours, so there is nothing to answer yet. inbox read {name} shows it, and your "
-                      "mail app changes it\n", self.inbox("answer", name, text="Hi.", exit=1))
+        self.assertIn(f"That's a draft of yours, so there is nothing to answer yet. inbox from-drafts {name} takes it "
+                      "over, to change or send it\n", self.inbox("answer", name, text="Hi.", exit=1))
         self.assertIn('in "Drafts" (draft)', self.inbox("read", name))
         self.assertEqual(self.files(), [])
 
@@ -398,7 +398,7 @@ class RemarkTest(OutboxTest):
                  more="Cc: Priya Nair <you@example.com>, Priya Nair <priya@nair.example>\r\n")
         for output in (self.answered("Lunch")[1], self.answered("No word on the sender")[1], self.answered("Own", "--all")[1],
                        self.answered("Own", "--all", "--to", "sam@mail.example")[1], self.write("--to", "you@example.com")[1]):
-            self.assertNotIn("LOOK AT THIS", output)
+            self.assertNotIn("WARNINGS", output)
         self.assertEqual(len(self.commands("LOGIN")), 4)  # to fetch these emails, and none for a look into sent mail
 
     def test_a_name_from_the_notes_with_another_address(self):
@@ -462,6 +462,32 @@ class ChangeTest(OutboxTest):
                 for line in ("Message-ID", "In-Reply-To", "References", "Subject", "From"):
                     self.assertEqual(*(re.findall(f"(?m)^{line}: .*$", one["raw"]) for one in (before, after)))
                 self.assertEqual((after["original"], self.files()), (before["original"], [id]))
+
+    def test_words_by_blocks(self):
+        """In what was written here, and not in what is quoted. When one of them doesn't fit, none is changed."""
+        def block(old, new):
+            return f"<<<<<<<\n{old}\n=======\n{new}\n>>>>>>>\n"
+        self.add("Lunch", body="On Friday at 3?", more="Message-ID: <1@x.example>\r\n")
+        id, _ = self.answered("Lunch", "--bcc", "x@example.net", text="Hi Priya,\n\nnot on Friday at 3.")
+        before = self.file(id)
+        output = self.inbox("change", id, "--cc", "dana@example.org", text=block("Friday at 3", "Monday")
+                            + block("Hi\nPriya,", "") + block("", "P.S."))
+        self.assertIn("\n\n  P.S.\n\n  not on Monday.\n\n  [Below it", output)
+        self.assertEqual(self.people(output)["Cc"], ["dana@example.org"])
+        after = self.file(id)
+        self.assertEqual(after["own"], len("P.S.\n\nnot on Monday."))
+        self.assertEqual(after["raw"].partition("\r\nPriya Nat")[2], before["raw"].partition("\r\nPriya Nat")[2])
+        self.assertEqual({**after, "raw": "", "own": 0, "remarks": []}, {**before, "raw": "", "own": 0, "remarks": []})
+        for text, said in (
+                (block("Monday", "Sunday") + block("Friday at 3", "x"), 'Nothing was changed. "Friday at 3" is in the email '
+                 "that is quoted, which stays as it is\n"), (block("Monday", "") + "Hi.", "Words are changed in blocks: ")):
+            self.assertIn(said, self.inbox("change", id, text=text, exit=1))
+            self.assertEqual(self.file(id), after)
+        self.inbox("change", id, text="All of it anew.")
+        self.assertEqual(self.file(id)["own"], len("All of it anew."))
+        other, _ = self.write("--to", "dana@example.org")
+        self.assertIn("Subject: Friday\n\n  Hello.\n", self.inbox("change", other, text="Subject: Friday\n\n"
+                                                                + block("Hi", "Hello")))
 
     def test_someone_who_is_named_in_another_line_moves_there(self):
         id, _ = self.write("--to", "dana@example.org", "sam@mail.example")
@@ -679,6 +705,6 @@ class DraftsTest(OutboxTest):
                            (("read", "abcdef"), "")):
             with self.subTest(args[0], text=text):
                 output = self.inbox(*args, text=text, exit=1)
-                named = re.findall(r"inbox ((?:read|drop|to-drafts|find|answer) \S+(?: --anyway)?)", output)
+                named = re.findall(r"inbox ((?:read|drop|to-drafts|from-drafts|find|answer) [^\s<]+(?: --anyway)?)", output)
                 self.assertEqual(len(named), 1, output)
                 self.inbox(*named[0].split(), text=text)

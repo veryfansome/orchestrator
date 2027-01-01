@@ -19,7 +19,7 @@ from log import Log
 from message import ref
 from outbox import GOING, REFUSED, SENT
 from store import Trouble
-from words import clean_reason, clock, counted, some
+from words import clean_reason, clock, some
 
 LONGEST = 20_000  # characters that the user is shown. Somewhat more were there whole in Claude Code's prompt
 NOBODY_ASKED = {"bypassPermissions", "dontAsk"}  # modes of Claude Code
@@ -37,11 +37,14 @@ def ready(id):
     except Trouble as e:
         raise Trouble(f"{e}. {or_drafts(id)}") from None
     made, odd = letter.read(waiting["raw"], waiting["own"]), outbox.all_remarks(id, waiting)
+    people = [address for _, address in outbox.everyone(made, waiting["bcc"])]
+    if not people:
+        raise Trouble(f"It's for nobody yet. inbox change {id} --to <address> says for whom")
     shown = letter.view(waiting, odd)
     if len(shown) > LONGEST:
         raise Trouble(f"It has {len(shown):,} characters, and more than {LONGEST:,} can't be shown to you for a yes. "
                       + or_drafts(id))
-    return waiting, account, [address for _, address in outbox.everyone(made, waiting["bcc"])], odd, shown
+    return waiting, account, people, odd, shown
 
 
 def or_drafts(id):
@@ -59,7 +62,7 @@ def hook(event):
         try:
             if outbox.went(id):
                 continue
-            _, _, people, odd, shown = ready(id)
+            *_, odd, shown = ready(id)
         except Trouble:
             continue
         if event.get("agent_id") or event.get("permission_mode") in NOBODY_ASKED:
@@ -73,7 +76,16 @@ def hook(event):
         # description is in view on a phone, where the reason isn't shown.
         return answer("ask", "Send this email?", updatedInput={
             **given, "command": f"inbox send {id} <<'EMAIL'\n{shown}\nEMAIL", "timeout": 600_000,
-            "description": f"{counted(len(odd), 'warning')}, see the top. " * bool(odd) + f"Send to {some(people)}"})
+            "description": described(odd)})
+
+
+def described(odd):
+    """What stands by the question, and in view on a phone: the remarks themselves. Three of the usual length were seen
+    whole there. All of them are below the email too."""
+    if len(odd) < 2:
+        return f"Warning: {odd[0]}" if odd else "Send this email"
+    more = [f"and {len(odd) - 3} more, below the email"] * (len(odd) > 3)
+    return "\n".join([f"{len(odd)} warnings:", *odd[:3], *more])
 
 
 def answer(decision, reason, **more):
@@ -127,7 +139,7 @@ def hand_over(id, waiting, account, people):
             if not lost:
                 outbox.record(id, SENT)
     except smtp.Final as e:
-        raise Trouble(f"{e}. The same would happen again. inbox change {id} puts other people or another text into it. "
+        raise Trouble(f"{e}. The same would happen again. inbox change {id} puts other people or other words into it. "
                       + or_drafts(id)) from None
     except Trouble as e:
         raise Trouble(f"{e}. It's still here, and inbox send {id} asks you again. {or_drafts(id)}") from None

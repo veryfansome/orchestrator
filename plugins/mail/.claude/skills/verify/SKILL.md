@@ -22,6 +22,7 @@ Run it in the background. It serves a few invented messages and the mailbox in `
 - `inbox run` is what the job does. Afterwards look at `inbox status`, `inbox log` and `inbox try --download`, and undo something.
 - `inbox apply` lists the mail that is there already, and `inbox apply --yes <list>` does it. Kill that in between and give it again, and take it back with `inbox undo --list <list> --yes`. Then `inbox find`, `move`, `flag` and `undo` for one message, and `inbox run` after each, which has to leave it alone.
 - `inbox read <message>` prints one of these emails, and `inbox answer <message> <<< "Hi."` writes an answer that waits. Change it with `inbox change`, look at it with `inbox read` and `inbox status`, and hand it over with `inbox to-drafts`. Then `inbox find --drafts` has it. `claude.jsonl` in that home shows what Claude was asked before the email was read, and it's asked once. The pair `["Last seats", "suspicious"]` in `claude.json` has the email with that subject held back when it wasn't asked about before, so delete `answers.jsonl` of that home first. `inbox read <message> --anyway` prints it all the same.
+- The Drafts folder there has a formatted draft, with a picture in it, a file and hidden words. `inbox find --drafts` names it, and `inbox from-drafts <draft>` takes it over. Give that again, which changes nothing. Change a word with a block, as the skill `write` shows it, and have it sent as in the next point: the mail server prints both versions of the text, and "(a file)" for what is in base64. Hand another one over with `inbox to-drafts` and take it back, and `inbox find --drafts` and `inbox status` say where it is after each. To see another layout, put one of `tests/layouts.py` into `serve()` for the moment.
 - To see an email sent, take the answer from above, ask the hook about it, and run the command that the hook gives back. The last lines that the server printed do both. `fake_imap.py` has a mail server beside it, and prints what that takes. Then look at `inbox find --sent`, `inbox status` and `sent.jsonl`, and give `inbox send <email>` again, which sends nothing. In a subagent, and in a mode in which nobody is asked, the hook refuses: put `"agent_id": "a"` or `"permission_mode": "dontAsk"` beside `tool_input`.
 - `inbox senders` shows what became of each sender's mail, and goes by the count that is there for a day. To have it count again after a change, move `at` in `senders.json` of that home back by a day, or delete the file.
 - For attachments, look at the mail of the rule "Files" with `inbox try --days 41` and `inbox apply --days 41`. The files of Dana are opened because the user wrote to her, those of the canteen because its address is saved. Tobias's stays closed because his address is a former one, and so does a forged menu. The other Dana, who has one answer, shows what Claude is told of someone like that: `claude.jsonl` in that home has each question. For another case, add a line to `CAME` or `WROTE` in `tests/mailbox.py`. To see what a sender's note changes, write into the notes in `.orchestrator/memory-extended/` of that home and run `inbox apply` again.
@@ -70,6 +71,10 @@ With `claude -p`, the same is refused.
 
 With `--send`, it sends a made-up email from that account to itself and answers it, says what arrived and what is in Sent, and puts both into the Trash. It takes no other recipient. Run it for a change to what goes out or to what is done afterwards, and for a provider that is new, with their word as well.
 
+With `--drafts`, it puts a made-up draft with a picture and a file into the Drafts folder, takes it over, hands it back and takes it over again, says where it was each time and whether it stayed the same, and removes it from there and from the Trash. It sends nothing. Run it for a change to how a draft is taken over or handed over, with their word as well.
+
+It doesn't show what a mail app makes of a draft in between. For that, the user changes one there and hands it back.
+
 ## How Claude judges
 
 ```
@@ -85,10 +90,10 @@ Run it when `lib/judge.md`, `lib/look.md`, `lib/again.md`, `lib/judge.py`, with 
 ## What Claude does when a rule should change or did something, and with an email
 
 ```
-plugins/evals/run --tag mail --keep-temp      # sixteen cases, three runs each, about $10 in all
+plugins/evals/run --tag mail --keep-temp      # seventeen cases, three runs each, about $11 in all
 ```
 
-Run it when one of the two skills, what the hook tells Claude, or what `inbox try`, `status`, `log`, `senders`, `find`, `read`, `write`, `answer`, `change` or `send` prints changes. Read what Claude did, as `plugins/evals/README.md` describes, and then delete the folders that `--keep-temp` left. When the runner says that the folder isn't trusted, stop and tell the user. Trusting it is their decision.
+Run it when one of the two skills, what the hook tells Claude, or what `inbox try`, `status`, `log`, `senders`, `find`, `read`, `write`, `answer`, `change`, `from-drafts` or `send` prints changes. Read what Claude did, as `plugins/evals/README.md` describes, and then delete the folders that `--keep-temp` left. When the runner says that the folder isn't trusted, stop and tell the user. Trusting it is their decision.
 
 ## A new file in the store
 
