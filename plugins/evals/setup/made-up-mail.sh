@@ -2,7 +2,8 @@
 # account with the case's *.eml files as their mail, and lets `inbox` read it: once there is a copy of the plugin for the
 # job, `inbox` hands over to that, and this puts one there that runs the checkout's `inbox` on a mailbox in its own
 # process. The runner lets no command connect to anything or read the cases, so the emails are copied too. Each command
-# starts with the same mailbox. What waits to be sent is in files, so it stays.
+# starts with the same mailbox. What waits to be sent is in files, so it stays. Nothing can go out: there is no mail server
+# at these addresses.
 #
 # In an .eml file, X-Account is `icloud` or `gmail`, X-Folder a folder of it, and X-Days how many days ago the email came.
 # The stand-in for `claude` of the plugin's tests says what Claude finds before an email is read, by the case's claude.json.
@@ -12,8 +13,10 @@ mkdir -p -m 700 "$app/bin" "$app/emails"
 cp "$1"/*.eml "$app/emails"
 cat > ~/.orchestrator/mail/config.json <<'CONFIG'
 {"accounts": [
-  {"name": "icloud", "address": "you@icloud.example", "host": "imap.icloud.example", "confirms": "club.example"},
-  {"name": "gmail", "address": "you@gmail.example", "host": "imap.gmail.example", "confirms": "club.example"}]}
+  {"name": "icloud", "address": "you@icloud.example", "host": "imap.icloud.example", "confirms": "club.example",
+   "smtp": "smtp.icloud.example:587"},
+  {"name": "gmail", "address": "you@gmail.example", "host": "imap.gmail.example", "confirms": "club.example",
+   "smtp": "smtp.gmail.example:587"}]}
 CONFIG
 echo '{"items": {"you@icloud.example": "abcd-efgh-ijkl-mnop", "you@gmail.example": "abcd-efgh-ijkl-mnop"}}' > ~/keychain.json
 if [ -e "$1/claude.json" ]; then

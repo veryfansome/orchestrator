@@ -4,7 +4,8 @@ Like iCloud, it offers UIDPLUS after the login, and not MOVE.
   python3 plugins/mail/tests/fake_imap.py
 
 serves a few invented messages and the mailbox in mailbox.py until it's stopped, and prints what to set to try the
-commands on them. Its account is set up in a temporary home, and counts as started.
+commands on them, and what the mail server beside it takes. The account is set up in a temporary home, and counts as
+started.
 """
 import datetime
 import imaplib
@@ -240,12 +241,12 @@ class Connection(socketserver.StreamRequestHandler):
         return "OK [COPYUID 1 1 1] done"
 
     def do_store(self, args):
-        uid, what, flag = re.fullmatch(r"(\d+) ([+-])FLAGS\.SILENT \((\S+)\)", args).groups()
+        uid, what, flags = re.fullmatch(r"(\d+) ([+-])FLAGS\.SILENT \(([^)]+)\)", args).groups()
         if not self.writable:
             return "NO [READ-ONLY] the folder was opened to read"
         for message in self.folder:
             if str(message["uid"]) == uid:
-                (message["flags"].add if what == "+" else message["flags"].discard)(flag)
+                (message["flags"].update if what == "+" else message["flags"].difference_update)(flags.split())
         return "OK done"
 
     def do_expunge(self, args):
@@ -306,10 +307,16 @@ def headers(raw, wanted):
 
 def serve():
     import mailbox  # which imports this file
+    from fake_smtp import FakeSmtp  # and this one too
 
+    class Shown(FakeSmtp):
+        def take(self, sender, recipients, raw):
+            super().take(sender, recipients, raw)
+            print(f"\nThe mail server took this from {sender} for {', '.join(recipients)}:\n\n"
+                  + raw.decode("ascii", "replace"), flush=True)
     home = tempfile.mkdtemp(prefix="mail-")
     certificate, key = make_certificate(home)
-    server = FakeImap(certificate, key)
+    server, smtp = FakeImap(certificate, key), Shown(certificate, key)
     server.lay_out(ICLOUD)
     mailbox.fill(server)
     mailbox.fill_letters(server)
@@ -340,7 +347,7 @@ def serve():
         f"{before}{mailbox.LETTERS}\n{mailbox.RULES}\n{marketing}\n\n{heading}{rules}")
     Path(folder, "config.json").write_text(json.dumps({"model": "claude-test", "accounts": [
         {"name": "you", "address": ADDRESS, "host": f"localhost:{server.port}", "confirms": CONFIRMS,
-         "started": started.isoformat()}]}))
+         "smtp": f"localhost:{smtp.port}", "started": started.isoformat()}]}))
     print(f"""In another terminal, from the root of the repo:
 
 export HOME={home} SSL_CERT_FILE={certificate} PATH={TESTS / 'stand-ins'}:$PATH INBOX_FROM_CLONE=1
@@ -356,6 +363,13 @@ plugins/mail/bin/inbox senders @shop.example
 plugins/mail/bin/inbox read 1
 echo "See you on Saturday." | plugins/mail/bin/inbox answer 1
 plugins/mail/bin/inbox status
+
+With the name of that answer in place of 4c1f9a, this asks the hook, and then sends the answer as Claude Code does after
+a yes:
+
+echo '{{"tool_input": {{"command": "inbox send 4c1f9a"}}}}' | plugins/mail/bin/inbox send --hook | tee $HOME/asked.json
+PATH=plugins/mail/bin:$PATH sh -c "$(python3 -c 'import json, sys
+print(json.load(sys.stdin)["hookSpecificOutput"]["updatedInput"]["command"])' < $HOME/asked.json)"
 
 The account counts as started 60 hours ago, so `run` handles what came since then, and `apply` lists what came before.
 

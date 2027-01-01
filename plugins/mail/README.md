@@ -1,6 +1,6 @@
 # mail
 
-One set of rules for the email of all your accounts. A rule can match something plain, such as a sender or a word in the subject. It can be a policy in your own words that Claude judges. Or it can be both. You tell Claude what you want, or edit the rules yourself. And Claude can read, write and answer email with you, up to a draft in your mail app.
+One set of rules for the email of all your accounts. A rule can match something plain, such as a sender or a word in the subject. It can be a policy in your own words that Claude judges. Or it can be both. You tell Claude what you want, or edit the rules yourself. And Claude can read, write, answer and send email with you.
 
 First you try the rules on recent mail and see what they would do. Then a job in the background applies them to new mail. Each email gets one of these answers:
 
@@ -14,7 +14,7 @@ First you try the rules on recent mail and see what they would do. Then a job in
 
 An email that no rule fits stays in the inbox, and no rule deletes one. You can see what was done with each one and why, and undo it. The rules can also sort [mail that is already there](#mail-that-is-already-there), and Claude can find, move or flag [a single email](#one-email) for you, or [read and answer it](#write-and-answer-email) with you.
 
-**Nothing in a mailbox changes until you start the job for an account, or have something done with mail that is there or have a draft put into your mail app.** Trying rules only reads, and what it reads stays unread.
+**Nothing in a mailbox changes until you start the job for an account, have something done with mail that is there, or have an email sent or put into your mail app.** Trying rules only reads, and what it reads stays unread.
 
 ## Install
 
@@ -36,7 +36,7 @@ claude plugin install mail@orchestrator --scope local    # in this project
 | The job | Works the same | Works the same |
 | Asking Claude about mail: rules, sorting, undo | In any project | In that project, with its subfolders and worktrees |
 | What sessions tell you: warnings, suspicious mail, new addresses, reviews | In any session | Only in that project, so choose one that you open most days |
-| Context | The descriptions of the skills load in every session, and a small hook runs on each message | Only in that project |
+| Context | The descriptions of the skills load in every session, and small hooks run on each message and on commands that could send an email | Only in that project |
 | Transcripts with senders and subjects, and the emails that you read or write there | Spread over the projects where mail comes up | Together in one project |
 
 `--scope project` would install it for everyone who works on that repo. To change the scope, uninstall the plugin with the scope it has and install it with the other.
@@ -428,7 +428,7 @@ You're only told in a session that you start or type in. To hear of it in one th
 
 ## Write and answer email
 
-Ask Claude what an email says, or what you want to write to whom. It looks up the address in your notes or an email, writes as you wrote to this person before, and shows you the whole email with what is odd about it, such as a name from your notes with another address. It can't send. When you're content, it puts the email into your Drafts folder, and you send it from your mail app.
+Ask Claude what an email says, or what you want to write to whom. It looks up the address in your notes or an email, and writes as you wrote to this person before. Before an email goes out, Claude Code shows you all of it and asks, in auto mode too, and on your phone. What is odd about it stands on top, such as a name from your notes with another address. You can also have it shown first, or put into your Drafts folder to send it from your mail app.
 
 ```
 inbox find dentist                              # what came; --sent and --drafts for your own
@@ -437,11 +437,17 @@ inbox answer 214                                # the text comes on stdin
 inbox write --to dana@example.org --from icloud
 inbox change 4c1f9a --cc tobias@example.net     # in place of everyone in Cc; or another text
 inbox read 4c1f9a                               # an email that waits
+inbox send 4c1f9a                               # shows it to you, and sends it after your yes
 inbox to-drafts 4c1f9a
 inbox drop 4c1f9a
 ```
 
 - **Claude looks at an email before a conversation gets it,** once, whatever a rule decided. One with [text that tries to give orders to an AI](#suspicious-mail) is held back, also when you have put it back into the inbox. So is one that Claude couldn't be asked about. You can look at it in your mail app, or tell Claude to read it all the same.
+- **What you say yes to is what goes out:** the account, everyone who gets it, the subject and the text. On a phone, scroll to its end. In an answer, the original is one line when everyone had it already.
+- **The first words say what became of it.** `SENT`: your mail server has it. `NOT SENT`: nobody got it, and why. `NOT KNOWN`: the connection ended before the server's answer, or another command was still at work. Give the command again. It sends nothing a second time, and looks into your Sent folder when the email may have gone out. Gmail puts there what went out, so when it isn't there, it probably didn't go. iCloud doesn't, so ask whom it was for.
+- **A sent email is in your Sent folder,** and the original is marked as answered. Gmail files the copy itself, and for other servers the plugin does. If yours files one too, but later, there are two.
+- **Where nobody can be asked, nothing is sent:** with `claude -p`, in a subagent, and in the modes `bypassPermissions` and `dontAsk`.
+- **Other servers than those of iCloud and Gmail** need a line `"smtp": "smtp.club.example:587"` for the account in `config.json`. It has to offer STARTTLS. `inbox check` says whether sending works.
 - **An email that isn't sent stays for a week after its last change.** `inbox status` lists it. Once it's in your Drafts folder, it's no longer here, and Claude can't change it there. Delete the old draft before a new version goes there.
 - **Your name** is that of your newest sent email. It's `sender` in `config.json`, where you can change it, or leave it empty to have the address alone. When none is found, Claude tells you.
 - **Emails and answers are plain text,** without files. An answer quotes the original as text.
@@ -486,10 +492,11 @@ To send less to the rules' judge, put plain rules above the policies, and leave 
 ├── rules.md        your rules
 ├── draft.md        a changed copy that Claude is trying
 ├── config.json     the accounts, when each was started, your name, and the model that judges
-├── outbox/         emails that wait, for a week; can be deleted
+├── outbox/         emails that wait or aren't finished, for a week
 ├── mail.json       the mail that trials run on; can be deleted
 ├── senders.json    who wrote in 90 days, when, and where it went; can be deleted
 ├── answers.jsonl   what Claude answered and why, by a hash of the question; can be deleted
+├── sent.jsonl      what was sent: when, to whom, and the subject
 ├── apply.json      what `inbox apply` listed last, until it's done
 ├── log.jsonl       what was done with each email and why
 ├── state.json      how the last checks went, and what sessions are to tell you
@@ -505,18 +512,19 @@ These are plain text files that only your user account can read. Backups such as
 - **`mail.json` has whole emails:** the senders, recipients, subjects and texts of the days you last tried rules on, and the files that a rule could read, also those that Claude left closed. It stays until the next download, or until you delete it.
 - **`log.jsonl` has the sender and subject of each email,** what was done and Claude's reason, and the names of files from confirmed senders. It doesn't have the text. Undo and `inbox status` go by it, so what you delete there can't be undone.
 - **`senders.json` has each sender of 90 days,** with time, folder and rule, and whether you read, answered, flagged or moved the email, without the subject.
-- **`outbox/` has whole emails** that you had written and that aren't sent, with what they quote.
+- **`outbox/` has whole emails** that you had written, with what they quote, until they're sent and the copy is in your Sent folder, and for a week at most.
+- **`sent.jsonl` has the recipients, also hidden ones, and the subject** of each email that Claude sent, and not its text. What keeps an email from being sent twice goes by it.
 - **`apply.json` has subjects,** and `state.json` and `noticed.json` have the addresses that may belong to someone in your notes.
 
 Claude's reasons can mention what an email was about. What `inbox` prints in a conversation is in that session's transcript, and so is the text of an email that it reads or writes there.
 
-With [history](../history/), earlier versions of `rules.md`, drafts, `config.json` and `log.jsonl` are kept, also of what you delete, and can be put back. The texts of mail and the emails that wait aren't.
+With [history](../history/), earlier versions of `rules.md`, drafts, `config.json` and `log.jsonl` are kept, also of what you delete, and can be put back. The texts of mail, the emails that wait and `sent.jsonl` aren't.
 
 ### What is enforced
 
 - **Whatever runs as you can read the passwords and `mail.json`,** Claude's sessions included. The skill tells Claude not to open that file, and no code enforces it. An app-specific password can be revoked, and isn't the one of your account.
-- **That Claude waits for your yes is an instruction to it.** It's told to wait before it changes `rules.md`, saves an address, applies rules to mail that is there, moves or flags an email, puts a draft into your mail app, or undoes many things at once. No code enforces that.
-- **Claude Code's own permissions can.** `inbox apply`, `move`, `flag`, `undo`, `to-drafts` and `run` change mailboxes, so don't allow them in general. These change nothing in a mailbox, and you can add them under `/permissions`: `Bash(inbox try *)`, `Bash(inbox find *)`, `Bash(inbox senders *)`, `Bash(inbox log *)`, `Bash(inbox status)`, `Bash(inbox read *)`, `Bash(inbox write *)`, `Bash(inbox answer *)`, `Bash(inbox change *)` and `Bash(inbox drop *)`. A rule that allows `read` or `answer` also allows `--anyway`. To be asked for that, put `Bash(inbox * --anyway*)` under `ask`.
+- **That Claude waits for your yes is an instruction to it.** It's told to wait before it changes `rules.md`, saves an address, applies rules to mail that is there, moves or flags an email, puts a draft into your mail app, or undoes many things at once. No code enforces that. Sending an email is another matter: a hook of the plugin has Claude Code ask you, and `inbox send` sends nothing but what you were asked about. That's a guard and not a lock. A Claude that set out to get around it could, since it can read the password.
+- **Claude Code's own permissions can.** `inbox apply`, `move`, `flag`, `undo`, `to-drafts` and `run` change mailboxes, so don't allow them in general. `inbox send` asks you each time, also when a rule allows it. To turn sending off, put `Bash(inbox send *)` under `deny`. These change nothing in a mailbox, and you can add them under `/permissions`: `Bash(inbox try *)`, `Bash(inbox find *)`, `Bash(inbox senders *)`, `Bash(inbox log *)`, `Bash(inbox status)`, `Bash(inbox read *)`, `Bash(inbox write *)`, `Bash(inbox answer *)`, `Bash(inbox change *)` and `Bash(inbox drop *)`. A rule that allows `read` or `answer` also allows `--anyway`. To be asked for that, put `Bash(inbox * --anyway*)` under `ask`.
 
 ## Limits
 
@@ -536,6 +544,8 @@ With [history](../history/), earlier versions of `rules.md`, drafts, `config.jso
 **When you write email**
 
 - The addresses have to be in the letters a to z.
+- Claude Code's prompt was looked at in a terminal and in the Claude app on an iPhone. Elsewhere, see that the whole email is there before you say yes.
+- An email that takes more than 20,000 characters to show can't be sent from here. An original that is shown as one line counts as that line. Put a longer one into your Drafts folder.
 - An answer that you change in Gmail's drafts and throw away there looks like one that you sent, to `inbox senders` and when Claude takes a second look. What stays in the inbox doesn't go by it.
 
 **When something goes wrong at a bad moment**
@@ -562,7 +572,7 @@ If the plugin is gone already, `~/.orchestrator/mail/app/bin/mail-init --uninsta
 
 - `tests/run` tests the commands against a server on localhost, without a mailbox or a model.
 - `tests/sequences` makes up sequences of events, such as a run that is killed and an email that you drag back meanwhile, and looks for one in which mail gets lost. It needs [uv](https://docs.astral.sh/uv/), which gets [Hypothesis](https://hypothesis.readthedocs.io/) for it.
-- `tests/live <account>` moves one made-up email to a folder, to the Trash and back in a real mailbox, and removes it.
+- `tests/live <account>` moves one made-up email to a folder, to the Trash and back in a real mailbox, and removes it. With `--send`, it sends one made-up email from an account to itself, answers it, and puts both into the Trash.
 - [evals](../evals/) test how well Claude judges, and what it does when you ask for a change or for an email.
 
 `/verify` tries a change for real, following [its skill](.claude/skills/verify/SKILL.md) for this plugin.

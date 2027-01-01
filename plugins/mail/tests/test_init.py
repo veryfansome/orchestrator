@@ -89,7 +89,7 @@ class InitTest(MailTest):
     def test_uninstall(self):
         self.init("you@gmail.com")
         for name in ("answers.jsonl", "draft.md", "mail.json", "mail.json.tmp", "senders.json", "senders.json.tmp",
-                     "apply.json", "log.jsonl"):
+                     "apply.json", "sent.jsonl", "log.jsonl"):
             self.write(name, "")
         self.write("outbox/4c1f9a.json", "{}")
         self.keychain(items={"you@gmail.com": PASSWORD, "gone@example.com": PASSWORD})

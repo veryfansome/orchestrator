@@ -1,11 +1,11 @@
 ---
 name: write
-description: Read the user's email with them, and write, answer and change emails in their name, up to a draft in their mail app. Use when they ask what an email says or wants ("what does the dentist want?"), want to write to someone or answer something ("tell Dana I can't come on Thursday", "answer that to all", "draft a reply"), want other words or another recipient in an email that waits, want it among their drafts, or ask what became of it. To sort, move or flag mail, use mail:manage.
+description: Read the user's email with them, and write, answer, change and send emails in their name. Use when they ask what an email says or wants ("what does the dentist want?"), want to write to someone or answer something ("tell Dana I can't come on Thursday", "answer that to all", "draft a reply"), want an email sent, want other words or another recipient in one that waits, want it among their drafts, or ask whether one went out or what became of it. To sort, move or flag mail, use mail:manage.
 ---
 
-# Read, write and answer email
+# Read, write, answer and send email
 
-This can't send. An email that you write waits in the plugin for a week, and `inbox to-drafts` puts it into the user's Drafts folder, from where they send it.
+An email that you write waits in the plugin for a week. `inbox send` sends it once the user has said yes to it, and `inbox to-drafts` puts it into their Drafts folder.
 
 ## Which email
 
@@ -37,12 +37,18 @@ TEXT
 
 ## Show it, and change it
 
-Show the user the whole email as the command printed it, with what stands under "Look at this", and stop. Offer to put it into their Drafts folder. When their name isn't in it, offer to write it into `~/.orchestrator/mail/config.json` as `"sender"` of that account, and then write the email anew.
+When they want to see it first or ask for a draft, show them the whole email as the command printed it, with what stands under "LOOK AT THIS FIRST", and stop. Offer to send it, or to put it into their Drafts folder. When their name isn't in it, offer to write it into `~/.orchestrator/mail/config.json` as `"sender"` of that account, and then write the email anew.
 
 `inbox status` lists the emails that wait, with their names, also those from earlier conversations. Another wording goes in with `inbox change <email>` and the whole new text, and other people with `--to`, `--cc` and `--bcc`. Each of these takes the place of everyone in that line, so to add someone, name the others too. `--cc` without an address empties it. The quote below an answer stays. Use `inbox drop <email>` for one that they no longer want or that another has replaced.
 
+## Send it
+
+When they want it to go out ("tell Dana ...", "answer that", "send it"), run `inbox send <email>` by itself, with nothing before or behind it. Claude Code then shows them the whole email and asks, so don't show it before that as well. Do say first, in a sentence, what stands under "LOOK AT THIS FIRST", and what the email that you answer asked for and doesn't get.
+
+- **A No** means that they want something else. Ask what, and change it.
+- **The answer begins with `SENT`, `NOT SENT` or `NOT KNOWN`.** Tell them which, and why. Give `inbox send <email>` again when it says so, and offer the other commands that it names. `SENT` means that the mail server has it. When they ask whether it arrived, look for an email from the mail server about it, with `inbox find`.
+- **Send through nothing else:** no script, and no other tool for mail. In a subagent, and in a mode in which nobody is asked, it's refused. Tell them so, and offer their Drafts folder. When `inbox` doesn't know a command, the job's copy of the plugin is old, and `mail-init --start` updates it.
+
 ## Put it into Drafts
 
-Run `inbox to-drafts <email>` when they want it in their drafts, want to go on in their mail app, or want it sent. From then on it's theirs. If they want other words afterwards, write it anew, and tell them to delete the old draft first.
-
-Asked to send, say that you can't, and offer that. Send through nothing else: no script, and no other tool for mail. When `inbox` doesn't know a command, the job's copy of the plugin is old, and `mail-init --start` updates it.
+Run `inbox to-drafts <email>` when they want it in their drafts or want to go on in their mail app. From then on it's theirs. If they want other words afterwards, write it anew, and tell them to delete the old draft first.

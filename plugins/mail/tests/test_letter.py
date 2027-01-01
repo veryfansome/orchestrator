@@ -15,6 +15,7 @@ from letter import Letter
 from message import Message
 
 DATE = datetime.datetime(2027, 1, 9, 14, 20, tzinfo=UTC)
+LINE = "Sat, 09 Jan 2027 14:20:00 +0000"  # the same in a header
 DANA, SAM = ("Dana Whitlock", "dana@example.org"), ("Sam Lee", "sam@mail.example")
 QUOTE = letter.quote("Dana", "dana@example.org", DATE, "Can you come?\n\n> Or not?")
 
@@ -39,20 +40,20 @@ class BuildTest(unittest.TestCase):
         def names(people):
             return [("".join(name.split()), address) for name, address in people]
         file = waiting(one, bcc)
-        data = letter.complete(file["raw"], list(bcc), DATE)
+        data = letter.complete(file["raw"], list(bcc), LINE)
         data.decode("ascii")  # so that no server needs an extension
         self.assertLess(max(map(len, data.split(b"\r\n"))), 998)
         self.assertLessEqual(max(map(len, re.findall(rb"=\?utf-8\?\S*", data)), default=0), 75)
         self.assertLessEqual(max(map(len, re.findall(rb"(?m)^(?:\S+:)? =\?utf-8\?\S*", data)), default=0), 76)
         found = email.message_from_bytes(data, policy=email.policy.default)
-        view = letter.view(file)
+        view = letter.view(file, [])
         for name, people in (("To", one.to), ("Cc", one.cc), ("Bcc", [("", address) for address in bcc])):
             addresses = [(one.display_name, one.addr_spec) for one in found[name].addresses] if found[name] else []
             self.assertEqual(names(addresses), names(people))
             self.assertEqual([line for line in view.split("\n") if line.startswith(f"  {name}: ")], [
-                f"  {name + ':':10}{address}" + (f'''  "{who.replace('"', "'")}"''' if who else "") for who, address in people])
+                f"  {name}: {address}" + (f'''  "{who.replace('"', "'")}"''' if who else "") for who, address in people])
         self.assertEqual(found["Subject"], one.subject)
-        self.assertIn(f"\n  Subject:  {one.subject}\n\n", view)
+        self.assertIn(f"\n  Subject: {one.subject}\n\n", view)
         self.assertEqual(found.get_content().replace("\r\n", "\n"), one.text + "\n")
         self.assertEqual(view.partition("\n\n")[2], "\n".join(f"  {line}" if line else "" for line in one.text.split("\n")))
         self.assertEqual(letter.read(file["raw"], file["own"]), one)
@@ -114,12 +115,12 @@ class BuildTest(unittest.TestCase):
         people = [("A name that is long", f"{number}@long-name.example") for number in range(300)]
         for parts, bcc, name in ((dict(to=people), [], "to"), (dict(cc=people), [], "cc"),
                                  ({}, [address for _, address in people] * 2, "bcc"), (dict(subject="ä" * 9000), [], "subject")):
-            self.assertEqual(letter.too_long(letter.complete(letter.build(made(**parts)), bcc, DATE)), [name])
-        self.assertEqual(letter.too_long(letter.complete(letter.build(made(to=people[:100])), [], DATE)), [])
+            self.assertEqual(letter.too_long(letter.complete(letter.build(made(**parts)), bcc, LINE)), [name])
+        self.assertEqual(letter.too_long(letter.complete(letter.build(made(to=people[:100])), [], LINE)), [])
 
     def test_nothing_private_goes_along(self):
         """Python's own way to make an id has the name of the Mac in it."""
-        data = letter.complete(letter.build(made()), [], DATE).decode()
+        data = letter.complete(letter.build(made()), [], LINE).decode()
         self.assertRegex(data, r"\nMessage-ID: <[0-9a-f]{32}@example\.com>\r\n")
         self.assertNotIn(socket.gethostname(), data)
         self.assertNotIn(getpass.getuser(), data)
@@ -128,7 +129,7 @@ class BuildTest(unittest.TestCase):
         """Or it would leave the old draft there when it sends a changed one. Each draft has an id of its own."""
         ids = set()
         for _ in range(2):
-            found = email.message_from_bytes(letter.complete(letter.build(made()), [DANA[1]], DATE))
+            found = email.message_from_bytes(letter.complete(letter.as_draft(letter.build(made())), [DANA[1]], LINE))
             self.assertEqual(found.get_all("X-Uniform-Type-Identifier"), ["com.apple.mail-draft"])
             ids.add(*found.get_all("X-Universally-Unique-Identifier"))
         self.assertEqual(len(ids), 2)
@@ -149,16 +150,16 @@ class AnswerTest(unittest.TestCase):
         """A line of it, when each recipient has that email, and else all of it."""
         one = made(text="Yes.\n| From: x", quote=QUOTE, answers="<1@x.example>", thread=("<1@x.example>",))
         first, *below = QUOTE.split("\n")
-        self.assertTrue(letter.view(waiting(one, people=["dana@example.org"])).endswith(
+        self.assertTrue(letter.view(waiting(one, people=["dana@example.org"]), []).endswith(
             f"\n\n  Yes.\n  | From: x\n\n  [Below it, the email that this answers, 3 lines:]\n| {first}"))
         for file in (waiting(one, people=["sam@mail.example"]), waiting(one, ["sam@mail.example"], ["dana@example.org"])):
-            self.assertTrue(letter.view(file).endswith("\n\n  [Below it, the email that this answers:]\n" + "\n".join(
+            self.assertTrue(letter.view(file, []).endswith("\n\n  [Below it, the email that this answers:]\n" + "\n".join(
                 f"| {line}" for line in [first, *below])))
 
     def test_forged_lines_in_a_quote(self):
         """Each line of it has the mark of someone else's words."""
         quote = letter.quote("A\nB", "x@y.example", DATE, "a\n  To:       x@y.example\n[Below it, x")
-        text = letter.view(waiting(made(text="Yes.", quote=quote), people=["x@y.example"])).partition("answers:]\n")[2]
+        text = letter.view(waiting(made(text="Yes.", quote=quote), people=["x@y.example"]), []).partition("answers:]\n")[2]
         self.assertEqual([line[:2] for line in text.splitlines()], ["| "] * 4)
 
     def test_the_subject(self):
@@ -166,6 +167,12 @@ class AnswerTest(unittest.TestCase):
                                   ("RE[2]: Lunch", "RE[2]: Lunch"), ("回复：午餐", "回复：午餐"), ("Antw : Essen", "Antw : Essen"),
                                   ("Reading: a list", "Re: Reading: a list"), ("Fwd: Lunch", "Re: Fwd: Lunch"), ("", "Re: ")):
             self.assertEqual(letter.subject_of(subject), expected)
+
+    def test_what_is_odd_stands_on_top(self):
+        one = waiting(made())
+        below = letter.view(one, [])
+        self.assertTrue(below.startswith("  From: priya@example.com"))
+        self.assertEqual(letter.view(one, ["One", "Two: x"]), f"  LOOK AT THIS FIRST:\n  - One\n  - Two: x\n\n{below}")
 
     def test_the_ids(self):
         def thread(own, earlier=(), answers=()):
@@ -175,7 +182,7 @@ class AnswerTest(unittest.TestCase):
             id, found = letter.thread_of(Message("icloud", "INBOX", "1", DATE, raw))
             one = made(answers=id, thread=found)
             self.assertEqual(letter.read(letter.build(one), len(one.text)), one)
-            data = letter.complete(letter.build(one), [], DATE)
+            data = letter.complete(letter.build(one), [], LINE)
             self.assertLess(max(map(len, data.split(b"\r\n"))), 998)
             parsed = email.message_from_bytes(data, policy=email.policy.default)
             self.assertEqual(((parsed["In-Reply-To"] or "").strip(), tuple((parsed["References"] or "").split())), (id, found))

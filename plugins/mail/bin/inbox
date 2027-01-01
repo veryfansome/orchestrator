@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Apply your mail rules, to new mail and to mail that is there, deal with single messages, see and undo what was done,
-and try changes on recent mail. And read, write and answer email, up to a draft in your mail app.
+and try changes on recent mail. And read, write, answer and send email.
 
   inbox check [<address>...]                     sign in to the accounts, ask the judge, read the rules
   inbox try [<draft>] [--days <n>]               what the rules would do to recent mail
@@ -21,11 +21,13 @@ and try changes on recent mail. And read, write and answer email, up to a draft 
   inbox read <email>                             print an email that waits
   inbox change <email> [--to <address>...] [--cc [<address>...]] [--bcc [<address>...]]
                                                  put other recipients into it, or what comes on stdin
+  inbox send <email>                             send it, once you have said yes to it in Claude Code; with --hook,
+                                                 that question, as Claude Code's hooks want it
   inbox to-drafts <email>                        put it into your Drafts folder
   inbox drop <email>                             throw it away
   inbox status                                   what was done in 30 days, what waits and what is wrong, what Claude
                                                  was unsure about, which addresses may belong to someone in your notes,
-                                                 and which emails aren't sent
+                                                 and which emails aren't sent or not finished
   inbox log [<id>] [--rule <name>] [--outcome <outcome>] [--days <n>]
                                                  what was done with each message and why
   inbox undo <id>...                             take back what was done last with messages
@@ -39,9 +41,10 @@ and try changes on recent mail. And read, write and answer email, up to a draft 
 `mail-init --start` starts the job. The first trial downloads the mail, and later ones run on that copy. With
 --download it's downloaded again, and with --fresh Claude is asked again. A <message> is the number that the log has
 for it, or the name that `inbox find` and `inbox apply` print, such as 2027-01-09-3f9c21e0. An <email> is one that was
-written here and isn't sent, such as 4c1f9a. It's kept for a week after its last change, and nothing here sends it. The
-rules are in ~/.orchestrator/mail/rules.md, and the plugin's README describes them. `run`, `apply --yes`, `move`, `flag`
-and `undo` change mailboxes, and `to-drafts` adds a draft to one. The others don't, and what they read stays unread.
+written here and isn't sent, such as 4c1f9a. It's kept for a week after its last change. The rules are in
+~/.orchestrator/mail/rules.md, and the plugin's README describes them. `run`, `apply --yes`, `move`, `flag` and `undo`
+change mailboxes, `to-drafts` adds a draft to one, and `send` a copy of what it sent, and it marks the email that was
+answered. The others don't, and what they read stays unread.
 """
 import os
 import sys
@@ -57,6 +60,12 @@ sys.path.insert(0, os.path.join(os.path.dirname(HERE), "../lib"))
 if sys.argv[1:] == ["notice", "--hook"]:  # it runs on each message to Claude, so without loading the rest
     import notice
     sys.exit(notice.notice(hook=True))
+if sys.argv[1:] == ["send", "--hook"]:  # Claude Code also asks it about commands that have nothing to do with email
+    event = sys.stdin.buffer.read()
+    if b"inbox send" in event:
+        import send
+        send.hook(event)
+    sys.exit()
 
 import argparse
 import collections
@@ -80,8 +89,10 @@ import notice
 import outbox
 import rules
 import run
+import send
 import senders
 import single
+import smtp
 import status
 import store
 import sweep
@@ -124,6 +135,7 @@ def check(addresses):
                       f"  Sent: {sent(mailbox)}\n"
                       f"  Offers: {' '.join(mailbox.offers)}")
                 print(f"  Confirms senders: {confirms(mailbox, account)}")
+                print(f"  Sends: {sends(account)}")
                 mailbox.allow({folder for rule in found for folder in rule.targets()})
         except Trouble as e:
             print(f"{account['name']} ({account['host']}): {clean_reason(e)}")
@@ -198,6 +210,18 @@ def named(seen):
             return name, number
         name, most = name.partition(".")[2], max(most, number)
     return "", most
+
+
+def sends(account):
+    """As whom and through which server an account sends, after a sign-in there. What goes wrong here is said and no
+    more, since the job can sort mail without it."""
+    try:
+        with smtp.connect(account):
+            host, _ = smtp.server(account)
+    except Trouble as e:
+        return f"no, since {clean_reason(e)}"
+    name = account.get("sender")
+    return "as " + (f'"{name}" <{account["address"]}>' if name else account["address"]) + f", through {host}"
 
 
 def ask_judge(model):
@@ -532,8 +556,9 @@ def main():
     changing = commands.add_parser("change", help="put other recipients into an email that waits, or the text or "
                                    "`Subject: ...` that comes on stdin")
     dropping = commands.add_parser("drop", help="throw an email that waits away")
+    sending = commands.add_parser("send", help="send an email that waits, once you have said yes to it")
     handing = commands.add_parser("to-drafts", help="put an email that waits into your Drafts folder")
-    for one in (changing, dropping, handing):
+    for one in (changing, dropping, sending, handing):
         one.add_argument("email", type=an_email, help="its name, such as 4c1f9a")
     for one, usual, number in ((writing, [], "+"), (answering, [], "+"), (changing, None, "*")):
         several = dict(action="extend", type=an_address, metavar="address", default=usual)  # also when it's given twice
@@ -543,7 +568,8 @@ def main():
         one.add_argument("--cc", nargs=number, **several, help=instead or None)
         one.add_argument("--bcc", nargs=number, **several, help=instead or "hidden from the others")
     commands.add_parser("status", help="what was done in 30 days, what waits and what is wrong, what Claude was unsure "
-                        "about, which addresses may belong to someone in your notes, and which emails aren't sent")
+                        "about, which addresses may belong to someone in your notes, and which emails aren't sent "
+                        "or not finished")
     reading = commands.add_parser("log", help="what was done with each message and why")
     reading.add_argument("id", nargs="?", type=int, help="a message, by its number: each thing that happened to it")
     reading.add_argument("--rule", help="the messages that this rule decided")
@@ -583,6 +609,7 @@ def main():
                 "answer": lambda: answer(args),
                 "change": lambda: outbox.change(args.email, args.to, args.cc, args.bcc, words_given()),
                 "drop": lambda: outbox.drop(args.email),
+                "send": lambda: send.send(args.email, words_given()),
                 "to-drafts": lambda: outbox.to_drafts(args.email),
                 "status": status.status,
                 "log": lambda: status.show_log(args.id, args.rule, args.outcome, args.days),

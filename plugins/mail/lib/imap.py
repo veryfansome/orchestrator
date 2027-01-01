@@ -1,6 +1,6 @@
 """Mail over IMAP. Reading leaves no trace: folders are opened read-only, and what is read stays unread. What
-changes a mailbox is `move`, `remove` and `flag`, for the job, for commands and for undo, and `add`, for a draft. This
-is the one module that knows IMAP."""
+changes a mailbox is `move`, `remove` and `flag`, for the job, for commands and for undo, and `add`, for a draft and for
+the copy of what was sent. This is the one module that knows IMAP."""
 import contextlib
 import datetime
 import imaplib
@@ -38,8 +38,7 @@ def connect(account):
     host, _, port = account["host"].partition(":")
     password = store.password(account["address"])
     with in_words(host):
-        context = ssl.create_default_context(cafile=os.environ.get("SSL_CERT_FILE") or "/etc/ssl/cert.pem")
-        server = imaplib.IMAP4_SSL(host, int(port or 993), ssl_context=context, timeout=TIMEOUT)
+        server = imaplib.IMAP4_SSL(host, int(port or 993), ssl_context=verified(), timeout=TIMEOUT)
     try:
         with in_words(host):
             try:
@@ -53,6 +52,11 @@ def connect(account):
     finally:
         with contextlib.suppress(imaplib.IMAP4.error, OSError):
             server.logout()
+
+
+def verified():
+    """TLS with a server whose certificate is verified, for each server that gets a password."""
+    return ssl.create_default_context(cafile=os.environ.get("SSL_CERT_FILE") or "/etc/ssl/cert.pem")
 
 
 def confirming(account):
@@ -249,14 +253,13 @@ class Mailbox:
             behind = isinstance(item, tuple)
         return found
 
-    def flag(self, uid, on):
-        """Set or clear the flag of a message in the folder that is open for writing."""
-        self.ask("change its flag", self.server.uid, "STORE", uid, "+FLAGS.SILENT" if on else "-FLAGS.SILENT",
-                 r"(\Flagged)")
+    def flag(self, uid, on, marks=r"(\Flagged)"):
+        """Set or clear the flag of a message in the folder that is open for writing, or other marks."""
+        self.ask("change its flag", self.server.uid, "STORE", uid, "+FLAGS.SILENT" if on else "-FLAGS.SILENT", marks)
 
-    def add(self, folder, raw):
-        """Put a draft into a folder, as one that was read."""
-        self.ask(f'add a draft to "{folder}"', self.server.append, quoted(folder), r"(\Draft \Seen)", None, raw)
+    def add(self, folder, raw, marks):
+        """Put an email that was written here into a folder, with these marks."""
+        self.ask(f'add it to "{folder}"', self.server.append, quoted(folder), marks, None, raw)
 
     def move(self, uid, item, source, target, spare):
         """Move a message by copy, look and remove. So it's in one of the folders at each moment, and in both

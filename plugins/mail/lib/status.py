@@ -70,7 +70,7 @@ def status():
     for title, found in groups.items():
         show(title, [listed(item, log) for item in reversed(found)])
     show("May belong to someone in your notes", addresses)
-    show("Not sent", not_sent)
+    show("Not sent, or not finished", not_sent)
     calls, cost = store.judging_cost(since)
     if calls:
         print(f"\n{counted(calls, 'answer')} from Claude in {DAYS} days, ${cost:.2f} at list price, trials and looks "

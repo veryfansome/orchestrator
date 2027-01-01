@@ -1,26 +1,39 @@
 #!/usr/bin/env python3
-"""Move one made-up message to a folder and back in a real mailbox, and to the Trash and back, with the code that the
-job and the commands use.
+"""Try the code that the job and the commands use on a real mailbox, with made-up mail.
 
-  plugins/mail/tests/live <account>      an account that is set up, by its name or address
+  plugins/mail/tests/live <account>          move a message to a folder and back, and to the Trash and back
+  plugins/mail/tests/live <account> --send   send an email from the account to itself, and answer it
 
-It puts the message into the inbox with a date of three days ago, which a job that is running leaves alone, and removes
-it at the end, also when something isn't as it should be. It uses a folder of its own and the Trash, and touches no
-other message. Run it once for each provider, before the job is started there.
+The account is one that is set up, by its name or address. The first one puts a message into the inbox with a date of
+three days ago, which a job that is running leaves alone, and removes it at the end, also when something isn't as it
+should be. It uses a folder of its own and the Trash, and touches no other message. Run it once for each provider,
+before the job is started there.
+
+--send looks at what arrives and at what is in Sent, and then moves both emails to the Trash. Meanwhile no mail is
+sorted, and what it writes down is in a temporary folder.
 """
 import argparse
+import contextlib
 import datetime
 import hashlib
+import io
+import os
+import secrets
 import sys
+import tempfile
 import time
 import uuid
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
 import imap
+import letter
+import outbox
+import send
+import single
 import store
 from imap import INBOX
-from message import Message
+from message import Message, ref
 from store import Trouble
 
 FOLDER = "Orchestrator test"
@@ -103,19 +116,113 @@ class Checks:
                 self.mailbox.ask(f"{what} the test's folder", command, imap.quoted(FOLDER))
 
 
+class Sending(Checks):
+    """An email from the account to itself and an answer to it, as `inbox write`, `answer` and `send` make them. They have
+    a long subject with umlauts and an id of 120 characters, which a server could change."""
+
+    def __init__(self, mailbox, account):
+        super().__init__(mailbox)
+        mailbox.can_move()
+        self.sent = mailbox.all_marked("\\sent")
+        if not (self.sent and mailbox.trash):
+            raise Trouble("no folder is marked as Sent, or none as the Trash")
+        self.account, self.began, self.known, self.ids, self.added = account, store.now(), set(), [], []
+        self.word = uuid.uuid4().hex[:12]  # to know them by when the server changes their ids
+        letter.new_id, add = self.new_id, imap.Mailbox.add
+        imap.Mailbox.add = lambda *args: self.added.append(args[1]) or add(*args)
+
+    def new_id(self, address):
+        end = f"@{address.rpartition('@')[2]}>"
+        self.ids.append(f"<{secrets.token_hex(60)[:119 - len(end)]}{end}")
+        return self.ids[-1]
+
+    def there(self, *folders):
+        """The emails of this run in these folders, but for those that were there before the last one was written."""
+        return [found for folder in folders for found in self.mailbox.messages(folder, self.began - imap.DAY)
+                if not found.deleted and (self.word in found.subject or found.message_id in self.ids)
+                and (folder, found.uid) not in self.known]
+
+    def wait(self, where, *folders):
+        """What is there, once there is something, and how long that took."""
+        began, limit = time.monotonic(), store.seconds("ARRIVE", 120)
+        while True:
+            found, took = self.there(*folders), time.monotonic() - began
+            if found or took > limit:
+                print(f"     {'' if found else 'not '}{where} after {took:.1f} s")
+                return found
+            time.sleep(2)
+
+    def send(self, what, command, *args):
+        """Write an email and send it, and look at each copy. Gives the one in the inbox."""
+        self.known = {(one.folder, one.uid) for one in self.there(INBOX, *self.sent)} | self.known
+        self.added.clear()
+        with contextlib.redirect_stdout(io.StringIO()):
+            command(*args)
+        name = outbox.name_of(self.ids[-1])
+        waiting, *_, shown = send.ready(name)
+        wanted, self.lost = letter.read(waiting["raw"], waiting["own"]), True
+        self.check(f"{what} went out", send.send(name, f"{shown}\n") == 0, "see above")
+        filed = self.wait(f"in Sent, where {'the plugin' if self.added else 'the server'} puts it,", *self.sent)
+        came = self.wait("in the inbox", INBOX)
+        self.lost = not came
+        for where, found in (("in Sent", self.there(*self.sent)), ("in the inbox", came)):
+            self.check(f"{what} is {where} once", len(found) == 1, f"{len(found)} times")
+        for one in came + filed:
+            for part, there, expected in (("subject", one.subject, wanted.subject), ("id", one.message_id, wanted.id),
+                                          ("sender", (one.name, one.sender), wanted.sender)):
+                self.check(f"its {part} in {one.folder} is as it was", there == expected, there)
+        if not came:
+            raise Trouble("it isn't in the inbox, so nothing more can be tried")
+        return came[0]
+
+    def run(self):
+        subject = f"A made-up email, moved to the Trash in a moment {self.word}" + ", Grüße aus Köln" * 15
+        first = self.send("the email", outbox.write, [self.account["address"]], [], [], None,
+                          f"Subject: {subject}\n\nThis tests whether an email can be sent. It can be deleted.")
+        answer = self.send("the answer", lambda: outbox.answer(
+            single.fetch(ref(first), True, ""), False, [], [], [], "And this tests an answer. It can be deleted."))
+        self.check("the answer names the email", answer.thread[-1:] == [first.message_id], answer.thread)
+        self.known = set()
+        marked = [one.answered and one.seen for one in self.there(INBOX) if one.key == first.key]
+        self.check("the email is marked as answered and read", marked == [True], marked)
+
+    def clean_up(self):
+        if self.lost:
+            print(f"     One may still arrive. Then it has to be deleted by hand: {self.word} is in its subject")
+        self.known = set()
+        for folder in (INBOX, *self.sent):
+            for found in self.there(folder):
+                self.mailbox.move(found.uid, found, folder, self.mailbox.trash, spare=False)
+            self.check(f"nothing of it is left in {folder}", not self.there(folder), "it's still there")
+
+
+@contextlib.contextmanager
+def apart(account):
+    """Keep the job from sorting mail, and have all that is written down about emails go to a temporary folder."""
+    with store.locked(store.seconds("LOCK", 60)), tempfile.TemporaryDirectory() as folder:
+        store.path = lambda *names: os.path.join(folder, *names)
+        store.save_config({"accounts": [account]})
+        yield
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("account")
-    name = parser.parse_args().account.lower()
+    parser.add_argument("--send", action="store_true")
+    args = parser.parse_args()
+    name = args.account.lower()
     account = next((account for account in store.config()["accounts"]
                     if name in (account["name"].lower(), account["address"].lower())), None)
     if not account:
         parser.error(f"{name} isn't set up")
-    with imap.connect(account) as mailbox:
-        mailbox.allow([FOLDER])
-        if FOLDER in mailbox.folders:
-            raise Trouble(f'there is a folder called "{FOLDER}" already; delete it first')
-        checks = Checks(mailbox)
+    with apart(account) if args.send else contextlib.nullcontext(), imap.connect(account) as mailbox:
+        if args.send:
+            checks = Sending(mailbox, account)
+        else:
+            mailbox.allow([FOLDER])
+            if FOLDER in mailbox.folders:
+                raise Trouble(f'there is a folder called "{FOLDER}" already; delete it first')
+            checks = Checks(mailbox)
         try:
             checks.run()
         except Trouble as e:

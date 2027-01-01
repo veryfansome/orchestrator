@@ -15,7 +15,9 @@ from pathlib import Path
 
 PLUGIN = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(PLUGIN / "lib"), str(PLUGIN / "tests")]
-from fake_imap import ADDRESS, CONFIRMS, PASSWORD, UTC, FakeImap, make_certificate, server_lines
+from fake_imap import (ADDRESS, CONFIRMS, GMAIL, ICLOUD, PASSWORD, UTC, FakeImap, make_certificate,
+                       server_lines)
+from fake_smtp import FakeSmtp
 
 PATH = f"{PLUGIN / 'tests' / 'stand-ins'}:/usr/bin:/bin"
 PDF, PNG = b"%PDF-1.4\nMenu", b"\x89PNG\r\n\x1a\nMenu"  # as much of them as the plugin looks at
@@ -55,7 +57,8 @@ class MailTest(unittest.TestCase):
 
     def environment(self, **more):
         return {"HOME": str(self.home), "PATH": PATH, "SSL_CERT_FILE": str(CERTIFICATE), "TZ": "UTC",
-                "LANG": "en_US.UTF-8", "PYTHONDONTWRITEBYTECODE": "1", **more}
+                "LANG": "en_US.UTF-8", "PYTHONDONTWRITEBYTECODE": "1", "INBOX_SMTP_SECONDS": "1",
+                "INBOX_ANSWER_SECONDS": "1", "INBOX_COPY_SECONDS": "0.3", **more}
 
     def run_command(self, name, *args, text="", **more):
         """`text` goes to stdin. More are environment variables."""
@@ -98,6 +101,32 @@ class MailTest(unittest.TestCase):
         self.write("config.json", json.dumps({"accounts": accounts, "model": "claude-test"}))
         self.keychain(items=self.server.passwords)
         return self.server
+
+    def send_by(self, google=False):
+        """Start a mail server for the first account, with the folders of iCloud, or of Google, whose server puts what it
+        takes into Sent."""
+        self.smtp = FakeSmtp(CERTIFICATE, KEY)
+        self.addCleanup(self.smtp.server_close)
+        self.addCleanup(self.smtp.shutdown)
+        self.smtp.passwords = self.server.passwords
+        self.server.lay_out(GMAIL if google else ICLOUD)
+        if google:
+            self.server.offers += " X-GM-EXT-1"
+            self.smtp.puts_into = [(self.server, "[Gmail]/Sent Mail")]
+        self.set_account(smtp=f"localhost:{self.smtp.port}", sender="Priya Nair")
+
+    def before(self, command, given=None, **event):
+        """What the plugin answers before Claude Code runs a command, or None. `given` has more of the tool's input."""
+        done = self.run_command("inbox", "send", "--hook", text=json.dumps({
+            "hook_event_name": "PreToolUse", "tool_name": "Bash", "permission_mode": "default",
+            "tool_input": {"command": command, **(given or {})}, **event}))
+        self.assertEqual((done.returncode, done.stderr), (0, ""))
+        return json.loads(done.stdout)["hookSpecificOutput"] if done.stdout else None
+
+    def shown(self, id):
+        """What the user is shown before they say yes, which is on stdin of the command afterwards."""
+        command = self.before(f"inbox send {id}")["updatedInput"]["command"]
+        return re.fullmatch(f"inbox send {id} <<'EMAIL'\n(.*)EMAIL", command, re.S)[1]
 
     def set_account(self, **values):
         """Change what config.json has on the first account. None takes something out."""

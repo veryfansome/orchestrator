@@ -49,7 +49,7 @@ def line(item, *more, name="", who=None):
 
 def labelled(label, words):
     """A line above the text of an email."""
-    return f"{label + ':':10}{words}"
+    return f"{label}: {words}"
 
 
 def addressed(label, found, verb=""):

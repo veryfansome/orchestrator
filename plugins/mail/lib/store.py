@@ -60,7 +60,7 @@ def config():
         with open(path("config.json"), encoding="utf-8") as f:
             found = json.load(f)
         accounts = found.setdefault("accounts", [])
-        servers = [account["confirms"] for account in accounts if "confirms" in account]
+        servers = [account[key] for account in accounts for key in ("confirms", "smtp") if key in account]
         fine = isinstance(found.setdefault("model", MODEL), str) and all(
             isinstance(account[key], str) for account in accounts for key in ("name", "address", "host")) and all(
             isinstance(name, str) and name.strip() for name in servers) and all(
@@ -101,6 +101,16 @@ def replace(name, text):
     with private_file(name + ".tmp", os.O_TRUNC) as f:
         f.write(text)
     os.replace(path(name + ".tmp"), path(name))
+
+
+def add_line(name, line):
+    """Add a line of JSON to a file."""
+    make_folder()
+    with os.fdopen(os.open(path(name), os.O_RDWR | os.O_APPEND | os.O_CREAT, 0o600), "ab+") as f:
+        size = f.seek(0, os.SEEK_END)
+        f.seek(max(size - 1, 0))
+        torn = f.read(1) not in (b"", b"\n")  # or this line would be lost with the one that was cut off
+        f.write(b"\n" * torn + json.dumps(line).encode() + b"\n")
 
 
 def save_config(config):
