@@ -6,9 +6,10 @@ import subprocess
 import sys
 import time
 
+from fake_imap import GMAIL, ICLOUD
 from home import PASSWORD, ago, email, group
 import senders
-from imap import INBOX, JUNK, TRASH
+from imap import ARCHIVED, INBOX, JUNK, TRASH
 from test_run import SALE, TICKETS, RunTest
 
 SEEN, FLAGGED, ANSWERED, DELETED = "\\Seen", "\\Flagged", "\\Answered", "\\Deleted"
@@ -251,13 +252,100 @@ class FoldersTest(SendersTest):
                     f"1 email on 1 day, {self.day(1)}", 'the rest: 1 in "Spam"']})
 
     def test_a_view_of_all_mail(self):
-        """What was archived is there alone, so the count would miss what the user kept."""
-        self.server.folders["All Mail"], self.server.marks["All Mail"] = [], "\\All"
-        self.add("Hello")
-        output = self.senders(exit=1)
-        self.assertIn("you: mail that was archived there can't be counted yet. So there is no new count of it.\n"
-                      'There is no count to go by. "you": it wasn\'t counted yet.\n', output)
-        self.assertEqual(self.commands("SEARCH"), [])
+        """As on Gmail: each folder is a label, and the view has all but the Trash and Junk."""
+        view, sent, drafts, trash = "[Gmail]/All Mail", "[Gmail]/Sent Mail", "[Gmail]/Drafts", "[Gmail]/Trash"
+        self.server.lay_out({**GMAIL, drafts: "\\Drafts", "School": ""})
+        expected = {}
+
+        def came(who, subject, folders, *said, sender=None, hours=2):
+            if said:
+                expected[f"{who}@example.com"] = list(said)
+            for folder in folders:
+                self.server.add(email(subject, sender or f"{who}@example.com"), folder, ago(hours))
+
+        came("in-the-inbox", "Lunch", ["INBOX", view], IN_INBOX)
+        came("filtered", "Winter sale", ["INBOX", view], FILED)
+        came("filtered-and-archived", "Winter sale", ["INBOX", view], "by hand: 1 archived")
+        came("archived-later", "Lunch", ["INBOX", view], "by hand: 1 archived")
+        self.apply()
+        for who, folder in (("filtered-and-archived", "Filtered"), ("archived-later", "INBOX")):
+            self.server.folders[folder] = [copy for copy in self.server.folders[folder]
+                                           if f"From: {who}@".encode() not in copy["raw"]]
+        came("archived", "Lunch", [view], "the rest: 1 archived")
+        came("with-a-label", "Lunch", ["School", view], 'the rest: 1 in "School"')
+        came("thrown-away", "Lunch", [trash], THROWN_AWAY)
+        came("in-junk", "Lunch", ["[Gmail]/Spam"], IN_JUNK)
+        # What the user wrote is in the view too, and has the label of its conversation.
+        for hours, who in ((3, "you"), (10, "other-address")):
+            came(who, "Re: Lunch", [sent, view], hours=hours)
+            came(who, "Re: Lunch", [sent, view, "School"], hours=hours + 1)
+            came(who, "Not yet", [drafts, view], hours=hours + 2)
+        came("you", "Re: Lunch", [trash], hours=6)  # deleted with its conversation, which takes it out of the others
+        came("you", "Re: Lunch", [view], hours=7)  # as when Gmail doesn't show the folder of sent mail
+        came("during-the-count", "Lunch", [view], hours=-0.1)
+        self.assertEqual(self.became("@example.com"), expected)
+        self.assertEqual(len(self.kept()["rows"]), len(expected))
+
+    def test_who_is_worth_a_look_with_a_view_of_all_mail(self):
+        view, trash = "[Gmail]/All Mail", "[Gmail]/Trash"
+        self.server.lay_out(GMAIL)
+        for who, folders in (("kept", (view, view, view, trash, trash)), ("thrown-away", (view, trash, trash)),
+                             ("unread", ("INBOX", "INBOX", "INBOX"))):
+            for number, folder in enumerate(folders):
+                for place in {folder, *[view] * (folder != trash)}:
+                    self.server.add(email(f"Letter {number}", f"{who}@example.com"), place, ago(2 + number))
+        self.assertEqual(re.findall(r"^(\w.*) \(\d+\)$|<(.*?)>: (.*?),", self.senders(), re.M), [
+            (THROWN, "", ""), ("", "thrown-away@example.com", "2 of 3 in the Trash now"),
+            (UNREAD, "", ""), ("", "unread@example.com", "3 of 3 unread in the inbox")])
+
+    def test_gmail_without_its_view_of_all_mail(self):
+        """Its settings can hide that, and then the count would miss what the user kept."""
+        self.server.lay_out({folder: mark for folder, mark in GMAIL.items() if mark != "\\All"})
+        self.server.offers += " X-GM-EXT-1"
+        self.add("Lunch", folder="[Gmail]/Trash")
+        self.assertIn('you: Gmail doesn\'t show "All Mail" here, which has what was archived. Its settings have "Show '
+                      'in IMAP" for that, under "Labels". So there is no new count of it.\n', self.senders(exit=1))
+        self.server.lay_out(GMAIL)
+        self.add("Lunch", folder="[Gmail]/Trash")
+        self.assertEqual(self.became("priya@example.org"), {"priya@example.org": [THROWN_AWAY]})
+
+    def test_sent_mail_that_cannot_be_read(self):
+        self.server.lay_out(ICLOUD)
+        self.add("Lunch")
+        self.server.happens["EXAMINE"] = lambda args: "NO not now" if "Sent" in args else None
+        output = self.senders("priya@example.org")
+        self.assertIn('you: the server didn\'t open "Sent Messages" (not now). So answers can be missing in the '
+                      'count.\n', output)
+        self.assertIn(IN_INBOX, output)
+
+    def test_answers(self):
+        """The mark for them is missing when they were written on a website such as Gmail's."""
+        reply_to = "Reply-To: Help <help@example.net>\r\n"
+        cases = {  # who wrote, with which lines, whom the user wrote to then, with which lines, and where that is
+            "answered": ("", "To: Answered <answered@example.com>", "References: <0@example.com> <{}>", "\\Sent"),
+            "to-all": ("", "To: dana@example.org\r\nCc: to-all@example.com", "In-Reply-To: <{}>", "\\Sent"),
+            "elsewhere": (reply_to, "To: help@example.net", "In-Reply-To: <{}>", "\\Sent"),
+            "deleted-later": ("", "To: deleted-later@example.com", "In-Reply-To: <{}>", "\\Trash"),
+            "earlier-in-it": ("", "To: earlier-in-it@example.com", "References: <{}> <0@example.com>", "\\Sent"),
+            "forwarded": (reply_to, "To: dana@example.org", "References: <{}>", "\\Sent"),
+            "written-to": ("", "To: written-to@example.com", "In-Reply-To: nothing", "\\Sent"),
+            "not-sent": ("", "To: not-sent@example.com", "In-Reply-To: <{}>", "\\Drafts"),
+            "ignored": ("", "", "", "")}
+        for layout in ({**ICLOUD, "Drafts": ""}, {**GMAIL, "[Gmail]/Drafts": "\\Drafts"}):
+            with self.subTest(layout):
+                self.server.lay_out(layout)
+                folders = {"\\Drafts": "Drafts", **{mark: folder for folder, mark in layout.items()}}
+                for who, (more, to, refers, mark) in cases.items():
+                    id = f"{who}-1@example.com"
+                    self.add("Lunch", sender=f"{who}@example.com", more=f"Message-ID: <{id}>\r\n{more}")
+                    raw = (f"From: You@example.com\r\n{to}\r\nMessage-ID: <{who}-2@example.com>\r\n"
+                           f"{refers.format(id)}\r\nSubject: Re: Lunch\r\n\r\nYes.\r\n")
+                    for one in {mark, mark if mark == "\\Trash" else "\\All"} & folders.keys() if mark else ():
+                        self.server.add(raw.encode(), folders[one])
+                (self.store / "senders.json").unlink(missing_ok=True)
+                self.assertEqual(self.became("@example.com"), {f"{who}@example.com": [IN_INBOX] for who in cases} | {
+                    f"{who}@example.com": [IN_INBOX, "of these 1: 1 answered"]
+                    for who in ("answered", "to-all", "elsewhere", "deleted-later")})
 
     def test_no_folder_is_marked_as_the_trash(self):
         self.server.marks = {}
@@ -308,14 +396,14 @@ class WordsTest(SendersTest):
             self.rows(1, TRASH, 2, **filed), self.rows(1, "Filtered", 9, **filed),
             self.rows(1, "Filtered", 9, **filed, read=True), self.rows(1, "Filtered", 9, **filed, read=False),
             self.rows(1, INBOX, 9, read=True, answered=True), self.rows(1, INBOX, 9, read=False, flagged=True),
-            self.rows(2, JUNK, 9)), [
-            "18 emails, Junk included, on 11 days, 2026-12-30 to 2027-01-09",
-            "by hand: 9 in the Trash now, 1 put back into the inbox",
+            self.rows(2, JUNK, 9), self.rows(1, ARCHIVED, 9, by_hand=True), self.rows(2, ARCHIVED, 9)), [
+            "21 emails, Junk included, on 11 days, 2026-12-30 to 2027-01-09",
+            "by hand: 9 in the Trash now, 1 put back into the inbox, 1 archived",
             'by rules: 4 to "Filtered" by [Marketing] (Claude judged), 1 of them in the Trash now; '
             "of 2 filed as they came, 1 was read",
-            "the rest: 2 in the inbox, 1 of them unread",
+            "the rest: 2 in the inbox, 1 of them unread, 2 archived",
             "in Junk, where the mail server puts what it takes for junk: 2",
-            "of these 18: 1 answered, 1 flagged by hand"])
+            "of these 21: 1 answered, 1 flagged by hand"])
 
     def test_one_email_and_one_day(self):
         self.assertEqual(self.said_of(self.rows(1, INBOX, read=True)),

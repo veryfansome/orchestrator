@@ -1,7 +1,7 @@
 {
   "name": "mail",
   "description": "One set of rules for the email of all your accounts, from plain matches to policies in ordinary words that Claude judges: try them on recent mail, then have them applied to new mail in the background",
-  "version": "0.11.0",
+  "version": "0.12.0",
   "author": {
     "name": "veryfansome"
   },

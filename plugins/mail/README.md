@@ -380,7 +380,9 @@ inbox senders                                   # the senders that are worth a l
 - **It counts 90 days, at most once in 24 hours.** The line that begins with `Counted` says when, and what was done since isn't in it. To have it counted again, delete `senders.json`.
 - **What is in Junk is counted, and not as your doing,** since your mail server puts nearly all of it there.
 - **Whether you read filed mail is known only when it was filed within an hour.** Before that, you can have read it in the inbox.
-- **It doesn't work for Gmail yet,** or for another account whose server has a view of all mail.
+- **"Archived" is what is in Gmail's "All Mail" and nowhere else.** If Gmail's settings hide that folder from other programs, the account can't be counted.
+- **An email counts as answered** when it's marked as that, or when there is an answer of yours to it.
+- **What you wrote isn't counted,** such as sent mail, drafts and what you sent to yourself.
 - **It decides nothing.** No rule goes by it, and nobody checks whether an address is real.
 
 ### New addresses of people you know

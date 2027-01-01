@@ -18,7 +18,7 @@ from store import Trouble
 FILE = "mail.json"
 VALUES = ("account", "folder", "uid", "size", "key", "flagged", "answered", "deleted", "seen", "sender", "name",
           "subject", "list_id", "to", "direct", "text", "attachments", "cut", "opened", "trouble", "confirms",
-          "confirmed", "wrote", "message_id", "thread")
+          "confirmed", "wrote", "message_id", "thread", "reply_to")
 
 
 class Mail:
