@@ -215,6 +215,17 @@ class NameTest(OutboxTest):
         self.assertEqual(self.people(output)["From"], ["you@example.com  (you)"])
         self.assertNotIn("sender", self.account())
 
+    def test_it_says_that_there_is_no_name(self):
+        """Also after a change of the recipients, and not when the user wants none."""
+        said = ("Your name isn't in it, since no email that you sent from you@example.com lately has one. It can be set as "
+                "sender in config.json")
+        id, output = self.write("--to", "dana@example.org")
+        self.assertEqual(self.remarks(output), [said])
+        for args, text in (((), "Another text."), (("--bcc", "dana@example.org", "--to", "you@example.com"), "")):
+            self.assertEqual(self.remarks(self.inbox("change", id, *args, text=text)), [said])
+        self.set_account(sender="")
+        self.assertEqual(self.remarks(self.write("--to", "dana@example.org")[1]), [])
+
     def test_without_a_server(self):
         self.server.passwords.clear()
         self.assertRegex(self.inbox("write", "--to", "dana@example.org", text="Subject: x\n\nHi.", exit=1),

@@ -37,7 +37,7 @@ TEXT
 
 ## Show it, and change it
 
-Show the user the whole email as the command printed it, with what stands under "Look at this", and stop. Offer to put it into their Drafts folder.
+Show the user the whole email as the command printed it, with what stands under "Look at this", and stop. Offer to put it into their Drafts folder. When their name isn't in it, offer to write it into `~/.orchestrator/mail/config.json` as `"sender"` of that account, and then write the email anew.
 
 `inbox status` lists the emails that wait, with their names, also those from earlier conversations. Another wording goes in with `inbox change <email>` and the whole new text, and other people with `--to`, `--cc` and `--bcc`. Each of these takes the place of everyone in that line, so to add someone, name the others too. `--cc` without an address empties it. The quote below an answer stays. Use `inbox drop <email>` for one that they no longer want or that another has replaced.
 

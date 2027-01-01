@@ -11,6 +11,7 @@ import email.utils
 import re
 import secrets
 import typing
+import uuid
 
 from message import ADDRESS, ID, decoded, header_lines, in_line, people, visible, whole
 from words import addressed, clock, counted, labelled
@@ -95,9 +96,13 @@ def read(raw, own):
 
 def complete(raw, bcc, date):
     """The email as it goes into the folder for drafts, with the line that has the hidden recipients, or the mail app
-    would send it without them."""
+    would send it without them.
+
+    By the two `X-` lines, Apple's Mail takes it for a draft of its own. Without them, it leaves the old draft in the
+    folder when someone changes and sends it in one go, and that can be sent again (tried with Mail 16)."""
     hidden = "Bcc: " + ",\r\n ".join(bcc) + "\r\n" if bcc else ""
-    return f"Date: {email.utils.format_datetime(date)}\r\n{hidden}{raw}".encode("latin-1")
+    return (f"Date: {email.utils.format_datetime(date)}\r\n{hidden}X-Uniform-Type-Identifier: com.apple.mail-draft\r\n"
+            f"X-Universally-Unique-Identifier: {str(uuid.uuid4()).upper()}\r\n{raw}").encode("latin-1")
 
 
 def too_long(data):
