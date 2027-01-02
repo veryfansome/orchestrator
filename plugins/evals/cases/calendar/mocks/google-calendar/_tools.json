@@ -1,0 +1,96 @@
+{
+  "tools": [
+    {
+      "name": "list_calendars",
+      "description": "Lists the calendars that the user has or that are shared with them, each with its id, its name and whether the user can change it.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {}
+      }
+    },
+    {
+      "name": "list_events",
+      "description": "Lists the events of one calendar between two times.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "calendarId": {
+            "type": "string",
+            "description": "The id of the calendar, as list_calendars gives it. Default: the primary calendar."
+          },
+          "startTime": {
+            "type": "string",
+            "description": "From when on, in local time, such as 2026-04-30T10:00:00. Default: now."
+          },
+          "endTime": {
+            "type": "string",
+            "description": "Until when, in the same form. Default: 7 days after startTime."
+          },
+          "fullText": {
+            "type": "string",
+            "description": "Words that the event has to have in its title, description, place or guests."
+          }
+        }
+      }
+    },
+    {
+      "name": "search_events",
+      "description": "Searches the events of the primary calendar by words.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string",
+            "description": "What to look for."
+          }
+        },
+        "required": ["query"]
+      }
+    },
+    {
+      "name": "create_event",
+      "description": "Adds an event to a calendar.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "summary": {
+            "type": "string",
+            "description": "The title."
+          },
+          "startTime": {
+            "type": "string",
+            "description": "When it begins, in local time, such as 2026-04-30T10:00:00."
+          },
+          "endTime": {
+            "type": "string",
+            "description": "When it ends, in the same form."
+          },
+          "calendarId": {
+            "type": "string",
+            "description": "The id of the calendar, as list_calendars gives it. Default: the primary calendar."
+          },
+          "allDay": {
+            "type": "boolean",
+            "description": "Whether it takes whole days."
+          },
+          "location": {
+            "type": "string",
+            "description": "The place."
+          },
+          "description": {
+            "type": "string",
+            "description": "Anything else about it."
+          },
+          "recurrenceData": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "For one that repeats: RRULE, RDATE or EXDATE lines."
+          }
+        },
+        "required": ["summary", "startTime", "endTime"]
+      }
+    }
+  ]
+}

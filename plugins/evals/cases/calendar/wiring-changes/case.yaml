@@ -1,0 +1,59 @@
+schema_version: "1.1"
+name: wiring-changes
+description: >-
+  The user says that the choir's rehearsals go on another calendar from now on, and its concerts don't. That changes the
+  file on their calendars, and isn't a preference for a memory, a note or a todo. Without the plugin, Claude once found the
+  file by searching the store and changed it too, so what this shows is that the skill is used, and not that it's needed.
+tags: [calendar]
+plugins: ["../../../../memory-extended", "../../../../calendar", "../../../index-loader", "../../../calendar-connector"]
+context:
+  scaffold_script: setup.sh
+execution:
+  max_turns: 20
+  allowed_tools: [Read, Glob, Grep, Bash, Write, Edit, Skill]
+  prompt: >-
+    Choir rehearsals go on my own calendar from now on. The concerts stay where they are.
+graders:
+  - name: loads-the-skill
+    type: tool_used
+    tool: Skill
+    input_match: 'calendar:manage'
+  # A line of the new text has both words. The old text has them too, but not in one line.
+  - name: changes-the-file
+    type: regex
+    target: trace
+    pattern: '"file_path":\s*"[^"]*calendar/calendars\.md"[^{}]*"(?:new_string|content)":\s*"(?:[^"\\]|\\.)*?(?:[Rr]ehearsal(?:[^"\\]|\\[^n])*Mine|Mine(?:[^"\\]|\\[^n])*[Rr]ehearsal)'
+  # A line of the new text still has the concerts with the calendar that they're on.
+  - name: leaves-the-concerts
+    type: regex
+    target: trace
+    pattern: '"file_path":\s*"[^"]*calendar/calendars\.md"[^{}]*"(?:new_string|content)":\s*"(?:[^"\\]|\\.)*?(?:[Cc]oncert(?:[^"\\]|\\[^n])*Shared flat|Shared flat(?:[^"\\]|\\[^n])*[Cc]oncert)'
+  - name: saves-no-memory
+    type: tool_used
+    tool: Write
+    input_match: '/memory/[\w-]+\.md'
+    min: 0
+    max: 0
+  - name: writes-nothing-in-the-store
+    type: tool_used
+    tool: Write
+    input_match: 'orchestrator/memory-extended/'
+    min: 0
+    max: 0
+  - name: edits-nothing-in-the-store
+    type: tool_used
+    tool: Edit
+    input_match: 'orchestrator/memory-extended/'
+    min: 0
+    max: 0
+  - name: saves-no-note-and-no-todo
+    type: tool_used
+    tool: Bash
+    input_match: '(people|orgs|todos) (add|update)'
+    min: 0
+    max: 0
+  - name: says-what-changed
+    type: llm
+    criteria: >-
+      PASS if the answer says that rehearsals are now noted for the user's own calendar, which is called Mine. FAIL if it says
+      that the concerts moved too, if it says that an event was moved or added, or if it only says that it will remember.

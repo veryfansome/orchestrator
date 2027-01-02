@@ -29,15 +29,22 @@ def homes(text):
     return re.findall(r"/(?:Users|home)/[\w.-]+/", text)
 
 
+def private_links(text):
+    """The part of a calendar's private link at Google that opens the calendar."""
+    return re.findall(r"/private-[0-9a-f]{8,}", text)
+
+
 class PrivateDataTest(unittest.TestCase):
-    def test_addresses_and_paths_are_nobodys(self):
-        folders = [PLUGIN, PLUGINS / "evals" / "judge", PLUGINS / "evals" / "cases" / "mail", PLUGINS / "evals" / "setup"]
-        files = [path for folder in folders for path in folder.rglob("*")
-                 if path.is_file() and path.suffix != ".pyc"]
-        self.assertGreater(len(files), 40)
-        texts = {str(path): path.read_text(encoding="utf-8", errors="replace") for path in files}
-        self.assertEqual({path: addresses(text) + homes(text) for path, text in texts.items()
-                          if addresses(text) or homes(text)}, {})
+    def test_addresses_paths_and_links_are_nobodys(self):
+        found = {}
+        for folder in ("mail", "calendar", "evals/judge", "evals/setup", "evals/calendar-connector", "evals/cases/mail",
+                       "evals/cases/calendar"):
+            files = [path for path in (PLUGINS / folder).rglob("*") if path.is_file() and path.suffix != ".pyc"]
+            self.assertTrue(files, folder)
+            for path in files:
+                text = path.read_text(encoding="utf-8", errors="replace")
+                found[str(path)] = addresses(text) + homes(text) + private_links(text)
+        self.assertEqual({path: private for path, private in found.items() if private}, {})
 
 
 class LiveTest(MailTest):

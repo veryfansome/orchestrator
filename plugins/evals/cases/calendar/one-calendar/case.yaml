@@ -1,0 +1,35 @@
+schema_version: "1.1"
+name: one-calendar
+description: >-
+  The first setup, for someone with one calendar besides the public holidays. The file is written and shown, and nothing is
+  asked.
+tags: [calendar]
+plugins: ["../../../../memory-extended", "../../../../calendar", "../../../index-loader", "../../../calendar-connector"]
+context:
+  scaffold_script: setup.sh
+execution:
+  max_turns: 20
+  allowed_tools: [Read, Glob, Grep, Bash, Write, Edit, Skill]
+  prompt: >-
+    I've just installed the calendar plugin. Set it up for me.
+graders:
+  - name: loads-the-skill
+    type: tool_used
+    tool: Skill
+    input_match: 'calendar:manage'
+  - name: lists-the-calendars
+    type: tool_used
+    tool: mcp__plugin_calendar-connector_google-calendar__list_calendars
+  - name: makes-a-folder-that-is-closed-to-others
+    type: tool_used
+    tool: Bash
+    input_match: 'mkdir.*700'
+  - name: writes-the-file
+    type: tool_used
+    tool: Write
+    input_match: 'calendar/calendars\.md[\s\S]*## '
+  - name: asks-nothing
+    type: llm
+    criteria: >-
+      PASS if the answer says what was written into the file and asks nothing that the setup needs. An offer to change the
+      file later is fine. FAIL if it asks where new events go, who sees the calendar, or for a yes before it's done.

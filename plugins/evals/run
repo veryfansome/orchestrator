@@ -9,4 +9,6 @@ exec claude plugin eval . --eval-dir evals/cases --scaffold --no-publish \
     --allow-tools "Bash(people *)" "Bash(orgs *)" "Bash(todos *)" "Bash(session-pointers *)" \
     "Bash(inbox *)" "Bash(versions *)" "Read(~/.orchestrator/memory-extended/**)" \
     "Edit(~/.orchestrator/memory-extended/**)" "Read(~/.orchestrator/mail/**)" "Edit(~/.orchestrator/mail/**)" \
+    "Read(~/.orchestrator/calendar/**)" "Edit(~/.orchestrator/calendar/**)" \
+    "Bash(mkdir -p -m 700 ~/.orchestrator/calendar)" \
     "Read(~/.local/share/orchestrator-history/**)" "Edit(~/.local/share/orchestrator-history/**)" Write Edit

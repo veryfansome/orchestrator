@@ -1,6 +1,6 @@
 # history
 
-The plugins of this repo keep what you have built up in plain files under `~/.orchestrator/`: notes on people, todos, shared memories, mail rules. They're private, so they're in no repo, and each exists once. This plugin keeps earlier versions of them. When one is deleted, overwritten or badly edited, by you, by Claude or by a script, it can be put back as it was.
+The plugins of this repo keep what you have built up in plain files under `~/.orchestrator/`: notes on people, todos, shared memories, mail rules, how your calendars are wired. They're private, so they're in no repo, and each exists once. This plugin keeps earlier versions of them. When one is deleted, overwritten or badly edited, by you, by Claude or by a script, it can be put back as it was.
 
 You don't have to think of it beforehand. Each session of Claude Code saves what changed when it starts, with each message, and after each step of Claude's work. When saving fails, or many files are gone at once, the session tells you.
 

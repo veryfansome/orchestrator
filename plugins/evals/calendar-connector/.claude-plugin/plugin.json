@@ -1,0 +1,10 @@
+{
+  "name": "calendar-connector",
+  "version": "0.0.1",
+  "description": "Only for the eval runs, which have no connectors: stands in for the one for Google Calendar. Its server never starts, and the runner answers its tools from evals/cases/calendar/mocks/",
+  "mcpServers": {
+    "google-calendar": {
+      "command": "false"
+    }
+  }
+}
