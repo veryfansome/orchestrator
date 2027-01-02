@@ -72,8 +72,8 @@ def size(number):
 
 
 def sizes(files):
-    """The names of files with their sizes. An email that is attached to another has none."""
-    return ", ".join(name if number is None else f"{name} ({size(number)})" for name, number in files)
+    """The names of files with their sizes."""
+    return ", ".join(f"{name} ({size(number)})" for name, number in files)
 
 
 def marks(message):

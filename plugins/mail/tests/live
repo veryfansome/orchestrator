@@ -2,7 +2,8 @@
 """Try the code that the job and the commands use on a real mailbox, with made-up mail.
 
   plugins/mail/tests/live <account>          move a message to a folder and back, and to the Trash and back
-  plugins/mail/tests/live <account> --send   send an email from the account to itself, and answer it
+  plugins/mail/tests/live <account> --send   send an email from the account to itself, answer it, and forward one with a
+                                             picture and files
   plugins/mail/tests/live <account> --drafts
                                              take a draft out of the Drafts folder, put it back, and take it out again
 
@@ -11,9 +12,10 @@ three days ago, which a job that is running leaves alone, and removes it at the 
 should be. It uses a folder of its own and the Trash, and touches no other message. Run it once for each provider,
 before the job is started there.
 
---send looks at what arrives and at what is in Sent, and then moves both emails to the Trash. --drafts puts a made-up
-draft with a picture and a file into the Drafts folder, sends nothing, and removes its drafts at the end. Meanwhile no
-mail is sorted, and what either of them writes down is in a temporary folder.
+--send puts the made-up email that it forwards into the inbox. It looks at what arrives and at what is in Sent, and then
+moves all of these to the Trash. --drafts puts a made-up draft with a picture and a file into the Drafts folder, sends
+nothing, and removes its drafts at the end. Meanwhile no mail is sorted, and what either of them writes down is in a
+temporary folder.
 """
 import argparse
 import contextlib
@@ -39,7 +41,7 @@ import send
 import single
 import store
 from imap import INBOX
-from message import Message, parts, ref
+from message import Message, decoded, parts, ref
 from store import Trouble
 
 FOLDER = "Orchestrator test"
@@ -133,8 +135,9 @@ class Checks:
 
 
 class Sending(Checks):
-    """An email from the account to itself and an answer to it, as `inbox write`, `answer` and `send` make them. They have
-    a long subject with umlauts and an id of 120 characters, which a server could change."""
+    """An email from the account to itself, an answer to it, and a forward of one that someone else could have sent, as
+    `inbox write`, `answer`, `forward` and `send` make them. The first two have a long subject with umlauts, and each has
+    an id of 120 characters, which a server could change."""
 
     def __init__(self, mailbox, account):
         super().__init__(mailbox)
@@ -182,15 +185,50 @@ class Sending(Checks):
         return came[0]
 
     def run(self):
+        address = self.account["address"]
         subject = f"A made-up email, moved to the Trash in a moment {self.word}" + ", Grüße aus Köln" * 15
-        first = self.send("the email", outbox.write, [self.account["address"]], [], [], None,
+        first = self.send("the email", outbox.write, [address], [], [], None, [],
                           f"Subject: {subject}\n\nThis tests whether an email can be sent. It can be deleted.")
         answer = self.send("the answer", lambda: outbox.answer(
-            single.fetch(ref(first), True, ""), False, [], [], [], "And this tests an answer. It can be deleted."))
+            single.fetch(ref(first), True, ""), False, [], [], [], [], "And this tests an answer. It can be deleted."))
         self.check("the answer names the email", answer.thread[-1:] == [first.message_id], answer.thread)
         self.known = set()
         marked = [one.answered and one.seen for one in self.there(INBOX) if one.key == first.key]
         self.check("the email is marked as answered and read", marked == [True], marked)
+        self.forward(address)
+
+    def forward(self, address):
+        """An invitation with a picture and a file goes on to the account itself, with a file from this Mac."""
+        self.known = {(one.folder, one.uid) for one in self.there(INBOX)}
+        self.mailbox.add(INBOX, layouts.mail(
+            f"From: Orchestrator test <test@orchestrator.example>\nTo: {address}\nSubject: A made-up invitation, moved "
+            f"to the Trash in a moment {self.word}\nMessage-ID: <{uuid.uuid4().hex}@orchestrator.example>\n"
+            "MIME-Version: 1.0\n")
+            + layouts.INVITATION, None)
+        original = next(iter(self.wait("in the inbox", INBOX)), None)
+        if not original:
+            self.lost = True
+            raise Trouble("it was put into the inbox and can't be found there")
+        data = bytes(range(256)) * 20
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "Grüße.pdf")
+            Path(path).write_bytes(data)
+            forward = self.send("the forward", lambda: outbox.forward(
+                single.fetch(ref(original), True, "", entire=True), [address], [], [], None, True, [path],
+                "This tests a forward. It can be deleted."))
+        (_, raw), = self.mailbox.texts(INBOX, [forward.uid])
+        _, (_, _, page), picture, _, pdf = contents(layouts.INVITATION)
+        _, (_, _, arrived), *files = contents(raw)
+        front, _, behind = page.partition(b"<p>")
+        self.check("the formatted text is as it was, behind the words", arrived.startswith(front + b"<div")
+                   and arrived.endswith(b"</div><p>" + behind) and b"This tests a forward." in arrived, arrived)
+        self.check("its picture and its file are as they were, without the calendar entry",
+                   files[:-1] == [picture, pdf], [found[:2] for found in files])
+        self.check("the file from this Mac is as it was", files[-1:] == [("application/pdf", "Grüße.pdf", data)],
+                   [found[:2] for found in files])
+        self.known = set()
+        marked = [one.answered for one in self.there(INBOX) if one.key == original.key]
+        self.check("what was forwarded isn't marked as answered", marked == [False], marked)
 
     def clean_up(self):
         if self.lost:
@@ -200,6 +238,15 @@ class Sending(Checks):
             for found in self.there(folder):
                 self.mailbox.move(found.uid, found, folder, self.mailbox.trash, spare=False)
             self.check(f"nothing of it is left in {folder}", not self.there(folder), "it's still there")
+
+
+def contents(data):
+    """(what it is, its name, what is in it) of each part of an email. In a text, a server can change the line ends."""
+    def inside(part):
+        found = part.get_payload(decode=True)
+        return found.replace(b"\r\n", b"\n").strip() if part.get_content_maintype() == "text" else found
+    return [(part.get_content_type(), part.get_filename() and decoded(part.get_filename()), inside(part))
+            for part in parts(email.message_from_bytes(data))]
 
 
 class Drafts(Checks):

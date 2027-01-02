@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Apply your mail rules, to new mail and to mail that is there, deal with single messages, see and undo what was done,
-and try changes on recent mail. And read, write, answer and send email.
+and try changes on recent mail. And read, write, answer, forward and send email.
 
   inbox check [<address>...]                     sign in to the accounts, ask the judge, read the rules
   inbox try [<draft>] [--days <n>]               what the rules would do to recent mail
@@ -13,15 +13,18 @@ and try changes on recent mail. And read, write, answer and send email.
   inbox flag <message>... [--off]                set the flag of messages, or take it off
   inbox read <message> [--whole] [--anyway]      print an email, after Claude has looked whether it tries to give
                                                  orders to an AI
-  inbox write --to <address>... [--cc <address>...] [--bcc <address>...] [--from <account>]
+  inbox write --to <address>... [--cc <address>...] [--bcc <address>...] [--from <account>] [--attach <file>...]
                                                  write an email. Its `Subject: ...`, an empty line and its text come on
                                                  stdin
-  inbox answer <message> [--all] [--to <address>...] [--cc <address>...] [--bcc <address>...] [--anyway]
-                                                 answer an email, with the text on stdin
+  inbox answer <message> [--all] [--to <address>...] [--cc <address>...] [--bcc <address>...] [--attach <file>...]
+               [--anyway]                        answer an email, with the text on stdin
+  inbox forward <message> --to <address>... [--cc <address>...] [--bcc <address>...] [--from <account>] [--no-files]
+                [--attach <file>...] [--anyway]  forward an email with its formatting, its pictures and its files, below
+                                                 what comes on stdin, if anything
   inbox read <email>                             print an email that waits
-  inbox change <email> [--to <address>...] [--cc [<address>...]] [--bcc [<address>...]]
-                                                 put other recipients into it, or the text or the changed words that
-                                                 come on stdin
+  inbox change <email> [--to <address>...] [--cc [<address>...]] [--bcc [<address>...]] [--attach [<file>...]]
+                                                 put other recipients or other files from your Mac into it, or the text
+                                                 or the changed words that come on stdin
   inbox send <email>                             send it, once you have said yes to it in Claude Code; with --hook,
                                                  that question, as Claude Code's hooks want it
   inbox to-drafts <email>                        put it into your Drafts folder
@@ -513,7 +516,14 @@ def all_the_same():
 
 def answer(args):
     text = outbox.text_of_answer(words_given())
-    outbox.answer(single.fetch(args.message, args.anyway, all_the_same()), args.all, args.to, args.cc, args.bcc, text)
+    outbox.answer(single.fetch(args.message, args.anyway, all_the_same()), args.all, args.to, args.cc, args.bcc,
+                  args.attach, text)
+
+
+def forward(args):
+    typed = words_given()
+    found = single.fetch(args.message, args.anyway, all_the_same(), entire=True)
+    outbox.forward(found, args.to, args.cc, args.bcc, args.sender, args.files, args.attach, typed)
 
 
 def main():
@@ -556,29 +566,39 @@ def main():
     answering = commands.add_parser("answer", allow_abbrev=False, help="answer an email, with the text on stdin")
     answering.add_argument("message", type=a_message, help="its number or name")
     answering.add_argument("--all", action="store_true", help="answer everyone who got it")
+    forwarding = commands.add_parser("forward", allow_abbrev=False, help="forward an email as it is, with its files, "
+                                     "below what comes on stdin, if anything")
+    forwarding.add_argument("message", type=a_message, help="its number or name")
+    forwarding.add_argument("--no-files", dest="files", action="store_false", help="without its files; the pictures in "
+                            "its text stay")
+    forwarding.add_argument("--from", dest="sender", metavar="account", help="in place of the one that it came to")
     taking = commands.add_parser("from-drafts", allow_abbrev=False, help="take a draft out of your Drafts folder, as "
                                  "an email that waits, and put it into the Trash")
     taking.add_argument("draft", type=a_message, metavar="message",
                         help="its number or name, as inbox find --drafts has it")
     taking.add_argument("--days", type=days_of_a_mailbox, default=30,
                         help="how far back to look for the email that it answers (30)")
-    for one in (printing, answering, taking):
+    for one in (printing, answering, forwarding, taking):
         one.add_argument("--anyway", action="store_true", help="without the look whether it tries to give orders to an "
                          "AI, for when the user wants that")
-    changing = commands.add_parser("change", help="put other recipients into an email that waits, or the text, the "
-                                   "changed words or `Subject: ...` that come on stdin")
+    changing = commands.add_parser("change", help="put other recipients or files into an email that waits, or the "
+                                   "text, the changed words or `Subject: ...` that come on stdin")
     dropping = commands.add_parser("drop", help="throw an email that waits away")
     sending = commands.add_parser("send", help="send an email that waits, once you have said yes to it")
     handing = commands.add_parser("to-drafts", help="put an email that waits into your Drafts folder")
     for one in (changing, dropping, sending, handing):
         one.add_argument("email", type=an_email, help="its name, such as 4c1f9a")
-    for one, usual, number in ((writing, [], "+"), (answering, [], "+"), (changing, None, "*")):
+    for one, usual, number in ((writing, [], "+"), (answering, [], "+"), (forwarding, [], "+"), (changing, None, "*")):
         several = dict(action="extend", type=an_address, metavar="address", default=usual)  # also when it's given twice
-        one.add_argument("--to", nargs="+", required=one is writing, **several,
-                         help="whom it goes to" if one is writing else "in place of whom it would go to")
+        new = one in (writing, forwarding)
+        one.add_argument("--to", nargs="+", required=new, **several,
+                         help="whom it goes to" if new else "in place of whom it would go to")
         instead = "in place of everyone who is in it now; nobody when no address follows" if one is changing else ""
         one.add_argument("--cc", nargs=number, **several, help=instead or None)
         one.add_argument("--bcc", nargs=number, **several, help=instead or "hidden from the others")
+        one.add_argument("--attach", nargs=number, action="extend", metavar="file", default=usual,
+                         help="files from your Mac" + (", in place of those that are in it now; none when no file "
+                                                       "follows" if one is changing else ""))
     commands.add_parser("status", help="what was done in 30 days, what waits and what is wrong, what Claude was unsure "
                         "about, which addresses may belong to someone in your notes, and which emails aren't sent "
                         "or not finished")
@@ -617,9 +637,10 @@ def main():
                 "move": lambda: single.move(args.messages, args.to),
                 "flag": lambda: single.flag(args.messages, not args.off),
                 "read": lambda: read(args.name, args.whole, args.anyway),
-                "write": lambda: outbox.write(args.to, args.cc, args.bcc, args.sender, words_given()),
+                "write": lambda: outbox.write(args.to, args.cc, args.bcc, args.sender, args.attach, words_given()),
                 "answer": lambda: answer(args),
-                "change": lambda: outbox.change(args.email, args.to, args.cc, args.bcc, words_given()),
+                "forward": lambda: forward(args),
+                "change": lambda: outbox.change(args.email, args.to, args.cc, args.bcc, args.attach, words_given()),
                 "drop": lambda: outbox.drop(args.email),
                 "send": lambda: send.send(args.email, words_given()),
                 "to-drafts": lambda: outbox.to_drafts(args.email),

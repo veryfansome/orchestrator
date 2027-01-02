@@ -109,7 +109,7 @@ class FindTest(SingleTest):
         self.assertEqual({re.search('> +"(.*?)"  (.*)$', line)[1]: re.search('> +"(.*?)"  (.*)$', line)[2]
                           for line in output.splitlines() if line.startswith("  ")}, {
             "In INBOX": "in the inbox", "In School": 'in "School"', "Thrown away": 'in "[Gmail]/Trash"',
-            f"In {view}": f'in "{view}"  (archived: can be read and answered, not moved or flagged)',
+            f"In {view}": f'in "{view}"  (archived: can be read, answered and forwarded, not moved or flagged)',
             "A draft in the inbox": "(draft)  in the inbox"})
         self.assertTrue(output.endswith("\n5 messages in 30 days, from the inbox, the Trash and your folders, and what "
                                         "you archived.\n"), output)

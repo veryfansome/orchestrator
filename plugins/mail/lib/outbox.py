@@ -1,6 +1,6 @@
-"""The emails that were written here or taken out of the Drafts folder, and wait in outbox/: write one, answer one,
-change it, put it into the Drafts folder, or drop it. And what is odd about one, such as an address that isn't the one
-in the notes.
+"""The emails that were written here or taken out of the Drafts folder, and wait in outbox/: write one, answer or
+forward an email, change it, put it into the Drafts folder, or drop it. And what is odd about one, such as an address
+that isn't the one in the notes.
 
 Each has a file with the email as it will go out, and what the user is shown is read from that file. It's kept for a
 week after its last change. `run` has the old ones deleted, so this knows neither `run` nor `single`. What needs both is
@@ -16,17 +16,19 @@ import os
 import re
 import time
 
+import files
 import imap
 import letter
 import notes
 import rules
+import smtp
 import store
 from imap import DAY
 from letter import Letter, problem
 from message import in_line, ref
 from past import Past
 from store import Trouble
-from words import clean, clock, shown, some
+from words import clean, clock, shown, size, some
 
 FOLDER, RECORD = "outbox", "sent.jsonl"
 # What a line of sent.jsonl says of an email: that its end goes to the mail server now, so from here on it may be sent,
@@ -191,21 +193,28 @@ def all_remarks(id, waiting):
 
 # The commands
 
-def write(to, cc, bcc, sender, typed):
+def write(to, cc, bcc, sender, attach, typed):
     """A new email from the account whose name or address `sender` is. With one account it can be left out."""
     tidy()
+    account = account_named(sender)
+    subject, text = parted(typed)
+    if not text:
+        raise Trouble(NO_TEXT)
+    if subject is None:
+        raise Trouble("The first line has to be `Subject: ...`, with an empty one below it. The subject can be empty")
+    begin(account, once_each(nameless(to), nameless(cc), nameless(bcc)), Letter(None, [], [], subject, text, "", ""),
+          attach)
+
+
+def account_named(sender):
+    """The account with this name or address, or the one that there is when `sender` is None."""
     accounts = store.accounts()
     ours = [account for account in accounts if sender is None
             or sender.casefold() in (account["name"].casefold(), account["address"].casefold())]
     if len(ours) != 1:
         raise Trouble((f"There is no account {sender}" if sender else "Name the account that it goes from, with --from")
                       + ". There are: " + ", ".join(account["name"] for account in accounts))
-    subject, text = parted(typed)
-    if not text:
-        raise Trouble(NO_TEXT)
-    if subject is None:
-        raise Trouble("The first line has to be `Subject: ...`, with an empty one below it. The subject can be empty")
-    begin(ours[0], once_each(nameless(to), nameless(cc), nameless(bcc)), subject, text)
+    return ours[0]
 
 
 def text_of_answer(typed):
@@ -216,15 +225,13 @@ def text_of_answer(typed):
     return text
 
 
-def answer(found, all_of_them, to, cc, bcc, text):
+def answer(found, all_of_them, to, cc, bcc, attach, text):
     """An answer to an email, as `single.fetch` gives it. Whom it goes to is taken from its header lines, so that nobody
     can mistype it: to the address that it asks for or else to its sender, and with `all_of_them` also to everyone else
     who got it. An email that the user wrote is answered to those whom they wrote to."""
     tidy()
     message, people, account = found.message, found.whole.people, found.account
-    if found.draft:
-        raise Trouble("That's a draft of yours, so there is nothing to answer yet. "
-                      f"inbox from-drafts {ref(message)} takes it over, to change or send it")
+    no_draft(found, "answer")
     _, own = rules.saved_notes()
     line = "to" if found.mine else "reply-to" if people["reply-to"] else "from"
     used = [] if to else [line]
@@ -243,9 +250,32 @@ def answer(found, all_of_them, to, cc, bcc, text):
             f"{clean(main[0][1] or main[0][0])}, which {problem(main[0][1])}" if main
             else "nobody, since nobody is in its To") + ". Name another address with --to")
     begin(account, once_each(able, others + named(cc, there), nameless(bcc)),
-          letter.subject_of(in_line(message.subject)), text, original_of(message, account, there, people["reply-to"]),
-          letter.quote(*people["from"][0], message.received, found.whole.text),
-          *letter.thread_of(message.message_id, message.thread))
+          Letter(None, [], [], letter.subject_of(in_line(message.subject)), text,
+                 letter.quote(*people["from"][0], message.received, found.whole.text), "",
+                 *letter.thread_of(message.message_id, message.thread)),
+          attach, original=original_of(message, account, there, people["reply-to"]))
+
+
+def no_draft(found, to_do):
+    """Stop when what the user wants to answer or forward is a draft of their own."""
+    if found.draft:
+        raise Trouble(f"That's a draft of yours, so there is nothing to {to_do} yet. "
+                      f"inbox from-drafts {ref(found.message)} takes it over, to change or send it")
+
+
+def forward(found, to, cc, bcc, sender, its_files, attach, typed):
+    """An email passed on to others, with its formatting, its pictures and, if they're wanted, `its_files`. What the
+    user says to it stands above it, and there can be nothing. It goes from the account that it came to, or `sender`."""
+    tidy()
+    subject, text = parted(typed)
+    no_draft(found, "forward")
+    try:
+        made = letter.forwarded(found, subject, its_files)
+        made = letter.with_text(made, text) if text else made
+    except Trouble as e:
+        raise Trouble(f"This email can't be forwarded from here: {e}. Your mail app can forward it") from None
+    begin(account_named(sender) if sender else found.account, once_each(nameless(to), nameless(cc), nameless(bcc)),
+          made, attach, forwarded={"remarks": list(unconfirmed(found.message))})
 
 
 def original_of(message, account, people, asks):
@@ -258,13 +288,14 @@ def original_of(message, account, people, asks):
             "remarks": [] if mine else list(on_original(message, came, account["address"]))}
 
 
-def change(id, to, cc, bcc, typed):
-    """Put another text, other words, another subject or other recipients into an email. A line that is None stays as it
-    is, but for whoever is named in another one now."""
+def change(id, to, cc, bcc, attach, typed):
+    """Put another text, other words, another subject, other recipients or other files from the Mac into an email. A
+    line that is None stays as it is, but for whoever is named in another one now. So do the files when `attach` is."""
     tidy()
     with locked():
         was = load(id)
-        account, original, draft = account_of(id, was), was["original"], was.get("draft")
+        account, original = account_of(id, was), was["original"]
+        more = {name: was.get(name) for name in ("draft", "forwarded", "files")}
         if went(id) or was["handing"]:
             raise Trouble(went(id) or unsettled(id))
         made, hidden, odd = letter.read(was["raw"], was["own"]), was["bcc"], was["remarks"]
@@ -272,15 +303,15 @@ def change(id, to, cc, bcc, typed):
         if original and subject is not None:
             raise Trouble(SAME_SUBJECT)
         lines, swaps = [to, cc, bcc], letter.swaps(text)
-        if lines == [None] * 3 and subject is None and not text:
-            raise Trouble("There is nothing to change. Give a text on stdin, or --to, --cc or --bcc")
-        if made.body and text and not swaps:
+        if [*lines, attach, subject] == [None] * 5 and not text:
+            raise Trouble("There is nothing to change. Give a text on stdin, or --to, --cc, --bcc or --attach")
+        if made.draft and text and not swaps:
             raise Trouble(f"{id} comes from your Drafts folder, so a whole new text would take away what you wrote "
                           f"there. {letter.HOW}")
         if subject is not None:
             made = made._replace(subject=subject)
         if text and not swaps:
-            made = made._replace(text=text)
+            made = letter.with_text(made, text)
         for old, new in swaps:
             made = letter.reworded(made, old, new)
         if lines != [None] * 3:
@@ -292,9 +323,12 @@ def change(id, to, cc, bcc, typed):
             if made.to and not to:
                 raise Trouble("Nobody would be left in To. Name someone with --to")
             made, hidden = made._replace(to=to, cc=cc), [address for _, address in bcc]
-            _, odd = look_up(made, hidden, account, original, made.sender[0])
-            draft = draft and {**draft, "left": []}  # whoever names the recipients knows who was left out
-        put(made, hidden, account, original, odd, draft)
+            _, odd = look_up(made, hidden, account, original, made.sender[0], more["forwarded"])
+            if more["draft"]:
+                more["draft"] = {**more["draft"], "left": []}  # whoever names the recipients knows who was left out
+        if attach is not None:
+            made, more["files"] = with_files(made, account, attach, len(more["files"] or []))
+        put(made, hidden, account, odd, original=original, **more)
 
 
 def show(id):
@@ -429,30 +463,43 @@ def today():
     return email.utils.format_datetime(datetime.datetime.now().astimezone())
 
 
-def begin(account, lines, subject, text, original=None, quote="", answers="", thread=()):
-    """Keep a new email, and print it."""
+def begin(account, lines, made, attach, original=None, forwarded=None):
+    """Keep a new email, and print it. `attach` names files from the Mac."""
     to, cc, bcc = lines
-    made, hidden = Letter(None, to, cc, subject, text, quote, "", answers, thread), [address for _, address in bcc]
-    name, odd = look_up(made, hidden, account, original, account.get("sender"))
+    made, paths = with_files(made._replace(to=to, cc=cc), account, attach)
+    hidden = [address for _, address in bcc]
+    name, odd = look_up(made, hidden, account, original, account.get("sender"), forwarded)
     with locked():
         made = made._replace(sender=(name, account["address"]), id=new_id(account["address"]))
-        put(made, hidden, account, original, odd)
+        put(made, hidden, account, odd, original=original, forwarded=forwarded, files=paths)
 
 
-def put(*what):
-    id = keep(*what)
+def with_files(made, account, names, earlier=0):
+    """(an email with these files from the Mac in place of the `earlier` ones from there, where they are)."""
+    paths, parts = files.read(names, smtp.largest(account))
+    return letter.with_files(made, parts, earlier) if parts or earlier else made, paths
+
+
+def put(*what, **more):
+    id = keep(*what, **more)
     print_email(id, load(id))
 
 
-def keep(made, bcc, account, original, odd, draft=None):
+def keep(made, bcc, account, odd, original=None, draft=None, forwarded=None, files=None):
     """Write the file of an email, and give its name. `odd` has the remarks. For one that came from the Drafts folder,
     `draft` has the `key` of the draft and when it was `received`, whether it may still be `there`, which is None when
-    that isn't known, and who was `left` out of it."""
-    raw, id = letter.build(made), name_of(made.id)
+    that isn't known, and who was `left` out of it. For one that forwards another, `forwarded` has the `remarks` on
+    that. `files` says where the files from the Mac are. They're the last ones in the email."""
+    raw, id, most = letter.build(made), name_of(made.id), smtp.largest(account)
     check_length(letter.too_long(letter.complete(raw, bcc, today())))
-    save(id, {"raw": raw, "bcc": bcc, "own": None if made.body else len(letter.written(made.text)),
+    if len(raw) > most and (files or forwarded):  # a draft without these is the user's own, however large it is
+        raise Trouble(f"It would be an email of {size(len(raw))}, and the mail server of {account['name']} takes "
+                      f"{size(most)}. Leave files out, or send a link to them"
+                      + ". inbox forward has --no-files for those of the original" * bool(forwarded))
+    more = {"draft": draft, "forwarded": forwarded, "files": files}
+    save(id, {"raw": raw, "bcc": bcc, "own": None if made.draft else len(letter.written(made.text)),
               "account": account["name"], "original": original, "handing": False, "remarks": odd,
-              **({"draft": draft} if draft else {})})
+              **{name: kept for name, kept in more.items() if kept}})
     return id
 
 
@@ -461,9 +508,9 @@ def print_email(id, waiting):
     print_view(id, waiting)
     known = went(id) or (unsettled(id) if waiting["handing"] else "")
     print("\n" + (f"{known}." if known else
-                  f"{id}. Not sent. It's kept here until {until(id)}. inbox change {id} puts other words or other "
-                  f"recipients into it, inbox send {id} sends it once you say yes, and inbox to-drafts {id} puts it "
-                  "into your Drafts folder."))
+                  f"{id}. Not sent. It's kept here until {until(id)}. inbox change {id} puts other words, recipients "
+                  f"or files into it, inbox send {id} sends it once you say yes, and inbox to-drafts {id} puts it into "
+                  "your Drafts folder."))
 
 
 def print_view(id, waiting):
@@ -484,9 +531,10 @@ def on_draft(draft):
         yield f"Left out, since mail can't go to these from here: {some(draft['left'])}"
 
 
-def look_up(made, bcc, account, original, name):
+def look_up(made, bcc, account, original, name, forwarded=None):
     """(the user's name for the sender, the remarks on an email). A `name` that is None, and recipients that nothing
-    explains, need a look into what the user sent, which is one connection for both."""
+    explains, need a look into what the user sent, which is one connection for both. `original` is what is known of the
+    email that it answers, and `forwarded` of the one that it forwards."""
     saved, own = rules.saved_notes()
     known = {*own, *notes.addresses(saved), *(original["people"] + original["asks"] if original else ())}
     new = [address for _, address in everyone(made, bcc) if address.lower() not in known]
@@ -506,14 +554,15 @@ def look_up(made, bcc, account, original, name):
         name = signed(sent, account["address"])
         if name:
             keep_name(account["name"], name)
-    odd = list(remarks(everyone(made, bcc), made.to, account, original, saved, own, new, sent))
+    odd = [*remarks(everyone(made, bcc), made.to, account, original, saved, own, new, sent),
+           *(forwarded["remarks"] if forwarded else [])]
     if made.sender and made.sender[1].casefold() != account["address"].casefold():
         odd.append(f"It comes from {made.sender[1]}, as the draft says, and not from {account['address']}. Your mail "
                    "server may refuse that, or change it")
     if letter.is_answer(made) and not original:
         odd.append("The email that it answers wasn't found, so that isn't marked as answered")
     # A draft has the name that the mail app gave it, and the user can have left `sender` empty, for the address alone.
-    if not name and not made.body and account.get("sender") is None:
+    if not name and not made.draft and account.get("sender") is None:
         odd.append(f"Your name isn't in it. No email that you sent from {account['address']} lately has one. It can be "
                    "set as sender in config.json")
     return name, odd
@@ -581,10 +630,15 @@ def on_answer(got, to, original, own):
             yield f"{said}: {some([clean(one) for one in found])}"
 
 
-def on_original(message, came, address):
-    """What is odd about an email that is answered, which `came` to these."""
+def unconfirmed(message):
+    """The remark on an email whose sender the user's mail server couldn't confirm."""
     if message.confirmed is False:
         yield f"The original may not be from {clean(message.sender)}. Your mail server couldn't confirm it"
+
+
+def on_original(message, came, address):
+    """What is odd about an email that is answered, which `came` to these."""
+    yield from unconfirmed(message)
     if message.answered:
         yield ANSWERED
     if came and address.casefold() not in [one.casefold() for one in came]:

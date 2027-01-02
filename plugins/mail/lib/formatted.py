@@ -1,8 +1,11 @@
-"""An email that a mail app wrote, with formatting, pictures and files: its plain version, and words in it. What nobody
-asked to change stays as it is, byte for byte. No network and no files.
+"""The parts of an email with formatting, pictures or files: its plain version, words in it or in front of it, what goes
+along when it's passed on, and files at its end. What nobody asked to change stays as it is, byte for byte, unless its
+bytes don't fit the encoding that it names. No network, and it opens no file itself. Only `mimetypes` looks into the
+Mac's own list of kinds of files, which has more than Python's, such as Word's.
 
 `data` is the email from its `Content-...` lines on, with "\\r\\n" at the end of each line.
 """
+import base64
 import contextlib
 import email
 import email.errors
@@ -10,17 +13,22 @@ import email.message
 import email.policy
 import hashlib
 import html
+import mimetypes
 import quopri
 import re
+import string
 import urllib.parse
 
-from message import PlainText, is_container, is_file, kind_of, parts, seen, to_text, visible
+from message import PlainText, is_container, is_file, kind_of, parts, seen, to_text, visible, whole
 from store import Trouble
 
 AS_IT_IS = email.policy.SMTP.clone(refold_source="none", cte_type="8bit", utf8=True)  # no line is folded anew
 NO_TEXT = "It has no text that words can be put into. Write them in your mail app, and hand it back again"
 NOTHING_LEFT = "no text would be left in it"
 SEVERAL = "it has several versions of its text, and only one of them could be shown to you"
+# How words in front of an original look. What that has for its own can be white on white here, or one pixel high. Each
+# forward that waits has this in it, and with another one here, `with_words` can't take the words out any more.
+STYLE = "text-align: left; font: medium sans-serif; color: #000; background: #fff"
 TAG, GAP = "\0", "\1"  # what stands for a tag in the words of an HTML text: one that nobody sees, and one between words
 
 
@@ -37,10 +45,14 @@ def line_ends(data):
 
 
 def put(part, text, charset="utf-8"):
-    """Another text into a part. Its header lines stay, but for how that is written."""
+    """Another text into a part. Its header lines stay, but for how that is written. That's in this encoding, if it has
+    each character and the usual ones as ASCII does."""
     try:
         raw = text.encode(charset)
-    except UnicodeError:
+        fits = raw.decode(charset) == text and "<\n".encode(charset) == b"<\n"
+    except (LookupError, ValueError):  # the name of the encoding can be anything
+        fits = False
+    if not fits:
         charset, raw = "utf-8", text.encode()
     part.set_param("charset", charset)
     del part["Content-Transfer-Encoding"]
@@ -84,6 +96,88 @@ def pictures(mail):
                 yield from (id, urllib.parse.unquote(id))
 
 
+def is_shown(part, ids):
+    """Whether a part is one of these `pictures`."""
+    return str(part["Content-ID"]).strip(" <>") in ids
+
+
+def attached(data, files, earlier=0):
+    """An email with these parts at its end as files, in place of the `earlier` ones that this put there."""
+    mail = email.message_from_bytes(data)
+    for part in files:
+        if not is_container(part):
+            how = next((value for name, value in part.raw_items() if name.lower() == "content-disposition"), "inline")
+            del part["Content-Disposition"]
+            part["Content-Disposition"] = re.sub(r"^\s*[^\s;]+", "attachment", how)
+    if not is_container(mail) or mail.get_content_subtype() != "mixed":
+        del mail["MIME-Version"]
+        inner, mail = mail, email.message.Message()
+        mail["MIME-Version"] = "1.0"
+        # The copy in Sent is made later, and has to be the same.
+        mail["Content-Type"] = f'multipart/mixed; boundary="{hashlib.sha256(data).hexdigest()}"'
+        mail.set_payload([inner])
+    there = mail.get_payload()
+    mail.set_payload([*there[:len(there) - earlier], *files])
+    return written(mail)
+
+
+def file_part(name, data):
+    """A file as a part of an email. Its name says what kind it is. One that is an email itself goes as any other file,
+    or a server could write it anew."""
+    kind, packed = mimetypes.guess_type(name)
+    part = email.message.Message()
+    part["Content-Type"] = kind if kind and not packed and not kind.startswith(("message/", "multipart/")) \
+        else "application/octet-stream"
+    part.add_header("Content-Disposition", "attachment", filename=name)
+    part["Content-Transfer-Encoding"] = "base64"
+    part.set_payload(base64.encodebytes(data).decode())
+    return part
+
+
+def without_files(part, ids):
+    """Take the files out of a part, but for the pictures with these ids. Gives whether something is left of it."""
+    if is_container(part):
+        part.set_payload([one for one in part.get_payload() if without_files(one, ids)])
+        return bool(part.get_payload())
+    return not is_file(part) or is_shown(part, ids)
+
+
+def passed_on(data, files):
+    """What goes along of an email that is forwarded: each text as a mail app shows it, with its plain version, the
+    pictures in it and, if they're wanted, the `files`. Another version of a text stays behind, such as a calendar entry
+    without a name, and so does a digital signature, which is about what the email was before."""
+    mail, apart = email.message_from_bytes(data), []
+    for container in containers(mail):
+        there = container.get_payload()
+        if container.get_content_subtype() == "signed":
+            container.set_type("multipart/mixed")
+            there = there[:1]
+        elif container.get_content_subtype() == "alternative":
+            shown = the_shown(there)
+            kept = [one for one in there if one is shown or one.get_content_type() == "text/plain" and not is_file(one)]
+            apart += [file for one in there if one not in kept for file in parts(one) if file.get_filename()]
+            there = kept
+        container.set_payload(there)
+    left = files or without_files(mail, set(pictures(mail)))
+    if all(is_file(part) for part in parts(mail)):  # then there is no text yet that words can stand in front of
+        del mail["MIME-Version"]
+        return attached(b"MIME-Version: 1.0\r\nContent-Type: text/plain\r\n\r\n", [mail] * left + apart * files)
+    return attached(written(mail), apart) if files and apart else written(mail)
+
+
+def forwarded(data, heading, files, looked_at):
+    """An email as it's passed on, below a `heading` that says what it is. What is seen of it has to be what Claude
+    `looked_at`, a `Whole`."""
+    data, heading = with_words(passed_on(data, files), "", heading)
+    found = whole(data)
+    # Spaces don't count, since those at the start of the text are in the middle now. Nothing but the heading is seen
+    # when the HTML is one picture, and then Claude looked at the plain version.
+    if found.text.split() not in (heading.split(), f"{heading} {looked_at.text}".split()) \
+            or found.hidden.split() != looked_at.hidden.split():
+        raise Trouble("with your words in front, its text would be another one than Claude looked at")
+    return for_others(data)
+
+
 def for_others(data):
     """The email as it goes out. Apple's Mail keeps a file beside the pictures of a text, and only an `<object>` says
     where it belongs (seen with Mail 16). Another mail app may not show that file at all, so it's attached here, as is
@@ -93,33 +187,28 @@ def for_others(data):
     for container in containers(mail):
         if container.get_content_subtype() == "related":
             text, *others = container.get_payload()
-            apart = [part for part in others if not is_container(part) and is_file(part)
-                     and str(part["Content-ID"]).strip(" <>") not in shown]
+            apart = [part for part in others if not is_container(part) and is_file(part) and not is_shown(part, shown)]
             container.set_payload([text, *(part for part in others if part not in apart)])
             files += apart
     if not files:
         return data
-    for part in files:
-        how = next((value for name, value in part.raw_items() if name.lower() == "content-disposition"), "inline")
-        del part["Content-Disposition"]
-        part["Content-Disposition"] = re.sub(r"^\s*[^\s;]+", "attachment", how)
-    del mail["MIME-Version"]
-    outer = email.message.Message()
-    outer["MIME-Version"] = "1.0"
-    # The copy in Sent is made later, and has to be the same.
-    outer["Content-Type"] = f'multipart/mixed; boundary="{hashlib.sha256(data).hexdigest()}"'
-    outer.set_payload([mail, *files])
-    return written(outer)
+    return attached(written(mail), files)
+
+
+def the_shown(versions):
+    """The one of several versions of a text that mail apps show: the last one, and here it has to have something in it.
+    When none has, as in an invitation without a word, it's the last one that is a text."""
+    return ([one for one in versions if any(found.text or found.pictures for found in seen(one))]
+            or [one for one in versions if any(seen(one))] or versions)[-1]
 
 
 def unseen(part):
-    """(a version of a text that mail apps leave out because they show another one, the text of that one). They show
-    the last one, and here it has to have something in it."""
+    """(a version of a text that mail apps leave out because they show another one, the text of that one)."""
     if not is_container(part):
         return
     versions = part.get_payload()
     if part.get_content_subtype() == "alternative":
-        shown = ([one for one in versions if any(found.text or found.pictures for found in seen(one))] or versions)[-1]
+        shown = the_shown(versions)
         text = "\n\n".join(found.text for found in seen(shown) if found.text)
         yield from ((one, text) for version in versions if version is not shown
                     for one in parts(version) if not is_file(one))
@@ -144,9 +233,48 @@ def taken(data):
     return written(in_step(email.message_from_bytes(data)))
 
 
+def in_html(words):
+    """Words as they stand in the source of an HTML text, whatever its encoding is."""
+    return html.escape(words, quote=False).replace("\n", "<br>").encode("ascii", "xmlcharrefreplace").decode()
+
+
+def in_front(words):
+    """Words in front of an original, with an empty line below them."""
+    return f'<div style="{STYLE}">{in_html(words)}<br><br></div>' if words else ""
+
+
+def with_words(data, old, new):
+    """(an email with the words `new` in front of its text, in place of the words `old` that this put there before, the
+    new ones as they're seen). HTML shows several spaces as one."""
+    mail = email.message_from_bytes(data)
+    others = [part for part, _ in unseen(mail)]
+    part = next((part for part in parts(mail) if not is_file(part) and part not in others), None)
+    if part is None:
+        raise Trouble("there is no text in it that words could stand in front of")
+    if "MIME-Version" not in mail:
+        mail["MIME-Version"] = "1.0"
+    charset = part.get_content_charset("utf-8")
+    source = to_text(part.get_payload(decode=True) or b"", charset)
+    if kind_of(part) == "text/html":
+        new = whole(f"Content-Type: text/html\r\n\r\n{in_front(new)}".encode()).text
+        start, before = Source(source).front, in_front(old)
+        if not source.startswith(before, start):
+            raise Trouble("Your words in it were written by another version of this plugin, so they can't be changed. "
+                          "Drop it, and forward the email anew")
+        source = source[:start] + in_front(new) + source[start + len(before):]
+    else:
+        del part["Content-Type"]
+        part["Content-Type"] = "text/plain"  # without what it says on how its lines are broken
+        rest = source.replace("\r\n", "\n")[len(old):].strip()
+        source = "\n\n".join(filter(None, [new, rest])) + "\n"
+    put(part, source, charset)
+    return written(in_step(mail)), new
+
+
 class Source(PlainText):
     """Where the words that a reader sees stand in the source of an HTML text. `text` has a character for each, also for
-    a `<br>`, and TAG or GAP for each other tag, and `at` where it's from. `front` is where the text begins."""
+    a `<br>`, and TAG or GAP for each other tag, and `at` where it's from. `front` is where the text begins: behind the
+    `<body>` tag, or at the start when there is none or a reader sees something before it."""
 
     def __init__(self, source):
         super().__init__()
@@ -176,7 +304,7 @@ class Source(PlainText):
         end = self.here() + len(self.get_starttag_text())
         if tag == "br" and self.text[-1] == GAP:
             self.text[-1], self.at[-1] = "\n", (self.here(), end)
-        if tag == "body" and not self.front:
+        if tag == "body" and not self.front and not "".join(self.text).strip(TAG + GAP + string.whitespace):
             self.front = end
 
     def handle_startendtag(self, tag, attrs):
@@ -264,8 +392,7 @@ def reworded(data, old, new):
         if kind_of(part) == "text/html":
             read_as = Source(source)
             text, at, top = "".join(read_as.text), read_as.at, read_as.front
-            put_in = html.escape(words, quote=False).replace("\n", "<br>").encode("ascii", "xmlcharrefreplace").decode()
-            put_in = put_in if old else f"<div>{put_in}</div><div><br></div>"
+            put_in = in_html(words) if old else f"<div>{in_html(words)}</div><div><br></div>"
         else:
             kept = [(c, (i, i + 1)) for i, c in enumerate(source) if c.isspace() or visible(c)]
             text, at, top = "".join(c for c, _ in kept), [one for _, one in kept], 0

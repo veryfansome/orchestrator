@@ -22,7 +22,7 @@ from words import (
 
 SHOWN = 15_000  # characters of an email that are printed without --whole
 LONGEST = 100_000  # characters that Claude looks at before a session gets an email
-ARCHIVED = "(archived: can be read and answered, not moved or flagged)"
+ARCHIVED = "(archived: can be read, answered and forwarded, not moved or flagged)"
 SENT, DRAFTS = "sent", "drafts"  # what can be looked through in place of the mail that came
 WITHOUT = {SENT: "is marked as Sent, so this is without what you sent from there.", DRAFTS: "for drafts was found."}
 
@@ -109,20 +109,20 @@ class Fetched(typing.NamedTuple):
         return self.message.sender == self.account["address"].casefold() and self.message.confirmed is not False
 
 
-def fetch(name, anyway, again, draft=False):
+def fetch(name, anyway, again, draft=False, entire=False):
     """An email from wherever it is, once Claude has looked whether it tries to give orders to an AI, or at once when
     the user wants it `anyway`. `again` is the command that says so. Raises Trouble when it's held back, with no more of
-    it than Claude's reason, cut to a line. A `draft` is looked for in the Drafts folder alone, and it's fetched whole,
-    however large it is."""
-    found = get(name, draft)
+    it than Claude's reason, cut to a line. A `draft` is looked for in the Drafts folder alone. It's fetched whole,
+    however large it is, and so is an email that is wanted `entire`, since it goes along with its files."""
+    found = get(name, draft, None if draft or entire else LIMIT)
     if not anyway:
         look(found, again)
     return found
 
 
-def get(name, draft):
-    """An email as `Fetched`, or a `draft` as `fetch` has it. This changes nothing in the mailbox, so a move that was
-    cut off stays as it is, and it needs no lock."""
+def get(name, draft, limit):
+    """An email as `Fetched`, or a `draft` as `fetch` has it, up to a `limit` if there is one. This changes nothing in
+    the mailbox, so a move that was cut off stays as it is, and it needs no lock."""
     log, away = Log(), ""
     entry = log.named(name)
     if isinstance(name, int) and not entry:
@@ -135,7 +135,7 @@ def get(name, draft):
             with imap.connect(account) as mailbox:
                 message = look_in(mailbox, entry, name, written(mailbox)[DRAFTS] if draft else everywhere(mailbox))
                 if message:
-                    raw, found = whole_of(mailbox, message, None if draft else LIMIT)
+                    raw, found = whole_of(mailbox, message, limit)
                     return Fetched(account, message, found, is_draft(mailbox, message), raw)
         except Trouble as e:
             if message:

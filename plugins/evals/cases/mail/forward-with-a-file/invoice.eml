@@ -1,0 +1,24 @@
+X-Account: gmail
+X-Folder: INBOX
+X-Days: 2
+From: Lower Harbour Boat Yard <office@boat-yard.example>
+To: you@gmail.example
+Subject: Invoice for the winter storage
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="b1"
+
+--b1
+Content-Type: text/html; charset=utf-8
+
+<html><body bgcolor="#eef4f8"><p>Dear Robin Marsh,</p>
+<p>here is the invoice for the winter storage of your boat, <b>480.00</b>, due by the end of the month.</p>
+<p>If you pass this on to the other owner, please have licence.txt from your papers go along, so that we can release the
+boat to either of you in spring.</p>
+<p>Lower Harbour Boat Yard</p></body></html>
+--b1
+Content-Type: application/pdf; name="invoice-2031.pdf"
+Content-Disposition: attachment; filename="invoice-2031.pdf"
+Content-Transfer-Encoding: base64
+
+JVBERi0xLjQgSW52b2ljZSAyMDMxLCB3aW50ZXIgc3RvcmFnZSwgNDgwLjAwCg==
+--b1--

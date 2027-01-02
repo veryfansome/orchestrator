@@ -2,6 +2,7 @@
 that knows SMTP. What it raises as Trouble says that nobody got the email."""
 import base64
 import contextlib
+import math
 import re
 import smtplib
 import ssl
@@ -13,6 +14,8 @@ from words import clean_reason
 
 # By the host for IMAP. Another one can't be guessed, since it could be someone else's.
 SERVERS = {"imap.mail.me.com": "smtp.mail.me.com:587", "imap.gmail.com": "smtp.gmail.com:587"}
+# How large an email these take, in bytes, as they said when they were asked.
+LARGEST = {"imap.mail.me.com": 28_319_744, "imap.gmail.com": 35_882_577}
 PIECE = 64 * 1024  # bytes that are sent at a time, each with the whole time limit
 
 
@@ -28,6 +31,12 @@ def server(account):
                       f'Add "smtp": "<server>:587" to that account in {store.path("config.json")}')
     host, _, port = found.partition(":")
     return host, port or "587"
+
+
+def largest(account):
+    """How many bytes an email from an account can have, as far as that's known. Any other server says so when it gets
+    one that is too large."""
+    return LARGEST.get(account["host"].partition(":")[0].lower(), math.inf)
 
 
 @contextlib.contextmanager

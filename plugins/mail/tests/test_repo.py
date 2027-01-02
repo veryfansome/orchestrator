@@ -72,7 +72,7 @@ class LiveTest(MailTest):
         self.assertIn("delete it first", self.live(1))
 
     def test_it_sends_to_the_account_itself(self):
-        """And leaves no more than the two emails in the Trash, also when something isn't as it should be."""
+        """And leaves no more than these emails in the Trash, also when something isn't as it should be."""
         for google in (False, True):
             with self.subTest(google=google):
                 self.serve()
@@ -91,25 +91,30 @@ class LiveTest(MailTest):
                 self.smtp.happens["."] = self.server.happens["COPY"] = is_held
                 output = self.live(0, "--send")
                 self.assertNotIn("BAD", output)
-                self.assertEqual(output.count(f"     in Sent, where the {'server' if google else 'plugin'} puts it, after "), 2)
+                who = "server" if google else "plugin"
+                self.assertEqual(output.count(f"     in Sent, where the {who} puts it, after "), 3)
+                self.assertEqual(output.count("ok   "), 35)
                 self.assertGreater(len(held), 3)
-                self.assertEqual([recipients for _, recipients, _ in self.smtp.took], [["you@example.com"]] * 2)
+                self.assertEqual([recipients for _, recipients, _ in self.smtp.took], [["you@example.com"]] * 3)
                 self.assertEqual(min(len(Message("", "", "", ago(0), raw).message_id) for _, _, raw in self.smtp.took), 120)
-                self.left(before, 2)
+                self.left(before, 4)
                 self.assertEqual(config, (self.store / "config.json").read_text())
                 self.assertEqual(sorted(path.name for path in self.store.iterdir()), ["config.json", "lock"])
 
                 take = self.smtp.take
                 self.smtp.take = lambda sender, recipients, raw: take(sender, recipients, re.sub(
-                    rb"(?s)\r\nSubject: .*?\r\nM", b"\r\nSubject: Changed\r\nM", raw))
-                self.assertIn("BAD  its subject in INBOX is as it was: Changed", self.live(1, "--send"))
-                self.left(before, 4 if google else 6)  # the plugin's copies have the subject that was sent
+                    rb"(?s)\r\nSubject: .*?\r\nM", b"\r\nSubject: Changed\r\nM",
+                    raw.replace(b"\r\niVBORw0", b"\r\niVBORw1")))
+                output = self.live(1, "--send")
+                self.assertIn("BAD  its subject in INBOX is as it was: Changed", output)
+                self.assertIn("BAD  its picture and its file are as they were, without the calendar entry", output)
+                self.left(before, 8 if google else 11)  # the plugin's copies have the subject that was sent
                 self.smtp.take = take
                 self.smtp.puts_into.pop()
                 output = self.live(1, "--send")
                 self.assertIn("BAD  the email is in the inbox once: 0 times", output)
                 self.assertIn("One may still arrive.", output)
-                self.left(before, 5 if google else 7)
+                self.left(before, 9 if google else 12)
 
     def test_it_takes_a_draft_there_and_back(self):
         """And leaves nothing of it, also when a server doesn't do as it should."""

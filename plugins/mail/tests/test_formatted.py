@@ -1,20 +1,89 @@
-"""What is done to an email that a mail app wrote: that it stays as it is, and that a change of words touches these alone."""
+"""What is done to an email with formatting, pictures and files: that it stays as it is, that a change of words touches
+these alone, and what goes along when it's passed on."""
 import email
+import hashlib
 import random
 import re
 import tracemalloc
 import unittest
+import unittest.mock
 
 import home  # which makes the plugin's own modules known
 import formatted
 import layouts
 from layouts import alternative, mail
-from message import parts, whole
+from message import kind_of, parts, seen, to_text, visible, whole
 from store import Trouble
 
 # The part of each layout that is the plain version of a formatted text.
 PLAIN = {"MAIL": 0, "MAIL_OBJECT": 0, "MAIL_FILES": 0, "IPHONE_PICTURE": 0, "IPHONE": None, "IPHONE_BOLD": 0,
          "GMAIL_PLAIN": None, "GMAIL_BOLD": 0, "GMAIL": 0}
+
+
+# What goes along of an email that is passed on: the kinds of its parts and the names of its files, with its files and
+# without them. Each that isn't here has one text, and keeps it.
+BOTH = "alternative[plain, html]"
+ALONG = {
+    "two versions": (BOTH, [], BOTH, []),
+    "picture": ("related[html, png]", ["cover.png"], "related[html, png]", ["cover.png"]),
+    "pdf": (f"mixed[{BOTH}, pdf]", ["invoice.pdf"], f"mixed[{BOTH}]", []),
+    "picture, calendar and pdf": ("mixed[alternative[plain, related[html, png]], pdf]", ["cover.png", "invoice.pdf"],
+                                  "mixed[alternative[plain, related[html, png]]]", ["cover.png"]),
+    "mixed of one": ("mixed[html]", [], "mixed[html]", []),
+    "related of one": (f"related[{BOTH}]", [], f"related[{BOTH}]", []),
+    "invitation": (f"mixed[{BOTH}, ics]", ["invite.ics"], f"mixed[{BOTH}]", []),
+    "invitation without a word": ("alternative[plain]", [], "alternative[plain]", []),
+    "invitation with empty html": (BOTH, [], BOTH, []),
+    "invitation as a file, without a word": ("mixed[alternative[plain], ics]", ["invite.ics"],
+                                             "mixed[alternative[plain]]", []),
+    "signed": (f"mixed[{BOTH}]", [], f"mixed[{BOTH}]", []),
+    "amp": (BOTH, [], BOTH, []),
+    "two html versions": (BOTH, [], BOTH, []),
+    "two html versions, one with a picture": (f"mixed[{BOTH}, png]", ["cover.png"], BOTH, []),
+    "pdf in a version": ("mixed[alternative[html], pdf]", ["invoice.pdf"], "alternative[html]", []),
+    "two html parts": ("mixed[html, html]", [], "mixed[html, html]", []),
+    "pdf as a version": ("mixed[alternative[plain], pdf]", ["invoice.pdf"], "alternative[plain]", []),
+    "pdf and calendar as versions": ("mixed[plain, alternative[calendar], pdf]", ["text/calendar", "invoice.pdf"],
+                                     "mixed[plain]", []),
+    "html is a picture": (BOTH, [], BOTH, []),
+    "html is empty": ("alternative[plain]", [], "alternative[plain]", []),
+    "attached email": ("mixed[html, rfc822[plain]]", ["old.eml"], "mixed[html]", []),
+    "text around a video": ("mixed[plain, mp4, plain]", ["v.mp4"], "mixed[plain, plain]", []),
+    "pdf alone": ("mixed[plain, pdf]", ["invoice.pdf"], "mixed[plain]", []),
+    "pdf in mixed": ("mixed[plain, mixed[pdf]]", ["invoice.pdf"], "mixed[plain]", []),
+    "picture alone": ("mixed[plain, png]", ["image/png"], "mixed[plain]", []),
+    "no parts": ("plain", [], "plain", []),
+    "MAIL": (BOTH, [], BOTH, []),
+    "MAIL_OBJECT": ("mixed[alternative[plain, related[html, png]], pdf]", ["bridge.png", "The form, 2027.pdf"],
+                    "alternative[plain, related[html, png]]", ["bridge.png"]),
+    "MAIL_FILES": ("alternative[plain, mixed[html, png, pdf, html]]", ["bridge.png", "form.pdf"],
+                   "alternative[plain, mixed[html, png, html]]", ["bridge.png"]),
+    "IPHONE_PICTURE": ("alternative[plain, related[html, png]]", ["image0.png"],
+                       "alternative[plain, related[html, png]]", ["image0.png"]),
+    "IPHONE": ("mixed[plain, png, plain]", ["IMG_0412.png"], "mixed[plain, plain]", []),
+    "IPHONE_BOLD": (BOTH, [], BOTH, []),
+    "GMAIL_BOLD": (BOTH, [], BOTH, []),
+    "GMAIL": (f"mixed[related[{BOTH}, png], pdf]", ["bridge.png", "form.pdf"],
+              f"mixed[related[{BOTH}, png]]", ["bridge.png"]),
+}
+HEADING = "From: Corner Books <letters@corner-books.example>\nSubject: <b>Books</b> & more"
+
+
+def passed(data, files=True, looked_at=None):
+    """An email as it's passed on, below the heading."""
+    return formatted.forwarded(formatted.below(data.decode("latin-1")).encode("latin-1"), HEADING, files,
+                               looked_at or whole(data))
+
+
+def tree(part):
+    """The kind of a part, with those of the parts in it."""
+    kind = part.get_content_subtype()
+    return f"{kind}[{', '.join(map(tree, part.get_payload()))}]" if part.is_multipart() else kind
+
+
+def source(part):
+    """The text of a part as it's written, with one kind of line end."""
+    return to_text(part.get_payload(decode=True), part.get_content_charset()).replace("\r\n", "\n").strip()
 
 
 def found(data):
@@ -341,7 +410,8 @@ class WordsTest(unittest.TestCase):
         for kind, charset, new, after in (
                 ("text/plain", "iso-8859-1", "schön", "iso-8859-1"), ("text/plain", "iso-8859-1", "日本", "utf-8"),
                 ("text/html", "iso-8859-1", "日本", "iso-8859-1"), ("text/plain", "us-ascii", "schön", "utf-8"),
-                ("text/plain", "ascii", "schön", "utf-8")):
+                ("text/plain", "ascii", "schön", "utf-8"), ("text/plain", "shift_jis", "¥5", "utf-8"),
+                ("text/plain", "shift_jis", "本", "shift_jis"), ("text/html", "utf-16", "schön", "utf-8")):
             with self.subTest([charset, new]):
                 changed, _ = formatted.reworded(single(kind, "Gr" + "üß" * (charset[0] == "i") + "e, old", charset), "old", new)
                 part, = found(changed)
@@ -382,3 +452,201 @@ class WordsTest(unittest.TestCase):
                      alternative(("text/plain", "Hi."), ("text/plain", "You."), kind="mixed")):
             changed, _ = formatted.reworded(formatted.taken(data), "Hi.", "")
             self.assertNotIn("Hi.", whole(changed).text)
+
+
+class PassedOnTest(unittest.TestCase):
+    """An email that goes along with a forward."""
+    maxDiff = None
+
+    def refused(self, why, function, *args):
+        with self.assertRaises(Trouble) as caught:
+            function(*args)
+        self.assertEqual(str(caught.exception), why)
+
+    def test_what_goes_along(self):
+        """Each text as it's shown, with its plain version, the pictures in it, and the files if they're wanted. No
+        other version of it and no signature."""
+        for name, data in {**layouts.RECEIVED, **layouts.EACH}.items():
+            kind = tree(email.message_from_bytes(data))
+            expected = ALONG.get(name, (kind, [], kind, []))
+            for files, kinds, names in ((True, *expected[:2]), (False, *expected[2:])):
+                with self.subTest(name, files=files):
+                    out = passed(data, files)
+                    self.assertEqual((tree(email.message_from_bytes(out)), [name for name, _ in whole(out).files]),
+                                     (kinds, names))
+                    self.assertEqual(formatted.for_others(out), out)
+                    self.assertEqual(out.lower().count(b"mime-version"), 1)
+
+    def test_it_is_the_original(self):
+        """But for the heading, which is in front of its text and behind what that has for all of it. Each other part is
+        as it was, and a plain version says what the formatted one does."""
+        put_in = formatted.in_front(HEADING)
+        self.assertEqual(put_in, f'<div style="{formatted.STYLE}">From: Corner Books &lt;letters@corner-books.example'
+                                 "&gt;<br>Subject: &lt;b&gt;Books&lt;/b&gt; &amp; more<br><br></div>")
+
+        def same(part):
+            return part["Content-Type"], part["Content-ID"], part.get_payload()
+        for name, data in {**layouts.RECEIVED, **layouts.EACH}.items():
+            with self.subTest(name):
+                out = passed(data)
+                mail, was = email.message_from_bytes(out), [same(part) for part in found(data)]
+                first = next(seen(mail)).part
+                # An attached email has a test of its own.
+                others = [part for part in parts(mail) if part is not first and not part.is_multipart()]
+                if kind_of(first) == "text/html":
+                    now = source(first)
+                    self.assertEqual(now.count(put_in), 1)
+                    self.assertIn(now.replace(put_in, ""), [
+                        source(part) for part in found(data) if kind_of(part) == "text/html"])
+                    plain = [part for part in others if kind_of(part) == "text/plain"]
+                    self.assertEqual([source(part) for part in plain], [whole(out).text] * len(plain))
+                    others = [part for part in others if part not in plain]
+                self.assertEqual([part for part in map(same, others) if part not in was], [])
+        for name, front in (
+                ("html", '<!DOCTYPE html><html><head><style>p{color:#800}</style></head><body bgcolor="#f4f4f4">'),
+                ("no body", ""), ("words before the body", ""),
+                ("pre", "<html>\n<head>\n</head>\n<body>"), ("open tags", "<html><body>"), ("two bodies", '<body class="a">'),
+                ("body in a comment", '<html><head></head><!--[if mso]><body class="mso"><![endif]-->'
+                                      '<!--[if !mso]><!--><body style="background:#efe">')):
+            html, = found(passed(layouts.RECEIVED[name]))
+            self.assertEqual(source(html).partition(put_in)[0], front)
+
+    def test_an_attached_email_stays_as_it_is(self):
+        """But for a space that Python puts behind the colon of a line without one, which means nothing in mail."""
+        inner = layouts.OLD_EMAIL.partition(b"\r\n\r\n")[2]
+        self.assertIn(inner.replace(b"From:T", b"From: T"), passed(layouts.RECEIVED["attached email"]))
+
+    def test_how_it_is_written(self):
+        """In the encoding that it has, unless that's unknown, lacks a character or has the usual ones in another way.
+        What couldn't be read is seen as before."""
+        for name, charset in (
+                ("html", "utf-8"), ("latin-1", "iso-8859-1"), ("plain latin-1", "iso-8859-1"),
+                ("shift-jis", "shift_jis"), ("another set in meta", "iso-2022-jp"), ("utf-16", "utf-8"),
+                ("unknown set", "utf-8"), ("wrong bytes", "utf-8"), ("no mime", "utf-8")):
+            with self.subTest(name):
+                data = layouts.RECEIVED[name]
+                out = passed(data)
+                part, = found(out)
+                self.assertEqual(part.get_content_charset(), charset)
+                self.assertEqual(whole(out).text, f"{HEADING}\n\n{whole(data).text}")
+        self.assertIn("本の知らせ", whole(passed(layouts.RECEIVED["shift-jis"])).text)
+        out, _ = formatted.with_words(passed(layouts.RECEIVED["plain latin-1"]), "", "¥5 日本")
+        self.assertEqual((found(out)[0].get_content_charset(), whole(out).text),
+                         ("utf-8", f"¥5 日本\n\n{HEADING}\n\nUn café."))
+
+    def test_any_words_in_front(self):
+        """They're seen as they come back, what is below them stays, and without them all is as before."""
+        pick = random.Random(4)
+        bits = ["Hi", "<b>", "</div>", "&amp;", "&#65;", "&", "\n", "\n\n", " ", "  ", "\u00a0", "\t", "é", "¥", "本",
+                "\u202e", "\u200b", "👩\u200d🔧", "<!--", '"', "From: x", "> "]
+        for name in ("html", "pdf", "picture", "invitation", "shift-jis", "latin-1", "open tags", "html is a picture",
+                     "words before the body", "plain", "plain indented", "text around a video", "pdf alone", "nothing"):
+            data = passed(layouts.RECEIVED[name])
+            below = whole(data)
+            plain = kind_of(next(seen(email.message_from_bytes(data))).part) == "text/plain"
+            for _ in range(60):
+                one, two = (visible("".join(pick.choices(bits, k=pick.randint(1, 9)))).strip() for _ in range(2))
+                with self.subTest([name, one, two]):
+                    once, first = formatted.with_words(data, "", one)
+                    twice, second = formatted.with_words(once, first, two)
+                    for out, words, typed in ((once, first, one), (twice, second, two)):
+                        seen_now = "\n\n".join(filter(None, [words, below.text]))
+                        self.assertEqual(whole(out), below._replace(text=seen_now))
+                        self.assertEqual(words.split(), typed.split())
+                        self.assertTrue(words == typed or not plain)
+                    out, _ = formatted.with_words(twice, second, "")
+                    self.assertEqual(whole(out), below)
+                    self.assertEqual(*([source(part) for part in found(one) if kind_of(part).startswith("text/")]
+                                       for one in (out, data)))
+
+    def test_words_of_another_version(self):
+        """They aren't taken for a part of the original."""
+        for name in ("html", "pdf"):
+            out, words = formatted.with_words(passed(layouts.RECEIVED[name]), "", "Hi Dana.")
+            with unittest.mock.patch.object(formatted, "STYLE", "color: #000"):
+                self.refused("Your words in it were written by another version of this plugin, so they can't be "
+                             "changed. Drop it, and forward the email anew", formatted.with_words, out, words, "Hello.")
+
+    def test_what_claude_did_not_look_at(self):
+        """It looked at the email as it came. Spaces make no difference, since the text has something in front now."""
+        why = "with your words in front, its text would be another one than Claude looked at"
+        for name in ("html", "plain indented"):
+            data = layouts.RECEIVED[name]
+            looked_at = whole(data)
+            for other in (looked_at._replace(text=looked_at.text + " more"), looked_at._replace(text=""),
+                          looked_at._replace(hidden="Another line")):
+                self.refused(why, passed, data, True, other)
+        picture = layouts.RECEIVED["html is a picture"]
+        self.assertEqual(whole(passed(picture)).text, HEADING)
+        self.refused(why, passed, picture, True, whole(picture)._replace(hidden="Another line"))
+
+    def test_no_place_for_words(self):
+        """What is passed on always has one."""
+        self.refused("there is no text in it that words could stand in front of",
+                     formatted.with_words, layouts.INVOICE, "", "Hi.")
+
+    def test_one_that_nobody_can_read_for_sure(self):
+        """Python finds no parts in the inner container here, and another program might."""
+        for words in ("Hi.", "Hé."):
+            self.refused("its parts can't be told apart", passed, layouts.TOP + layouts.mail(
+                f"Content-Type: multipart/mixed; boundary=a\n\n--a\nContent-Type: multipart/mixed\n\n{words}\n--a--\n"))
+
+    def test_any_layout(self):
+        """It's passed on, or the user gets to know that it can't be."""
+        pick = random.Random(5)
+        leaves = [*map(layouts.text, ("", " ", "hi\n")), *map(layouts.html, (
+            "", "<p>&nbsp;</p>", "<p>yo</p>", '<img src="cid:cover">')), layouts.ENTRY, layouts.INVOICE, layouts.COVER,
+            layouts.leaf("text/x-amp-html", "<p>amp</p>"), layouts.OLD_EMAIL]
+
+        def some(depth=0):
+            if depth == 3 or pick.random() < .45:
+                return pick.choice(leaves)
+            return layouts.several(pick.choice(("mixed", "alternative", "related", "signed")),
+                                   *(some(depth + 1) for _ in range(pick.randint(1, 3))))
+        done, number = 0, 1500
+        for _ in range(number):
+            data, files = layouts.TOP + some(), pick.random() < .7
+            with self.subTest(data):
+                try:
+                    out = passed(data, files)
+                except Trouble:
+                    continue
+                done += 1
+                self.assertTrue(whole(out).text.startswith(HEADING))
+                self.assertLessEqual({name for name, _ in whole(out).files}, {name for name, _ in whole(data).files})
+        self.assertGreater(done, number * .9)
+
+    def test_files_at_the_end(self):
+        """Behind what is there, in place of the last ones that were put there, and the same each time."""
+        one, two, three = (formatted.file_part(f"{name}.txt", name.encode()) for name in ("one", "two", "three"))
+        for name, inside in (("html", ["html"]), ("two versions", [BOTH]), ("pdf", [BOTH, "pdf"]),
+                             ("picture", ["related[html, png]"])):
+            data = passed(layouts.RECEIVED[name])
+            files = whole(data).files
+
+            def has(out, *names):
+                mail = email.message_from_bytes(out)
+                self.assertEqual(tree(mail), f"mixed[{', '.join([*inside, *(['plain'] * len(names))])}]")
+                self.assertEqual(whole(out), whole(data)._replace(
+                    files=[*files, *((f"{name}.txt", len(name)) for name in names)]))
+                self.assertEqual([part.get_payload(decode=True).decode() for part in found(out)[len(found(data)):]],
+                                 [*names])
+            with self.subTest(name):
+                both = formatted.attached(data, [one, two])
+                self.assertEqual(both, formatted.attached(data, [one, two]))
+                has(both, "one", "two")
+                has(formatted.attached(both, [three]), "one", "two", "three")
+                has(formatted.attached(both, [three], 2), "three")
+                has(formatted.attached(both, [], 2))
+
+    def test_a_file_as_a_part(self):
+        data = bytes(range(256)) * 20
+        any_kind = "application/octet-stream"
+        for name, kind in (("form.pdf", "application/pdf"), ("a.TXT", "text/plain"), ("old.eml", any_kind),
+                           ("page.mhtml", any_kind), ("a.tar.gz", any_kind), ("no ending", any_kind),
+                           ("letter.docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"),
+                           ('Ü "1"; x.png', "image/png")):
+            part = email.message_from_bytes(formatted.file_part(name, data).as_bytes())
+            self.assertEqual((part.get_content_type(), part.get_content_disposition(), whole(part.as_bytes()).files),
+                             (kind, "attachment", [(name, len(data))]))
+            self.assertEqual(hashlib.sha256(part.get_payload(decode=True)).digest(), hashlib.sha256(data).digest())
