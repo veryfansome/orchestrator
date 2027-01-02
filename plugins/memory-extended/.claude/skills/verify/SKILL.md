@@ -1,6 +1,6 @@
 ---
 name: verify
-description: How to see a change to memory-extended work without touching the user's own store. Use to verify a change in plugins/memory-extended.
+description: How to see a change to memory-extended work without touching the user's own store. Use to verify a change in plugins/memory-extended, or in plugins/shared, whose code it uses.
 ---
 
 # Verify a change to memory-extended
@@ -9,7 +9,7 @@ A change shows in what a command prints or writes, in what a hook tells Claude, 
 
 ## Commands and hooks
 
-They write to `~/.orchestrator/memory-extended/` and `~/.claude/`, which hold the user's real memories and settings. Give each one another home, and call it by its path, because a bare `people` runs the installed plugin:
+They write to `~/.orchestrator/` and `~/.claude/`, which hold the user's real memories and settings. Give each one another home, and call it by its path, because a bare `people` runs the installed plugin:
 
 ```
 T=$(mktemp -d); P=$PWD/plugins/memory-extended/bin
@@ -24,13 +24,14 @@ HOME=$T $P/memory-extended-init
 
   With `turns` in place of `add`, it lists the turns of this conversation. `add` with the times of two earlier ones as `--from` and `--to` should name these turns, and `read` should then print from the one to the other.
 
-  `session-pointers remind` is what the hooks run, with the event on stdin. With `"hook_event_name": "UserPromptSubmit"`, a `session_id` of your own and the `transcript_path` of a long session, it prints a reminder once. To see what Claude does with one, run `claude -p` with `--setting-sources project`, hooks in `--settings` that call a copy of the plugin with a small `REMIND`, and `HOME=$T` for that copy alone.
+  `session-pointers remind` is what the hooks run, with the event on stdin. With `"hook_event_name": "UserPromptSubmit"`, a `session_id` of your own and the `transcript_path` of a long session, it prints a reminder once. To see what Claude does with one, run `claude -p` with `--setting-sources project`, hooks in `--settings` that call a copy of the plugin (`cp -RL`, since some of its files are links) with a small `REMIND`, and `HOME=$T` for that copy alone.
 - **`people recall`** is what the hooks run, with the event on stdin. It tells each match once per `session_id`.
-- **`todos`** depends on the project, which is the repo or folder it runs in. To see scopes work, run it in two folders under `$T`, with `todos cover <scope>` in one of them. `todos` also comes up through `people recall`, on `SessionStart` too, and what the user sees is in `systemMessage`. To let a week pass, move back the date in its `Due` line and the day on which it was last shown:
+- **`todos`** depends on the project, which is the repo or folder it runs in. To see scopes work, run it in two folders under `$T`, with `scopes cover <scope>` in one of them. `todos` also comes up through `people recall`, on `SessionStart` too, and what the user sees is in `systemMessage`. To let a week pass, move back the date in its `Due` line and the day on which it was last shown:
 
   ```
   sqlite3 $T/.orchestrator/memory-extended/.index.sqlite3 "UPDATE shown SET day = date(day, '-7 days')"
   ```
+- **`scopes`** is a link to `plugins/shared/`, as some files in `lib/` are, and its list is `$T/.orchestrator/scopes.json`. A change there goes through `plugins/shared/tests/run` and the suite of each plugin that has a link to it. `LINKS` in `plugins/shared/tests/test_links.py` lists these, and `plugins/shared/README.md` says what else to mind.
 - **What rests on a note** is told by `people recall` too, in the session that changed the note. Put a rule with a line such as `- Note: The studio is in people/dana-whitlock.md` into `$T/.orchestrator/mail/rules.md`, save that person, and then:
 
   ```

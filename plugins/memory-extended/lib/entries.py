@@ -15,6 +15,9 @@ import sqlite3
 import sys
 import unicodedata
 
+import scopes
+from project import project
+
 STORE = os.path.expanduser("~/.orchestrator/memory-extended")
 # Without the home directory, so that a path written with ~ counts too.
 ANY_HOME = "/.orchestrator/memory-extended"
@@ -203,11 +206,8 @@ def extract(text, strict, saved=()):
 
 def keys(kind, value):
     """The keys of a value, or none when it isn't one of its kind. Values with the same keys are the same."""
-    if kind == "scope":  # a project's directory, or a word
-        value = unicodedata.normalize("NFC", value)
-        if value.startswith("/"):
-            return {os.path.normpath(value)}
-        return {value.lower()} if re.fullmatch(r"[^\s/(),-][^\s/(),]*", value) and re.search(r"\w", value) else set()
+    if kind == "scope":
+        return scopes.keys([value])
     value = plain(value)
     if kind == "name":
         return {" ".join(words).lower() for words in runs(value, longest=99)}
@@ -255,8 +255,10 @@ def value_line(folder, line):
         return None
     kind = FOLDERS[folder] if match[1].lower() == "name" else match[1].lower()
     value = line.partition(": ")[2].rstrip()
-    if kind == "todo" or kind == "scope" and value.startswith("/"):
-        return kind, value, None  # the brackets in these are their own
+    if kind == "todo":
+        return kind, value, None  # the brackets in it are its own
+    if kind == "scope":
+        return (kind, *scopes.split(value))
     return kind, match[2], match[3]
 
 
@@ -606,8 +608,7 @@ def already_saved(db, folder, values):
     """{(kind, key, value): files} of which others in the folder have the same whole name, email or handle."""
     hits = {}
     if folder == "todos":  # the same words can be another todo elsewhere
-        import todos  # here, because it needs this module too
-        scopes = todos.covered(todos.project()) | todos.keys(value for kind, value, _ in values if kind == "scope")
+        here = scopes.covered(project()) | scopes.keys(value for kind, value, _ in values if kind == "scope")
     for kind, value, _ in values:
         if kind not in (FOLDERS[folder], "email", "handle"):
             continue  # people share an org, a phone or an address
@@ -615,7 +616,7 @@ def already_saved(db, folder, values):
         files = [file for file in having(db, kind, key) if file.startswith(f"{folder}/")
                  and not db.execute("SELECT 1 FROM key WHERE file = ? AND kind = 'done'", (file,)).fetchone()]
         if kind == "todo":
-            files = [file for file in files if any(file in having(db, "scope", scope) for scope in scopes)]
+            files = [file for file in files if any(file in having(db, "scope", scope) for scope in here)]
         if kind == "name":  # "Sam Lee" is a part of "Sam Lee Jones" but isn't the same name
             files = [file for file in files if any(
                 k == "name" and keys(k, v) == keys("name", value) for _, k, v in parse(file, stored_text(db, file)))]
@@ -732,7 +733,7 @@ def find(text, everything=False):
         # Without the paths of projects, which would match a search for "github", for example.
         rows = []
         for file, entry in db.execute("SELECT file, text FROM entry WHERE file LIKE 'todos/%'"):
-            paths = {number for number, kind, value in parse(file, entry) if kind == "scope" and value[0] == "/"}
+            paths = {number for number, kind, value in parse(file, entry) if kind == "scope" and value.startswith("/")}
             rows.append((file, "\n".join(line for number, line in enumerate(entry.split("\n")) if number not in paths)))
         with db:
             db.execute("BEGIN")  # one transaction, which is faster

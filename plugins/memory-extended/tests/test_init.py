@@ -11,7 +11,7 @@ PLUGIN = Path(__file__).resolve().parent.parent
 INIT = PLUGIN / "bin" / "memory-extended-init"
 RULES = ["Read(~/.orchestrator/memory-extended/**)", "Edit(~/.orchestrator/memory-extended/**)",
          "Bash(session-pointers *)", "Bash(people *)", "Bash(orgs *)",
-         "Bash(todos *)"]
+         "Bash(todos *)", "Bash(scopes *)"]
 IMPORT = "@~/.orchestrator/memory-extended/MEMORY.md"
 
 

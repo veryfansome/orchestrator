@@ -1,0 +1,16 @@
+#!/usr/bin/env python3
+"""Say which scopes this project covers and which others are in use, or change what it covers.
+
+A scope says where something comes up: in one project, or in each that covers a word such as
+"club". A project covers what belongs to it alone, and the scopes that you give it here. Without
+a command, this prints both. The list is ~/.orchestrator/scopes.json.
+"""
+import os
+import sys
+
+# They are in ../scopes/ here, and in the lib/ of a plugin that was copied, which has files in place of links.
+here = os.path.dirname(os.path.realpath(__file__))
+sys.path[:0] = [os.path.join(here, "../scopes"), os.path.join(here, "../lib")]
+import scopes
+
+scopes.main(__doc__)

@@ -27,7 +27,7 @@ Setup does three things, and is safe to re-run:
 
 - Creates the store, with starter memories.
 - Imports the index of shared memories in `~/.claude/CLAUDE.md`, which is how it loads in every session, subagents included.
-- Adds rules to `~/.claude/settings.json` that let Claude read and edit the store, and run `session-pointers`, `people`, `orgs` and `todos`, without asking.
+- Adds rules to `~/.claude/settings.json` that let Claude read and edit the store, and run `session-pointers`, `people`, `orgs`, `todos` and `scopes`, without asking.
 
 ## The store
 
@@ -38,10 +38,17 @@ Setup does three things, and is safe to re-run:
 ├── session-pointers/  one file per session
 ├── people/            one file per person
 ├── orgs/              one file per org
-├── todos/             one file per todo, and what each project covers
+├── todos/             one file per todo
 ├── .index.sqlite3     built from people/, orgs/ and todos/
 ├── usage.json         how often people and orgs came up, and whether it helped
 └── browse.html        the last page made by /memory-extended:browse
+```
+
+The list of what each project [covers](#scopes) lies beside it:
+
+```
+~/.orchestrator/
+└── scopes.json   which scopes each project covers
 ```
 
 You can edit or delete any of it by hand. Changes to people, orgs and todos count from the next session or the next command, and Claude's own edits count at once. `.index.sqlite3` and `browse.html` are made again when needed. The index also has the day on which each todo was last shown. `usage.json` is made again too, but only from the transcripts that Claude Code still has.
@@ -50,7 +57,7 @@ A new session loads the index of the shared memories, the project's recent sessi
 
 The files stay on this machine. What Claude reads from them becomes part of the conversation.
 
-With [history](../history/), earlier versions of the notes, todos, memories and `usage.json` are kept, also of what you delete, and can be put back.
+With [history](../history/), earlier versions of the notes, todos, memories, `usage.json` and `scopes.json` are kept, also of what you delete, and can be put back.
 
 ## Shared memories
 
@@ -185,13 +192,7 @@ todos done renew-the-car-registration
 
 ### Where a todo comes up
 
-A todo without `--scope` belongs to the project it was added in, and comes up only there. A scope is any word you like. A project gets the todos of a scope once you run this in it:
-
-```
-todos cover personal club
-```
-
-Until then a project covers only its own todos, so private ones don't come up at work. `todos cover` shows what a project covers and which other scopes are in use, and `todos uncover` stops it. If you move a project's folder, run `todos cover <old folder>` in the new one to take its todos along.
+A todo without `--scope` belongs to the project it was added in, and comes up only there. With one, it comes up in each project that covers that [scope](#scopes), and `todos add` says which those are.
 
 ### When it comes up
 
@@ -226,6 +227,29 @@ Nothing runs between sessions, so this isn't an alarm.
 
 `todos list` shows the open todos that can come up in this project, with their dates and steps, and `todos list --all` shows every one. Done todos keep their file, and `todos update <file> --due <date>` opens one again.
 
+## Scopes
+
+A scope says in which projects a todo comes up. It's a word of your choice, such as `personal`, or a project's folder. **A project covers its own folder, and the words that you give it:**
+
+```
+scopes                        # what this project covers, and which other scopes are in use
+scopes cover personal club    # have the todos with these scopes come up here
+scopes uncover club           # stop that
+```
+
+```
+$ scopes
+/Users/x/house covers: its own, personal
+Other projects also cover: club
+In use, and no project covers them: garden (2 todos)
+```
+
+Until a project covers a word, the todos with that scope don't come up there. So private ones don't come up at work.
+
+- **When you move a project's folder,** run `scopes cover <old folder>` in the new one. It takes its todos along, and what it covered.
+- **The list is `~/.orchestrator/scopes.json`,** with the folder of each project and its scopes. You can edit it by hand. When it can't be read, a project's own todos still come up, and the session says so.
+- **With Claude Code's sandbox on,** `scopes cover` and `scopes uncover` need write access to `~/.orchestrator/`, or have to run outside of it.
+
 ## Browse
 
 `/memory-extended:browse` opens a page in your browser with the shared memories, people and orgs, and the current project's memories, todos and session pointers. You can search and filter it, read each record, and copy its file's path to edit it. An org also shows who and what belongs to it, and people and orgs show the open todos about them. A session pointer shows in how many sessions Claude followed it with `session-pointers read`, and when that was last. It counts from version 0.11.0 on. Memories of other projects are left out, and so are todos that can't come up in this one.
@@ -258,8 +282,8 @@ To uninstall, ask Claude to run `memory-extended-init --uninstall`, then:
 claude plugin uninstall memory-extended@orchestrator
 ```
 
-The store stays where it is, and so do earlier versions that [history](../history/) kept.
+The store stays where it is, and so do `scopes.json` and earlier versions that [history](../history/) kept.
 
 ## Tests
 
-`tests/run` tests the commands and hooks. What Claude does with them is tested in [evals](../evals/). `/verify` tries a change for real, following [its skill](.claude/skills/verify/SKILL.md) for this plugin.
+`tests/run` tests the commands and hooks, and `PYTHON=/usr/bin/python3 tests/run` does so with the Python that comes with macOS. `scopes` is tested in [shared](../shared/), where its code is. What Claude does with them is tested in [evals](../evals/). `/verify` tries a change for real, following [its skill](.claude/skills/verify/SKILL.md) for this plugin.

@@ -21,6 +21,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "lib"))
 import entries
 import links
+import scopes
 import todos
 import usage
 
@@ -98,7 +99,7 @@ def memories(folder, kind):
     return found
 
 
-def notes(folder, kind, scopes=()):
+def notes(folder, kind, covered=()):
     """The people, orgs or open todos. Each has what others call it, and the links its lines make to others."""
     found = []
     for path in (STORE / folder).glob("[!.]*.md"):
@@ -110,7 +111,7 @@ def notes(folder, kind, scopes=()):
         def keys(wanted):
             return [key for _, kind, _, key in values if kind == wanted]
 
-        if folder == "todos" and (keys("done") or not scopes & set(keys("scope"))):
+        if folder == "todos" and (keys("done") or not covered & set(keys("scope"))):
             continue
         title = re.match(r"#[ \t]+(.+)\n?", text)
         note = re.search(r"^## Notes\s+- (.+)", text, re.M | re.I)
@@ -168,7 +169,7 @@ def main():
         date = usage.passed(f"{r['about']}\n{r['text']}", r["time"])
         if date and not r["problem"]:
             r["problem"] = f"Mentions {date}, which has passed since this was last changed."
-    records += (notes("todos", "Todos", todos.covered(project)) + broken_links(known) + pointers(module)
+    records += (notes("todos", "Todos", scopes.covered(project)) + broken_links(known) + pointers(module)
                 + usage_records(known))
     records.sort(key=lambda r: r["time"], reverse=True)
     for r in records:

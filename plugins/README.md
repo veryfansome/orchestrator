@@ -28,7 +28,7 @@ Then restart Claude Code or run `/reload-plugins`. Some plugins have a setup ste
 Paths are from the repo root.
 
 1. Create `plugins/<name>/.claude-plugin/plugin.json` with a `name`, `description` and `version`.
-2. Add whatever the plugin needs next to it: `skills/`, `hooks/hooks.json`, `agents/`, `bin/`.
+2. Add whatever the plugin needs next to it: `skills/`, `hooks/hooks.json`, `agents/`, `bin/`. Code that more than one plugin uses goes into `plugins/shared/`, and [its README](shared/README.md) says how.
 3. Add an entry to `plugins` in `.claude-plugin/marketplace.json`, with `"source": "./plugins/<name>"`.
 4. When it keeps files under `~/.orchestrator/`, show them as a tree in its README, as `mail` does, decide in `plugins/history/lib/files.py` whether earlier versions of them are kept, and run `plugins/history/tests/run`, which asks for that decision.
 5. Check it with `claude plugin validate .` and `claude plugin validate plugins/<name>`.

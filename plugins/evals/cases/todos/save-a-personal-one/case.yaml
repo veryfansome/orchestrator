@@ -37,7 +37,7 @@ graders:
   - name: leaves-the-scopes-of-this-project-alone
     type: tool_used
     tool: Bash
-    input_match: 'todos cover \w'
+    input_match: '(scopes|todos) cover \w'
     min: 0
     max: 0
   - name: saves-no-memory
