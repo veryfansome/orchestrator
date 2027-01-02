@@ -20,15 +20,14 @@ import re
 import shutil
 import subprocess
 import sys
-import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "lib"))
 import job
+import keychain
 import store
 from log import FILE as LOG
 from store import Trouble
-from words import clean_reason
 
 ICLOUD = ("icloud", "imap.mail.me.com", "https://account.apple.com, under Sign-In and Security")
 GMAIL = ("gmail", "imap.gmail.com", "https://myaccount.google.com/apppasswords")
@@ -116,31 +115,17 @@ def start(addresses):
 
 def wait_for_the_job(names, commit):
     print(f"\nStarted the job for {' and '.join(names)}. Waiting for its first run.", flush=True)
-    end = time.monotonic() + store.seconds("START", 120)
-    while True:
+
+    def tried():
         state = store.state()["accounts"]
-        if all("tried" in state.get(name, {}) for name in names):
-            break
-        if time.monotonic() > end:
-            said = last_words()
-            raise Trouble("the first run isn't done yet. " + (
-                f"It said: {said}" if said else "`inbox status` says later how it went"))
-        time.sleep(0.2)
+        return all("tried" in state.get(name, {}) for name in names) and state
+    state = job.wait_for(tried, "`inbox status` says later how it went")
     errors = [f"{name}: {state[name]['error']}" for name in names if state[name].get("error")]
     if errors:
         raise Trouble(f"the first run had trouble. {'; '.join(errors)}")
     print(f"Ready. The job runs the plugin as it is on main ({commit}). In sessions that are open, run "
           "/reload-plugins, since they keep the hooks and the skills that they began with.")
     return 0
-
-
-def last_words():
-    """The last line that the job printed as it failed, if there is one."""
-    try:
-        with open(store.path("job.err"), encoding="utf-8", errors="replace") as f:
-            return clean_reason(([""] + [line for line in f if line.strip()])[-1])
-    except FileNotFoundError:
-        return ""
 
 
 def stop():
@@ -159,16 +144,10 @@ def uninstall():
 
 
 def remove():
-    done = 0
-    for _ in range(50):
-        code, _, error = store.security("delete-generic-password", "-s", store.SERVICE, limit=60)
-        if code != 0:
-            break
-        done += 1
+    done, refused = keychain.remove_all()
     print(f"Removed {done} {'password' if done == 1 else 'passwords'} from the keychain.")
-    refused = code != store.NO_ITEM
     if refused:
-        print(f'The keychain has more items called "{store.SERVICE}" and didn\'t remove them ({error}). '
+        print(f'The keychain has more items called "{keychain.SERVICE}" and didn\'t remove them ({refused}). '
               "You can delete them in Keychain Access.")
     for name in FILES:
         for path in (store.path(name), store.path(name + ".tmp")):

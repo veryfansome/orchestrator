@@ -1,6 +1,6 @@
 ---
 name: verify
-description: How to see a change to memory-extended work without touching the user's own store. Use to verify a change in plugins/memory-extended, or in plugins/shared, whose code it uses.
+description: How to see a change to memory-extended work without touching the user's own store. Use to verify a change in plugins/memory-extended, or in plugins/shared/scopes or plugins/shared/bin, whose code it uses.
 ---
 
 # Verify a change to memory-extended

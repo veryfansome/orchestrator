@@ -1,6 +1,7 @@
 import base64
 import datetime
 import json
+import os
 import re
 from unittest import mock
 
@@ -144,7 +145,7 @@ class CopyTest(MailTest):
         messages.append(found)
         self.assertEqual({*download.VALUES, *download.TIMES}, set(vars(messages[0])))
         accounts = [{"name": "you", "address": ADDRESS, "host": "imap.example"}]
-        with mock.patch.object(download.store, "path", lambda *names: str(self.store.joinpath(*names))):
+        with mock.patch.dict(os.environ, HOME=str(self.home)):
             download.save(download.Mail(messages, datetime.datetime.now(UTC), ["Remark"]), accounts, 7)
             copy = download.saved(accounts, 7, lambda _: {False})
         self.assertEqual([vars(found) for found in copy.messages], [vars(found) for found in messages])

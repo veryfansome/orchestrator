@@ -90,7 +90,6 @@ import apply
 import download
 import drafts
 import imap
-import job
 import judge
 import letter
 import notes
@@ -159,7 +158,7 @@ def check(addresses):
     for said in rules.covers(found):
         print(f"  {said}")
     if not problems and not addresses:  # --start names them, and it's about to change what this says
-        print(job.applied(config["accounts"]))
+        print(status.applied(config["accounts"]))
     return 0 if fine and not problems else 1
 
 
@@ -284,7 +283,7 @@ def try_rules(draft, days, fresh, again):
     config = store.config()
     if not config["accounts"]:
         print(f"There are no accounts, so only the file was checked. It has {counted(len(rule_sets[-1]), 'rule')} "
-              f"and no errors.\n{job.applied([])}")
+              f"and no errors.\n{status.applied([])}")
         return 0 if fine else 1
 
     asked = judge.Judge(config["model"], notes.read(), None if fresh else store.answers(), store.save_answer,
@@ -303,7 +302,7 @@ def try_rules(draft, days, fresh, again):
     else:
         show_outcomes(messages, [found[0] for found in decisions])
     show_numbers([found[-1] for found in decisions], days, asked)
-    print(job.applied(config["accounts"]))
+    print(status.applied(config["accounts"]))
     return 0 if fine and mail.complete and not asked.down else 1
 
 

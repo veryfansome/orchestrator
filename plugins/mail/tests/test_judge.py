@@ -7,11 +7,13 @@ import unittest
 from unittest import mock
 
 from home import NEVER as NEVER_BY, PDF, PNG, UTC, MailTest, email
+import claude
 import store
+from claude import result, schema
 from judge import (
     AGAIN, ALWAYS, INSTRUCTIONS, LEAVE, LOOK, OPEN, Down, Failed, Judge, Question, about_email, about_rule,
-    instructions, result, schema)
-from message import LIMIT, Attachment, Message
+    instructions)
+from message import LIMIT, Attachment, Message, whole
 from rules import parse
 from sweep import decide
 
@@ -166,6 +168,23 @@ them to decide, and no other rule touches it.
             asked = about_email(big)
             self.assertIn("[The email is larger than 5 MB.", asked)
             self.assertEqual("[Only the first" not in asked, all_there)
+
+    def test_a_question_keeps_its_hash(self):
+        """The answers are kept by it. With another one, each email that comes up again is asked about and paid for once
+        more. So when a change means to ask again, such as other words in MEANING, put the new ones here. What is in the
+        .md files is left out."""
+        rule, made = parse(MENUS)[0][0], message("The menu", files=[("menu.pdf", PDF)])
+        with mock.patch.multiple("judge", INSTRUCTIONS="Judge it:\n{answers}\n", LOOK="Look.\n", AGAIN="Look back.\n"):
+            judge = Judge("claude-test", NOTES)
+            judge.pasts = {"you": None}
+            first = judge.question(rule, made)
+            asked = {"a rule": first, "with a file": judge.question(rule, made, made.attachments),
+                     "the look at files": judge.look(rule, made),
+                     "the second look": judge.again(first, {"answer": "unsure"}, made),
+                     "before reading": judge.question_before(made, whole(email("The menu", files=[("menu.pdf", PDF)])))}
+            self.assertEqual({name: judge.key(question)[:16] for name, question in asked.items()}, {
+                "a rule": "10b38add8a219cb6", "with a file": "55d49de4a1ae3da2", "the look at files": "074d9e6f6f52544c",
+                "the second look": "1f26f15e4b9912e5", "before reading": "6830a220bdfb2fc7"})
 
 
 class FilesTest(unittest.TestCase):
@@ -436,7 +455,7 @@ class AgainTest(unittest.TestCase):
                 raise answer
             return {"answer": answer, "why": f"so {answer}"}, 0.25
         for patch in (mock.patch.object(Judge, "call", call),
-                      mock.patch.object(store, "answer_records", lambda: self.saved)):
+                      mock.patch.object(claude, "answer_records", lambda: self.saved)):
             patch.start()
             self.addCleanup(patch.stop)
         self.judge = self.anew()
@@ -643,8 +662,9 @@ class JudgeTest(MailTest):
             self.claude(["" if down else "<sender>", "exit"], ["", "keep"])
             decision = decide(made, rules, self.judge(NOTES))
             self.assertEqual((decision.outcome, decision.down, decision.files), ("not judged", down, None))
-            self.assertEqual([call["question"][:8] for call in self.recorded("claude.jsonl")],
-                             ["<sender>", "<rule>\nN"] * number)
+            self.assertEqual([re.match("<sender>|<rule>\nName: .*", call["question"])[0]
+                              for call in self.recorded("claude.jsonl")],
+                             ["<sender>", "<rule>\nName: Menus"] * number)
         self.assertEqual((self.saved, self.questions()), ([], []))
         self.claude(["", "keep"])
         judge = Judge("claude-test", NOTES, limit=0)

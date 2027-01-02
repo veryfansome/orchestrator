@@ -20,13 +20,15 @@ class StartTest(MailTest):
         self.write("rules.md", SALE)
         self.repo = self.home / "clone"
         self.plugin = self.repo / "plugins" / "mail"
-        for folder in ("bin", "lib"):
-            shutil.copytree(PLUGIN / folder, self.plugin / folder, ignore=shutil.ignore_patterns("__pycache__"))
+        for folder in ("mail/bin", "mail/lib", "shared"):
+            shutil.copytree(PLUGIN.parent / folder, self.repo / "plugins" / folder, symlinks=True,
+                            ignore=shutil.ignore_patterns("__pycache__"))
         (self.plugin / "README.md").write_text("Read me.\n")
         self.git("init", "--quiet", "--initial-branch=main")
         self.commit("First")
         self.git("checkout", "--quiet", "-b", "work")
-        self.change("lib/words.py", "# checked out\n")
+        for name in ("lib/words.py", "../shared/job/folder.py"):
+            self.change(name, "# checked out\n")
         self.app = self.store / "app"
         self.plist = self.home / "Library" / "LaunchAgents" / "io.github.veryfansome.orchestrator.mail.plist"
 
@@ -73,7 +75,8 @@ class StartTest(MailTest):
         output = self.init("--start", "You@example.com")
         self.assertRegex(output, r"Ready\. The job runs the plugin as it is on main \([0-9a-f]+ of \d{4}-\d\d-\d\d\)\.")
         self.assertIn("/reload-plugins", output)
-        self.assertNotIn("# checked out", (self.app / "lib" / "words.py").read_text())
+        for name in ("words.py", "folder.py"):
+            self.assertNotIn("# checked out", (self.app / "lib" / name).read_text())
         self.assertEqual([path.name for path in self.store.glob("app*")], ["app"])
         self.assertEqual((self.state()["checked"], self.state()["error"]), (self.state()["tried"], None))
         self.assertEqual((self.started()["work"], self.state("work"), self.there("Filtered")), (None, {}, []))
@@ -134,6 +137,9 @@ class StartTest(MailTest):
         self.assertEqual((self.started()["you"], self.recorded("launchctl.jsonl")), (None, []))
 
     def test_a_job_that_does_not_work(self):
+        self.launchd(breaks=" ")
+        output = self.init("--start", "you@example.com", exit=1, INBOX_START_SECONDS="0.5")
+        self.assertIn("the first run isn't done yet. `inbox status` says later how it went", output)
         self.launchd(breaks="python3: can't open file 'inbox'")
         output = self.init("--start", "you@example.com", exit=1, INBOX_START_SECONDS="0.5")
         self.assertIn("the first run isn't done yet. It said: python3: can't open file 'inbox'", output)
@@ -179,9 +185,10 @@ class StartTest(MailTest):
     def test_an_older_copy_is_noticed(self):
         self.init("--start", "you@example.com")
         self.assertEqual(self.inbox("notice"), "Nothing is wrong with mail.\n")
-        self.change_main("README.md", "More.\n")
-        self.assertEqual(self.inbox("notice"), "Nothing is wrong with mail.\n")
-        for name in ("lib/words.py", "bin/inbox"):
+        for name in ("README.md", "../shared/scopes/scopes.py"):  # the job runs neither
+            self.change_main(name, "# More.\n")
+            self.assertEqual(self.inbox("notice"), "Nothing is wrong with mail.\n")
+        for name in ("lib/words.py", "bin/inbox", "../shared/job/folder.py"):
             self.change_main(name, "# newer\n")
             for command in ("notice", "status"):  # `status` is answered by the job's copy, which is in no repo
                 self.assertIn("Mail: the job runs an older copy of the plugin.", self.inbox(command))

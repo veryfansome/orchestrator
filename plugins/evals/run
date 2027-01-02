@@ -5,7 +5,7 @@ cd "$(dirname "$0")/.." || exit
 # Claude's shell gets this path, and otherwise finds an installed copy of the commands, or none. It can read the
 # checkout only in the folders of the plugins that are loaded and in those on the path, so the ones in shared/ are on
 # it too: the plugins have links to what is there.
-export PATH="$PWD/memory-extended/bin:$PWD/mail/bin:$PWD/history/bin:$PWD/shared/bin:$PWD/shared/scopes:$PATH"
+export PATH="$PWD/memory-extended/bin:$PWD/mail/bin:$PWD/history/bin:$PWD/shared/bin:$PWD/shared/scopes:$PWD/shared/job:$PATH"
 exec claude plugin eval . --eval-dir evals/cases --scaffold --no-publish \
     --ablation none --concurrency 8 "$@" \
     --allow-tools "Bash(people *)" "Bash(orgs *)" "Bash(todos *)" "Bash(scopes *)" \

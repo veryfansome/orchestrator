@@ -33,6 +33,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
 import drafts
+import folder
 import imap
 import layouts
 import letter
@@ -305,8 +306,8 @@ class Drafts(Checks):
 @contextlib.contextmanager
 def apart(account):
     """Keep the job from sorting mail, and have all that is written down about emails go to a temporary folder."""
-    with store.locked(store.seconds("LOCK", 60)), tempfile.TemporaryDirectory() as folder:
-        store.path = lambda *names: os.path.join(folder, *names)
+    with store.locked(store.seconds("LOCK", 60)), tempfile.TemporaryDirectory() as place:
+        folder.PLACE = place
         store.save_config({"accounts": [account]})
         yield
 
