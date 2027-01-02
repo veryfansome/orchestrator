@@ -1,0 +1,9 @@
+{
+  "name": "calendar",
+  "description": "Keeps a file on how your calendars are wired: which one is for what, who sees it, and what copies to what. Claude goes by it when an event is added, moved or looked up, also with a connector such as Google Calendar",
+  "version": "0.1.0",
+  "author": {
+    "name": "veryfansome"
+  },
+  "repository": "https://github.com/veryfansome/orchestrator"
+}

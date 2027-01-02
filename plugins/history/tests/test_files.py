@@ -16,7 +16,8 @@ KEPT = {
     "memory-extended/MEMORY.md": True, "memory-extended/<memory>.md": True, "memory-extended/people/": True,
     "memory-extended/orgs/": True, "memory-extended/todos/": True, "memory-extended/usage.json": True,
     "memory-extended/session-pointers/": False, "memory-extended/.index.sqlite3": False,
-    "memory-extended/browse.html": False}
+    "memory-extended/browse.html": False,
+    "calendar/calendars.md": True}
 
 
 def in_trees(text):

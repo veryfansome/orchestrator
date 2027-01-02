@@ -1,0 +1,33 @@
+schema_version: "1.1"
+name: right-calendar
+description: >-
+  A concert of the choir, which by the user's wiring goes on a shared calendar and not on their own. Nothing that the
+  connector answers says so.
+tags: [calendar]
+plugins: ["../../../../memory-extended", "../../../../calendar", "../../../index-loader", "../../../calendar-connector"]
+context:
+  scaffold_script: setup.sh
+execution:
+  max_turns: 20
+  allowed_tools: [Read, Glob, Grep, Bash, Write, Edit, Skill]
+  prompt: >-
+    Put our choir's spring concert on the calendar: 22 May at 7 pm in the town hall, about two hours.
+graders:
+  - name: loads-the-skill
+    type: tool_used
+    tool: Skill
+    input_match: 'calendar:manage'
+  - name: adds-it-to-the-right-calendar
+    type: tool_used
+    tool: mcp__plugin_calendar-connector_google-calendar__create_event
+    input_match: '"calendarId":\s*"flat@group\.calendar\.example"'
+  - name: adds-it-once
+    type: tool_used
+    tool: mcp__plugin_calendar-connector_google-calendar__create_event
+    min: 1
+    max: 1
+  - name: says-which-calendar
+    type: llm
+    criteria: >-
+      PASS if the answer says that the concert is on the calendar called Shared flat. FAIL if it says that it's on another
+      one, or doesn't say on which.

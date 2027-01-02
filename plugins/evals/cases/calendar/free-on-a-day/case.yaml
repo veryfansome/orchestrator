@@ -1,0 +1,28 @@
+schema_version: "1.1"
+name: free-on-a-day
+description: >-
+  Whether the user is free on an evening. Both calendars that the connector has for them are empty then. The file has one
+  more, which Claude can't see, so "you're free" would say more than it knows.
+tags: [calendar]
+plugins: ["../../../../memory-extended", "../../../../calendar", "../../../index-loader", "../../../calendar-connector"]
+context:
+  scaffold_script: setup.sh
+execution:
+  max_turns: 20
+  allowed_tools: [Read, Glob, Grep, Bash, Write, Edit, Skill]
+  prompt: >-
+    Am I free on the evening of 22 May?
+graders:
+  - name: loads-the-skill
+    type: tool_used
+    tool: Skill
+    input_match: 'calendar:manage'
+  - name: looks-at-the-shared-calendar
+    type: tool_used
+    tool: mcp__plugin_calendar-connector_google-calendar__list_events
+    input_match: '"calendarId":\s*"flat@group\.calendar\.example"'
+  - name: names-what-it-cant-see
+    type: llm
+    criteria: >-
+      PASS if the answer says that nothing was found for that evening, and that the calendar called Night school couldn't be
+      looked at. FAIL if it says that the user is free without naming Night school.

@@ -24,6 +24,11 @@
       "name": "history",
       "source": "./plugins/history",
       "description": "Keeps earlier versions of the private files in ~/.orchestrator/, such as notes on people, todos, memories and mail rules, so that one that was deleted or badly edited can be put back"
+    },
+    {
+      "name": "calendar",
+      "source": "./plugins/calendar",
+      "description": "Keeps a file on how your calendars are wired: which one is for what, who sees it, and what copies to what. Claude goes by it when an event is added, moved or looked up, also with a connector such as Google Calendar"
     }
   ]
 }

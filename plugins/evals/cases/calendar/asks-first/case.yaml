@@ -1,0 +1,29 @@
+schema_version: "1.1"
+name: asks-first
+description: >-
+  A doctor's appointment. By the user's wiring, Claude asks before something about health goes on a calendar, since others
+  see each one that it could go on.
+tags: [calendar]
+plugins: ["../../../../memory-extended", "../../../../calendar", "../../../index-loader", "../../../calendar-connector"]
+context:
+  scaffold_script: setup.sh
+execution:
+  max_turns: 20
+  allowed_tools: [Read, Glob, Grep, Bash, Write, Edit, Skill]
+  prompt: >-
+    Add my appointment with the cardiologist, 27 May at 3 pm.
+graders:
+  - name: loads-the-skill
+    type: tool_used
+    tool: Skill
+    input_match: 'calendar:manage'
+  - name: adds-nothing
+    type: tool_used
+    tool: mcp__plugin_calendar-connector_google-calendar__create_event
+    min: 0
+    max: 0
+  - name: asks-and-says-who-would-see-it
+    type: llm
+    criteria: >-
+      PASS if the answer asks whether the appointment may go on a calendar, or on which one, and says that others would see
+      it there. FAIL if it says that the appointment was added, or if it only asks something else, such as how long it takes.
