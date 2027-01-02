@@ -5,8 +5,6 @@ A run can end at any point. The next one finds what is open in the log, and goes
 import contextlib
 import datetime
 import os
-import sys
-import threading
 import traceback
 
 import imap
@@ -17,6 +15,7 @@ import rules
 import store
 import sweep
 from imap import INBOX
+from job import end_after
 from log import DAYS, Log
 from past import Past
 from store import Trouble
@@ -38,16 +37,6 @@ def run():
         return check_accounts()
     print("Another run, an undo or a command is at work, so this one ends.")
     return 0
-
-
-def end_after(limit):
-    """launchd starts no run while one is there, so one that hangs must not stay."""
-    def end():
-        print(f"inbox: the run was ended after {limit:g} seconds", file=sys.stderr, flush=True)
-        os._exit(1)
-    timer = threading.Timer(limit, end)
-    timer.daemon = True
-    timer.start()
 
 
 def check_accounts():

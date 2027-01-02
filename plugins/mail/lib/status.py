@@ -2,6 +2,7 @@
 mailboxes. It goes by when something was done, and not by when a message came. And whose an address may be."""
 import collections
 import datetime
+import os
 
 import imap
 import job
@@ -30,7 +31,7 @@ def status():
         print(standing(account, state["accounts"].get(name, {}), log) + of_senders(kept.get(name)))
     if not accounts:
         print("No accounts yet. mail-init <address> adds one.")
-    print(job.applied(accounts))
+    print(applied(accounts))
 
     oldest = min((entry.received for entry in log.entries.values()), default=store.now())
     back, dragged, reached = set(), [], True
@@ -78,6 +79,18 @@ def status():
     if log.unreadable:
         print(f"\n{counted(log.unreadable, 'line')} of the log can't be read ({store.path('log.jsonl')}).")
     return 0 if reached else 1
+
+
+def applied(accounts):
+    """Whether the rules are applied, and to which accounts."""
+    on = [account["name"] for account in accounts if store.started(account)]
+    off = [account["name"] for account in accounts if not store.started(account)]
+    if not on:
+        return "Nothing applies these rules yet. mail-init --start <address> starts that."
+    if not os.path.exists(job.plist()):
+        return "The job is stopped, so nothing applies these rules. mail-init --start goes on."
+    return f"The job applies rules.md to new mail of {' and '.join(on)}" + (
+        f", and not of {' and '.join(off)}. mail-init --start <address> starts that." if off else ".")
 
 
 def standing(account, about, log):

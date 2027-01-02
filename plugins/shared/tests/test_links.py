@@ -1,6 +1,8 @@
 import os
+import runpy
 import shutil
 import unittest
+from pathlib import Path
 
 from test_scopes import SHARED, HomeTest
 
@@ -8,6 +10,11 @@ PLUGINS = SHARED.parent
 
 # Which plugin links to what. With a new link, add it here, and raise the version of the plugin.
 LINKS = {
+    "mail/lib/claude.py": "../../shared/job/claude.py",
+    "mail/lib/folder.py": "../../shared/job/folder.py",
+    "mail/lib/job.py": "../../shared/job/job.py",
+    "mail/lib/keychain.py": "../../shared/job/keychain.py",
+    "mail/lib/quoted.py": "../../shared/job/quoted.py",
     "memory-extended/bin/scopes": "../../shared/bin/scopes",
     "memory-extended/lib/project.py": "../../shared/scopes/project.py",
     "memory-extended/lib/scopes.py": "../../shared/scopes/scopes.py",
@@ -27,6 +34,15 @@ class LinksTest(HomeTest):
         for path in found:
             with self.subTest(path):
                 self.assertTrue((PLUGINS / path).is_file())
+
+    def test_a_plugin_with_a_job_names_the_folders_that_it_links_to(self):
+        """A change in one of these makes the copy old that the job runs, and a change in another one doesn't."""
+        found = [*PLUGINS.glob("*/lib/plugin.py")]
+        self.assertTrue(found)
+        for file in found:
+            with self.subTest(file):
+                linked = {Path(os.readlink(path)).parent.name for path in file.parent.iterdir() if path.is_symlink()}
+                self.assertEqual(sorted(runpy.run_path(str(file))["SHARED"]), sorted(linked))
 
     def test_the_command_by_each_link(self):
         self.run_command("git", "init", "-q")

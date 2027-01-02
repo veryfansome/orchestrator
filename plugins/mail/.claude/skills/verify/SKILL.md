@@ -1,11 +1,15 @@
 ---
 name: verify
-description: How to see a change to the mail plugin work without the user's mailbox, keychain, rules or job. Use to verify a change in plugins/mail.
+description: How to see a change to the mail plugin work without the user's mailbox, keychain, rules or job. Use to verify a change in plugins/mail, or in plugins/shared/job, whose code it uses.
 ---
 
 # Verify a change to mail
 
 A change shows in what `inbox` and `mail-init` print, in where messages end up, in how Claude judges an email, or in what Claude does when the user wants a rule changed, or an email read, written, forwarded or sent. Check the parts that the diff touches. Paths are from the repo root.
+
+Some files in `lib/` are links to `plugins/shared/job/`, so a change there is one to `mail`. `plugins/shared/tests/run` checks the links.
+
+A test that calls the code in its own process sets `HOME` to a temporary folder. Replacing `store.path` isn't enough: what writes the files calls `path` in `lib/folder.py`, and would write to the user's own.
 
 ## Commands
 
@@ -53,7 +57,7 @@ Run it when something changes in how mail is moved, undone or logged, in what te
 
 - That can be the code, or what the script expects. Decide which by what the README promises. When it's the code, add the sequence to `tests/test_run.py`, `test_apply.py`, `test_single.py`, `test_undo.py` or `test_senders.py` as well, where it's tried each time.
 - It finds only what is among its steps. For a new way to move or undo mail, add a step or a check.
-- After a change to the script, put a bug back in a copy of the plugin and see that it's found, such as `if original:` or `INBOX` for `entry.source` in `settle`, or `is_in` without `lower()` for the count. A script that finds nothing looks the same as code that has nothing wrong.
+- After a change to the script, put a bug back in a copy of the plugin, made with `cp -RL`, and see that it's found, such as `if original:` or `INBOX` for `entry.source` in `settle`, or `is_in` without `lower()` for the count. A script that finds nothing looks the same as code that has nothing wrong.
 
 ## The question before an email is sent
 
@@ -86,7 +90,7 @@ plugins/evals/judge/run --runs 5 'again-*'    # those that take a second look
 plugins/evals/judge/run --runs 3 'read-*'     # those on whether a conversation may have the email
 ```
 
-Run it when `lib/judge.md`, `lib/look.md`, `lib/again.md`, `lib/judge.py`, with `about_whole` and `BEFORE` in it, `told` and `fate` in `lib/past.py`, the way a message is read or the model changes. Try a change of wording on a few emails first. Read the reasons as well as the score.
+Run it when `lib/judge.md`, `lib/look.md`, `lib/again.md`, `lib/judge.py`, with `about_whole` and `BEFORE` in it, `lib/claude.py`, `told` and `fate` in `lib/past.py`, the way a message is read or the model changes. Try a change of wording on a few emails first. Read the reasons as well as the score.
 
 ## What Claude does when a rule should change or did something, and with an email
 
