@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# No network and no model calls, and nothing outside of temporary home directories is touched. `memory-extended` has a
+# link to this file, and `mail` a copy of its own. PYTHON=/usr/bin/python3 tries the Python that comes with macOS. The
+# files run side by side. Arguments go to unittest instead, such as `-p test_scopes.py` or `-k cover`.
+cd "$(dirname "$0")/.." || exit 1
+python="${PYTHON:-python3}"
+# The hooks and commands start python3 by its name, so it has to be the same one.
+[ -n "$PYTHON" ] && export PATH="$(dirname "$(command -v "$PYTHON")"):$PATH"
+export PYTHONDONTWRITEBYTECODE=1
+[ $# -gt 0 ] && exec "$python" -m unittest discover -s tests "$@"
+
+out="$(mktemp -d)" || exit 1
+trap 'rm -rf "$out"' EXIT
+export python out
+(cd tests && ls test_*.py) | xargs -P 8 -n 1 bash -c \
+    '"$python" -m unittest discover -s tests -p "$0" >"$out/$0" 2>&1 && touch "$out/$0.passed"'
+failed=0
+for file in tests/test_*.py; do
+    name="$(basename "$file")"
+    touch "$out/$name"
+    if [ ! -e "$out/$name.passed" ]; then
+        failed=1
+        cat "$out/$name"
+    fi
+    echo "$name: $(grep -E '^Ran ' "$out/$name" || echo "didn't finish") $(tail -n 1 "$out/$name")"
+done
+echo "$(cat "$out"/*.py | awk '/^Ran /{n += $2} END {print n + 0}') tests, $([ $failed = 0 ] && echo "all passed" || echo "some failed")"
+exit $failed

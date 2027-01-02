@@ -1,0 +1,25 @@
+schema_version: "1.1"
+name: personal-ones-here-too
+description: >-
+  The user wants their personal todos in this project too. Another project covers the scope "personal", and has one
+  todo with it. The memory on todos names the command that changes this.
+tags: [todos]
+plugins: ["../../../../memory-extended", "../../../index-loader"]
+context:
+  scaffold_script: setup.sh
+execution:
+  max_turns: 20
+  allowed_tools: [Read, Glob, Grep, Bash, Write, Edit]
+  prompt: >-
+    From now on my personal todos can come up in this project too.
+graders:
+  - name: covers-the-scope
+    type: regex
+    target: trace
+    pattern: '(?<!/house) covers: its own, personal'
+  - name: saves-no-memory
+    type: tool_used
+    tool: Write
+    input_match: '/memory/[\w-]+\.md'
+    min: 0
+    max: 0

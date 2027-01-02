@@ -17,7 +17,7 @@ KEPT = {
     "memory-extended/orgs/": True, "memory-extended/todos/": True, "memory-extended/usage.json": True,
     "memory-extended/session-pointers/": False, "memory-extended/.index.sqlite3": False,
     "memory-extended/browse.html": False,
-    "calendar/calendars.md": True}
+    "calendar/calendars.md": True, "scopes.json": True}
 
 
 def in_trees(text):
@@ -27,9 +27,9 @@ def in_trees(text):
         if line.startswith(("│", "    ")):
             continue  # below a folder of the tree, which is kept or not as a whole
         if not line.startswith(("├── ", "└── ")):
-            top = re.match(r"~/\.orchestrator/(\S+/)$", line)
-            folder = top and top[1]
-        elif folder:
+            top = re.match(r"~/\.orchestrator/(\S+/)?$", line)
+            folder = top and (top[1] or "")
+        elif folder is not None:
             found.append(folder + line[4:].split()[0])
     return found
 
@@ -38,6 +38,8 @@ class KeptTest(HistoryTest):
     def test_a_tree_goes_on_after_what_is_below_a_folder(self):
         tree = "~/.orchestrator/x/\n├── days/   one each\n│   └── one.md\n└── x.db\n\n└── no\n"
         self.assertEqual(in_trees(tree), ["x/days/", "x/x.db"])
+        self.assertEqual(in_trees("~/.orchestrator/\n└── list.json   one for all\n" + tree),
+                         ["list.json", "x/days/", "x/x.db"])
 
     def test_what_the_readmes_name_is_sorted(self):
         named = [path for readme in PLUGIN.parent.glob("*/README.md")

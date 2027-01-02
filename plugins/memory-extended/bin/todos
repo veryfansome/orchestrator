@@ -2,10 +2,11 @@
 """Keep what the collaborator has to do, until it's done, and bring it up where and when it fits.
 
 Each todo has a small Markdown file in ~/.orchestrator/memory-extended/todos/. Its scope says where
-it can come up: in one project, or in every project that covers a scope such as "club". There it
-comes up about once a week from its date on, or earlier and more often when it has a pace. Without
-a date it comes up when a person or an org it is about is mentioned, or, with neither, at the start
-of each session. With both, a mention brings it up only once it has begun to come up by its date.
+it can come up: in one project, or in every project that covers a scope such as "club". `scopes`
+says what a project covers. There it comes up about once a week from its date on, or earlier and
+more often when it has a pace. Without a date it comes up when a person or an org it is about is
+mentioned, or, with neither, at the start of each session. With both, a mention brings it up only
+once it has begun to come up by its date.
 """
 import os
 import sys

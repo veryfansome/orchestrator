@@ -6,8 +6,8 @@
 
 Setup creates ~/.orchestrator/memory-extended/, imports its index from
 ~/.claude/CLAUDE.md, and allows Claude to read and edit it, and to run session-pointers,
-people, orgs and todos, without a prompt. It is safe to re-run: existing memories are never overwritten,
-and a config file is backed up before it is changed.
+people, orgs, todos and scopes, without a prompt. It is safe to re-run: existing memories are never
+overwritten, and a config file is backed up before it is changed.
 """
 import json
 import os
@@ -32,7 +32,7 @@ BLOCK_RE = re.compile(re.escape(BEGIN) + ".*?" + re.escape(END) + r"\n?", re.S)
 
 # An Edit rule covers the Write tool too.
 RULES = [f"Read({STORE_REF}/**)", f"Edit({STORE_REF}/**)", "Bash(session-pointers *)", "Bash(people *)",
-         "Bash(orgs *)", "Bash(todos *)"]
+         "Bash(orgs *)", "Bash(todos *)", "Bash(scopes *)"]
 
 
 def fail(message):

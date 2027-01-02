@@ -37,8 +37,8 @@ def private_links(text):
 class PrivateDataTest(unittest.TestCase):
     def test_addresses_paths_and_links_are_nobodys(self):
         found = {}
-        for folder in ("mail", "calendar", "evals/judge", "evals/setup", "evals/calendar-connector", "evals/cases/mail",
-                       "evals/cases/calendar"):
+        for folder in ("mail", "calendar", "shared", "evals/judge", "evals/setup", "evals/calendar-connector",
+                       "evals/cases/mail", "evals/cases/calendar"):
             files = [path for path in (PLUGINS / folder).rglob("*") if path.is_file() and path.suffix != ".pyc"]
             self.assertTrue(files, folder)
             for path in files:

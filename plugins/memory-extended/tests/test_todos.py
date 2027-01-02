@@ -1,14 +1,21 @@
+import collections
 import datetime
 import json
 import re
-import subprocess
 import sys
-import time
 import unittest
 
 from test_people import PLUGIN, StoreTest, code_blocks
 
 TODAY = datetime.date.today()
+
+# The scopes of the open todos, as the index has them.
+SCOPES_IN_THE_INDEX = """
+import entries, json, todos
+with entries.synced() as db:
+    print(json.dumps([scope for todo in todos.open_todos(db) for scope, in db.execute(
+        "SELECT key FROM key WHERE file = ? AND kind = 'scope'", (todo,))]))
+"""
 
 
 def day(offset):
@@ -23,12 +30,16 @@ class TodosTest(StoreTest):
         for folder in (self.work, self.club):
             folder.mkdir()
         self.here = self.work
+        self.list = self.home / ".orchestrator" / "scopes.json"
 
     def run_command(self, command, ok=True, **options):
         return super().run_command(command, ok, **{"cwd": self.here, **options})
 
     def todos(self, *args, ok=True):
         return self.run_command([sys.executable, str(PLUGIN / "bin" / "todos"), *args], ok)
+
+    def scopes(self, *args):
+        return self.run_command([sys.executable, str(PLUGIN / "bin" / "scopes"), *args])
 
     def orgs(self, *args):
         return self.run_command([sys.executable, str(PLUGIN / "bin" / "orgs"), *args])
@@ -83,8 +94,8 @@ class TodosTest(StoreTest):
         self.assertEqual(path.read_text(), text)
         self.assertEqual(output, f"Saved {path}\n\n{text}"
                                  'No project covers "Club" yet, so this scope doesn\'t bring it up anywhere. '
-                                 "Run `todos cover Club` in a project where it should, "
-                                 "or `todos cover` to see the scopes in use.\n"
+                                 "Run `scopes cover Club` in a project where it should, "
+                                 "or `scopes` to see those in use.\n"
                                  f"Where it can come up, it does so on {day(60)}, and from then on about once a week "
                                  "until it's done.\n"
                                  "Before then, a mention of the person or org it's about doesn't bring it up.\n"
@@ -93,11 +104,27 @@ class TodosTest(StoreTest):
         self.assertEqual(path.parent.stat().st_mode & 0o777, 0o700)
 
     def test_add_says_which_projects_cover_the_scope(self):
-        self.todos("cover", "club")
-        self.assertIn(f'"CLUB" is covered by {self.work}\n', self.todos("add", "Buy paint", "--scope", "CLUB"))
+        self.scopes("cover", "club")
+        self.here = self.club
+        self.scopes("cover", "office")
+        self.here = self.work
+        here = f"is covered by {self.work}\n"
+        self.assertIn(f'\n"CLUB" {here}', self.todos("add", "Buy paint", "--scope", "CLUB"))
+        self.assertIn(f'\n"club" {here}', self.todos("add", "Buy brushes", "--scope", "club (mine)"))
+        self.assertIn(f'\n"club" {here}', self.todos("add", "Buy tape", "--scope", " club\n (mine) "))
+        self.assertIn(f'\n"Office" is covered by {self.club}, and not by this project. `scopes cover Office` changes '
+                      "that, if it should come up here too.\n", self.todos("add", "Buy a desk", "--scope", "Office"))
         self.assertIn('No project covers "clubs" yet', self.todos("add", "Buy wood", "--scope", "clubs"))
-        self.assertIn("Run `todos cover 'r&d'`", self.todos("add", "Buy a lamp", "--scope", "r&d"))
+        self.assertIn("Run `scopes cover 'r&d'`", self.todos("add", "Buy a lamp", "--scope", "r&d"))
         self.assertIn(f"It can come up in {self.work}\n", self.todos("add", "Buy nails"))
+
+    def test_what_older_versions_called_it(self):
+        for args in (["cover", "club"], ["uncover", "club"], ["cover"]):
+            with self.subTest(args):
+                self.assertEqual(self.todos(*args, ok=False),
+                                 "todos: scopes have a command of their own now: `scopes cover <scope>`, "
+                                 "`scopes uncover <scope>`, and `scopes` for those in use\n")
+        self.assertFalse((self.home / ".orchestrator").exists())
 
     def test_update_gives_it_another_date(self):
         self.todos("add", "Buy paint", "--due", "2027-03-01")
@@ -192,7 +219,6 @@ class TodosTest(StoreTest):
                 "soon", "0 days", "3 months", "weekly from 3 weeks", "every 0 days", "every 100 days",
                 "weekly from 3 weeks before, soon", "weekly,")),
             (["done", "buy-wood"], "todos: no such file: buy-wood\n"),
-            (["cover", "two words"], 'todos: "two words" doesn\'t look like a scope; use one word, such as club\n'),
         ):
             with self.subTest(args):
                 self.assertEqual(self.todos(*args, ok=False), message)
@@ -248,6 +274,10 @@ class TodosTest(StoreTest):
                 self.assertIn(f"- Done: {day(0)}\n", self.todo("renew-the-car-registration.md").read_text())
                 for todo in self.store.glob("todos/*.md"):
                     todo.unlink()
+        [commands] = [block for block in code_blocks(PLUGIN / "README.md") if block.startswith("scopes")]
+        for command in commands.splitlines():
+            self.run_command(["sh", "-c", command])
+        self.assertEqual(json.loads(self.list.read_text()), {str(self.work): ["personal"]})
 
     # Scopes
 
@@ -260,24 +290,17 @@ class TodosTest(StoreTest):
         self.assertEqual(self.started(), (None, [fix]))
         self.here = self.club
         self.assertEqual(self.started(), (None, []))
-        self.assertEqual(self.todos("cover", "Office"),
-                         f"{self.club} covers: its own todos, office\n"
-                         "Open todos also have these scopes, which no project covers: club\n")
+        self.assertEqual(self.scopes("cover", "Office"), f"{self.club} covers: its own, office\n"
+                                                         "In use, and no project covers them: club (2 todos)\n")
         self.assertEqual(self.started(), (None, [stamps]))
-        self.assertEqual(self.todos("cover", "club"), f"{self.club} covers: its own todos, club, office\n")
+        self.assertEqual(self.scopes("cover", "club"), f"{self.club} covers: its own, club, office\n")
         self.assertEqual(set(self.started()[1]), {cake, stamps})
-        self.assertEqual(self.todos("uncover", "club"),
-                         f"{self.club} covers: its own todos, office\n"
-                         "Open todos also have these scopes, which no project covers: club\n")
-        self.todos("uncover", "office")
+        self.assertEqual(self.scopes("uncover", "club"), f"{self.club} covers: its own, office\n"
+                                                         "In use, and no project covers them: club (2 todos)\n")
+        self.scopes("uncover", "office")
         self.assertEqual(self.started(), (None, []))
         self.here = self.work
         self.assertEqual(self.started(), (None, [fix]))
-
-    def test_cover_lists_the_scopes_in_use(self):
-        self.todos("cover", "club", "garden")
-        self.here = self.club
-        self.assertEqual(self.todos("cover"), f"{self.club} covers: its own todos\nOther projects also cover: club, garden\n")
 
     def test_a_project_is_its_repo_wherever_claude_is_in_it(self):
         git = ["git", "-c", "user.name=t", "-c", "user.email=t@t"]
@@ -298,34 +321,19 @@ class TodosTest(StoreTest):
         self.env["CLAUDE_PROJECT_DIR"] = str(self.work)
         self.assertEqual(self.started()[1], ["- todos/fix-the-build.md: Fix the build"])
 
-    def test_a_damaged_scopes_file_is_reported_and_kept(self):
+    def test_with_damaged_scopes_a_projects_own_todos_still_come_up(self):
         self.people("add", "Priya Natarajan")
         self.todos("add", "Fix the build")
         self.todos("add", "Buy cake", "--scope", "club", "--about", "priya-natarajan")
-        self.todos("cover", "club")
-        scopes = self.todo("scopes.json")
         for text in ("{", "[]", '{"/x": "club"}', '{"/x": [1]}', '{"/x": ["a, b"]}', '{"x": ["club"]}'):
             with self.subTest(text):
-                scopes.write_text(text)
-                self.assertIn(f"todos: can't read {scopes}", self.todos("cover", "garden", ok=False))
-                self.assertEqual(scopes.read_text(), text)
-                # The rest goes on, and the user is told.
+                self.list.write_text(text)
                 shown, lines = self.started(session=text)
-                self.assertRegex(shown, "^can't read .*, so only a project's own todos come up$")
+                self.assertRegex(shown, f"^can't read {self.list} .*, so only a project's own todos come up$")
                 self.assertEqual(lines, ["- todos/fix-the-build.md: Fix the build"])
                 self.assertEqual(self.prompt("ask Priya", session=text),
                                  ['- "Priya" matched name: people/priya-natarajan.md'])
-
-    def test_two_can_cover_at_once(self):
-        self.todos("cover", "club")
-        db = self.database()
-        db.execute("BEGIN IMMEDIATE")
-        running = [subprocess.Popen([sys.executable, str(PLUGIN / "bin" / "todos"), "cover", scope], env=self.env,
-                                    cwd=self.here, stdout=subprocess.DEVNULL) for scope in ("garden", "office")]
-        time.sleep(1)
-        db.execute("COMMIT")
-        self.assertEqual([process.wait() for process in running], [0, 0])
-        self.assertEqual(self.todos("cover"), f"{self.work} covers: its own todos, club, garden, office\n")
+                self.assertIn(f"todos: can't read {self.list} (", self.todos("list", ok=False))
 
     def test_a_moved_project_can_take_its_todos_along(self):
         old = self.folder_named("old place")
@@ -333,11 +341,46 @@ class TodosTest(StoreTest):
         self.here = old.rename(self.home / "new place")
         self.assertEqual(self.todos("list"),
                          "no open todos that can come up in this project\n1 in other scopes, see `todos list --all`\n"
-                         f"{old} is gone. If it was moved, run `todos cover '{old}'` in the new folder "
+                         f"{old} is gone. If it was moved, run `scopes cover '{old}'` in the new folder "
                          "to have its todos come up there.\n")
-        self.todos("cover", str(old))
+        self.scopes("cover", str(old))
         self.assertEqual(self.todos("list"), f"In {self.store}/:\n- todos/fix-the-build.md: Fix the build\n")
         self.assertEqual(self.started()[1], ["- todos/fix-the-build.md: Fix the build"])
+
+    def test_scopes_counts_the_todos_that_the_index_has(self):
+        """The command reads the files itself, so the two could disagree."""
+        self.todo("").mkdir(parents=True)
+        for name, text in {
+            "weed.md": b"# Weed the beds\n\n- Scope: garden\n",
+            "prune.md": b"- scope: Garden (shared)\r\n- Scope: orchard \r\n",
+            "mow.md": b"# Mow the lawn\n- Scope: garden\n- Done: 2026-11-02\n",
+            "rake.md": b"# Rake the leaves\n- Scope: garden\n- done: 2026-11-02 (with Priya)\n",
+            "fence.md": b"# Mend the fence\n- Scope: garden\n- Done: 2026-11-02, nearly\n",
+            "x-ray.md": b"# Fetch the x-ray\n- Scope: clinic\n- Done: no\n\n ## notes \n- Scope: attic\n- Done: 2026-11-02\n",
+            "till.md": b"# Count the till\n- Scope: /somewhere\n",
+            "comma.md": b"# Ask around\n- Scope: a, b\n- Scope:  \n * Scope: shed\n",
+            "bread.md": b"# Caf\xe9 order\n- Scope: bakery\n",  # not UTF-8
+            ".draft.md": b"# Sweep\n- Scope: cellar\n",
+        }.items():
+            self.todo(name).write_bytes(text)
+        self.todo("gone.md").symlink_to(self.home / "nothing")
+        self.env["PYTHONPATH"] = str(PLUGIN / "lib")
+        known = json.loads(self.run_command([sys.executable, "-c", SCOPES_IN_THE_INDEX]))
+        known = collections.Counter(scope for scope in known if not scope.startswith("/"))
+        self.assertEqual(known, {"bakery": 1, "clinic": 1, "garden": 3, "orchard": 1})
+        listed = ", ".join(f"{scope} ({n} todo{'s' * (n > 1)})" for scope, n in sorted(known.items()))
+        self.assertEqual(self.scopes(), f"{self.work} covers: its own\nIn use, and no project covers them: {listed}\n")
+
+    def test_a_scope_that_is_left_empty(self):
+        self.people("add", "Priya Natarajan")
+        self.todos("add", "Fix the build")
+        self.todo("odd.md").write_text("# Odd\n- Scope:  \n")
+        fix = "- todos/fix-the-build.md: Fix the build"
+        self.assertEqual(self.started(), (None, [fix]))
+        self.assertEqual(self.todos("find", "build"), f"In {self.store}/:\n{fix}\n")
+        self.assertEqual(self.found("Priya"), ["- people/priya-natarajan.md: matched name"])
+        self.assertIn("- todos/odd.md: Odd (scope \"\", which can't be read; never comes up without a scope)\n",
+                      self.todos("list", "--all"))
 
     # When they come up
 
@@ -590,13 +633,6 @@ class TodosTest(StoreTest):
         self.assertIn("a-asks", hint)
         self.assertNotIn("b-asks", hint)
 
-    def test_uncover_tells(self):
-        self.todos("cover", "personal")
-        self.todos("add", "Renew passport", "--scope", "personal")
-        self.assertIn("personal", self.todos("uncover", "personal"))
-        self.assertIn("personal", self.todos("cover"))
-        self.todos("uncover", "persnal", ok=False)
-
     def test_same_words_in_two_projects(self):
         self.todos("add", "Update the README")
         self.here = self.club
@@ -608,12 +644,12 @@ class TodosTest(StoreTest):
         self.folder_named("Présentation")
         self.env["BROWSER"] = "/usr/bin/true"
         self.todos("add", "Fix the slides")
-        self.todos("cover", "café")
+        self.scopes("cover", "café")
         self.assertIn("is covered by", self.todos("add", "Buy beans", "--scope", "Café"))
         self.assertIn("2 open todos", self.run_command([sys.executable, str(PLUGIN / "bin" / "memory-browse")]))
         self.assertIn("is covered by", self.todos("add", "Buy milk", "--scope", "cafe\u0301"))  # as macOS writes it
-        self.todos("uncover", "CAFÉ")
-        self.assertNotIn("covers: its own todos, ", self.todos("cover"))
+        self.scopes("uncover", "CAFÉ")
+        self.assertNotIn("covers: its own, ", self.scopes())
 
     def test_unreadable_scope_and_date(self):
         self.todos("add", "Buy paint")
@@ -692,31 +728,31 @@ class TodosTest(StoreTest):
 
     def test_a_moved_project_takes_its_scopes_along(self):
         first = self.folder_named("life")
-        self.todos("cover", "personal")
+        self.scopes("cover", "personal")
         self.todos("add", "Renew passport", "--scope", "personal")
         self.todos("add", "Tidy up")
         second = self.here = first.rename(self.home / "life2")
         (second / "personal").mkdir()  # not the scope
         self.assertIn(f"{first} is gone", self.todos("list"))
         self.assertIn('No project covers "personal" yet', self.todos("add", "Buy stamps", "--scope", "personal"))
-        self.assertIn("covers: its own todos, " + str(first) + ", personal\n", self.todos("cover", str(first)))
+        self.assertIn("covers: its own, " + str(first) + ", personal\n", self.scopes("cover", str(first)))
         self.assertNotIn("is gone", self.todos("list"))
         self.here = second.rename(self.home / "life3")
         self.assertIn(f"{second} is gone", self.todos("list"))
-        self.todos("cover", str(second))
-        self.assertEqual(list(json.loads(self.todo("scopes.json").read_text())), [str(self.here)])
+        self.scopes("cover", str(second))
+        self.assertEqual(list(json.loads(self.list.read_text())), [str(self.here)])
         self.assertEqual(len(self.started()[1]), 3)
         self.assertNotIn("is gone", self.todos("list"))
 
     def test_a_deleted_project_is_only_mentioned_when_a_todo_needs_it(self):
         self.folder_named("life")
-        self.todos("cover", "personal")
+        self.scopes("cover", "personal")
         self.todos("add", "Renew passport", "--scope", "personal")
         self.here = self.work
         (self.work / "personal").mkdir()  # not the scope
         (self.home / "life").rmdir()
         self.assertIn(f"{self.home / 'life'} is gone", self.todos("list"))
-        self.todos("cover", "personal")
+        self.scopes("cover", "personal")
         self.assertNotIn("is gone", self.todos("list"))
 
     def test_done_goes_on_after_one_that_was_done(self):
@@ -728,16 +764,16 @@ class TodosTest(StoreTest):
 
     def test_cover_takes_a_folder_as_its_project(self):
         repo = self.folder_named("app", repo=True)
-        self.todos("cover", "office")
+        self.scopes("cover", "office")
         self.todos("add", "Fix the build")
         (repo / "src").mkdir()
         self.here = self.club
-        self.todos("cover", str(repo / "src"))
-        self.assertEqual(json.loads(self.todo("scopes.json").read_text()), {str(repo): ["office"], str(self.club): [str(repo)]})
+        self.scopes("cover", str(repo / "src"))
+        self.assertEqual(json.loads(self.list.read_text()), {str(repo): ["office"], str(self.club): [str(repo)]})
         self.assertEqual(self.started()[1], ["- todos/fix-the-build.md: Fix the build"])
 
     def test_the_same_todo_in_a_scope_that_is_covered_here(self):
-        self.todos("cover", "personal")
+        self.scopes("cover", "personal")
         self.todos("add", "Renew passport", "--scope", "personal")
         self.assertIn("already saved", self.todos("add", "renew passport", ok=False))
         self.todos("add", "Buy cake", "--scope", "club")
@@ -745,14 +781,14 @@ class TodosTest(StoreTest):
 
     def test_find_and_the_page_tell_about_damaged_scopes(self):
         self.todos("add", "Buy cake", "--scope", "club")
-        self.todo("scopes.json").write_text("{")
+        self.list.write_text("{")
         self.env["BROWSER"] = "/usr/bin/true"
         self.assertIn("can't read", self.todos("find", "cake"))
         self.assertIn("can't read", self.run_command([sys.executable, str(PLUGIN / "bin" / "memory-browse")]))
 
     def test_a_folder_with_a_slash_at_the_end_in_the_scopes_file(self):
         self.todos("add", "Buy cake", "--scope", "club")
-        self.todo("scopes.json").write_text(json.dumps({f"{self.work}/": ["Club"]}))
+        self.list.write_text(json.dumps({f"{self.work}/": ["Club"]}))
         self.assertEqual(self.started()[1], ["- todos/buy-cake.md: Buy cake"])
 
     def test_a_heading_in_the_notes_is_not_the_title(self):
