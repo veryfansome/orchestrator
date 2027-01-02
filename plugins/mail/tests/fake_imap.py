@@ -336,6 +336,8 @@ def serve():
         lines = server_lines(sender.rpartition("@")[2].strip(">"))
         server.add(f"{lines}From: {sender}\r\nTo: {ADDRESS}\r\nSubject: {subject}\r\n\r\n{body}\r\n".encode(),
                    folder, datetime.datetime.now(UTC) - datetime.timedelta(hours=hours))
+    server.add(server_lines("corner-books.example").encode() + layouts.RECEIVED["picture, calendar and pdf"], "INBOX",
+               datetime.datetime.now(UTC) - datetime.timedelta(hours=4))
     server.add(layouts.draft(layouts.GMAIL, subject="Re: The bridge"), "Drafts",
                datetime.datetime.now(UTC) - datetime.timedelta(hours=1), ["\\Draft", "\\Seen"])
     Path(home, "keychain.json").write_text(json.dumps({"items": {ADDRESS: PASSWORD}}))

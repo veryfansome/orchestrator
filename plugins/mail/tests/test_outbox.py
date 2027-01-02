@@ -15,15 +15,20 @@ from unittest import mock
 
 from fake_imap import GMAIL, ICLOUD, server_lines
 from home import UTC, ago
-from message import Message
+from message import Message, parts
+from store import Trouble
 from test_read import HTML, ReadTest
 from test_single import FLAGGED
+import formatted
+import layouts
+import letter
 import outbox
 import senders
+import smtp
 
 DENTIST = '"Lind Dental" <office@lind-dental.example>'
-NEXT = ("{0}. Not sent. It's kept here until {1}. inbox change {0} puts other words or other recipients into it, inbox "
-        "send {0} sends it once you say yes, and inbox to-drafts {0} puts it into your Drafts folder.\n")
+NEXT = ("{0}. Not sent. It's kept here until {1}. inbox change {0} puts other words, recipients or files into it, "
+        "inbox send {0} sends it once you say yes, and inbox to-drafts {0} puts it into your Drafts folder.\n")
 
 
 class OutboxTest(ReadTest):
@@ -48,12 +53,17 @@ class OutboxTest(ReadTest):
         return id, output
 
     def write(self, *args, subject="Thursday", text="Hi.", **more):
-        if args and args[0] in ("config.json", "rules.md", "log.jsonl"):
+        if args and args[0] in ("config.json", "rules.md", "log.jsonl", "outbox/4c1f9a.json"):
             return super().write(*args)
         return self.made("write", *args, text=f"Subject: {subject}\n\n{text}\n", **more)
 
     def answered(self, subject, *args, **more):
         return self.made("answer", self.name(subject), *args, **more)
+
+    def received(self, name="pdf", result="pass"):
+        """Put a made-up email of a shop into the inbox, and give its name."""
+        self.server.add(server_lines("corner-books.example", result).encode() + layouts.RECEIVED[name], "INBOX", ago(1))
+        return self.name("Books for cold evenings")
 
     def people(self, output):
         """{a word above the text: what follows it in each of its lines} of a view."""
@@ -479,8 +489,9 @@ class ChangeTest(OutboxTest):
         self.assertEqual(after["raw"].partition("\r\nPriya Nat")[2], before["raw"].partition("\r\nPriya Nat")[2])
         self.assertEqual({**after, "raw": "", "own": 0, "remarks": []}, {**before, "raw": "", "own": 0, "remarks": []})
         for text, said in (
-                (block("Monday", "Sunday") + block("Friday at 3", "x"), 'Nothing was changed. "Friday at 3" is in the email '
-                 "that is quoted, which stays as it is\n"), (block("Monday", "") + "Hi.", "Words are changed in blocks: ")):
+                (block("Monday", "Sunday") + block("Friday at 3", "x"), 'Nothing was changed. "Friday at 3" is in the '
+                 "original below it, which stays as it is\n"),
+                (block("Monday", "") + "Hi.", "Words are changed in blocks: ")):
             self.assertIn(said, self.inbox("change", id, text=text, exit=1))
             self.assertEqual(self.file(id), after)
         self.inbox("change", id, text="All of it anew.")
@@ -505,7 +516,7 @@ class ChangeTest(OutboxTest):
         self.add("Lunch")
         id, _ = self.answered("Lunch")
         before = self.file(id)
-        self.assertIn("There is nothing to change. Give a text on stdin, or --to, --cc or --bcc",
+        self.assertIn("There is nothing to change. Give a text on stdin, or --to, --cc, --bcc or --attach",
                       self.inbox("change", id, exit=1))
         self.assertIn("An answer keeps the subject", self.inbox("change", id, text="Subject: Friday", exit=1))
         self.assertIn("The line Bcc is longer", self.inbox("change", id, "--bcc", *(
@@ -565,6 +576,246 @@ class ChangeTest(OutboxTest):
                                  f"inbox: {id} can't be read. inbox drop {id} deletes it\n")
             self.assertEqual(self.inbox("drop", id), "Dropped. It wasn't sent.\n")
             self.assertEqual(self.files(), [])
+
+
+class InvoiceTest(OutboxTest):
+    """An invoice from a shop, with its formatting and a file, and Dana, who is in the notes."""
+
+    def setUp(self):
+        super().setUp()
+        self.note("people/dana.md", "- Email: dana@example.org")
+
+    def forward(self, name, *args, text="", **more):
+        return self.made("forward", name, "--to", "dana@example.org", *args, text=text, **more)
+
+
+class ForwardTest(InvoiceTest):
+    def test_what_it_prints(self):
+        """The same as the question before it's sent has, and all of the original. What is kept says that it's a
+        forward, and not an answer."""
+        self.send_by()
+        name = self.received()
+        received = self.server.folders["INBOX"][0]["received"]
+        id, output = self.forward(name, "--bcc", "dana@example.org", "you@example.com",
+                                  text="Hi Dana,\n\nthe second one.")
+        view = self.shown(id)
+        self.assertEqual(view, f"""\
+  From: you@example.com  "Priya Nair"  (you)
+  To: dana@example.org
+  Bcc: you@example.com
+  Subject: Fwd: Books for cold evenings
+  Format: formatted, 1 picture in it, 1 picture from the web
+  Files of the original: invoice.pdf (1 KB)
+
+  Hi Dana,
+
+  the second one.
+
+  [Below it, the email that is forwarded:]
+| From: Corner Books <letters@corner-books.example>
+| Date: {received:%Y-%m-%d %H:%M}
+| Subject: Books for cold evenings
+| To: Priya Nair <you@example.com>, kit@example.net
+| Cc: Sam Lee <sam@mail.example>
+| \n\
+| Three books for you & yours.
+| \n\
+| Cover
+
+  [Also in it, and hidden by its layout:]
+| Hidden line
+""")
+        self.assertIn(f"\n\n{view}\n", output)
+        self.assertEqual(self.inbox("read", id), output)
+        self.assertNotIn("WARNINGS", output)
+        kept = self.file(id)
+        self.assertEqual({name: kept[name] for name in kept if name != "raw"}, {
+            "bcc": ["you@example.com"], "own": len("Hi Dana,\n\nthe second one."), "account": "you", "original": None,
+            "handing": False, "remarks": [], "forwarded": {"remarks": []}})
+
+    def test_what_can_be_said_with_it(self):
+        name = self.received()
+        id, output = self.forward(name, "--no-files")
+        self.assertNotIn("Files", output)
+        self.assertNotIn("invoice.pdf", self.file(id)["raw"])
+        self.assertIn("1 picture from the web\n\n  [Below it, the email that is forwarded:]\n| From: Corner", output)
+        self.assertEqual(self.file(id)["own"], 0)
+        for text, subject, words in (("Subject: The invoice", "The invoice", ""), ("Subject:\n\nHi.", "", "  Hi.\n\n"),
+                                     ("Subject: x\n\n\nHi.\n", "x", "  Hi.\n\n")):
+            output = self.forward(name, text=text)[1]
+            self.assertIn(f"\n  Subject: {subject}\n", output)
+            self.assertIn(f"invoice.pdf (1 KB)\n\n{words}  [Below it, the email", output)
+
+    def test_what_cannot_be_forwarded(self):
+        self.server.add(layouts.draft(), "Drafts", ago(1), ["\\Draft"])
+        name = self.name("Re: Lunch")
+        self.assertIn(f"That's a draft of yours, so there is nothing to forward yet. inbox from-drafts {name} takes it "
+                      "over, to change or send it\n", self.inbox("forward", name, "--to", "dana@example.org", exit=1))
+        self.server.add(server_lines("corner-books.example").encode() + layouts.TOP + layouts.mail(
+            "Content-Type: multipart/mixed; boundary=a\n\n--a\nContent-Type: multipart/mixed\n\nHi.\n--a--\n"),
+                        "INBOX", ago(1))
+        name = self.name("Books for cold evenings")
+        self.assertIn("This email can't be forwarded from here: its parts can't be told apart. Your mail app can "
+                      "forward it\n", self.inbox("forward", name, "--to", "dana@example.org", exit=1))
+        self.assertIn("required: --to", self.inbox("forward", name, exit=2))
+        self.assertEqual(self.files(), [])
+
+    def test_the_account(self):
+        """It goes from the one that the original came to, which needn't be the first, or from the one that is named."""
+        self.serve("work", "you")
+        name = self.received()
+
+        def goes_from(account, *args):
+            id, output = self.forward(name, *args)
+            self.assertEqual((self.people(output)["From"], self.file(id)["account"]),
+                             ([f"{account}@example.com  ({account})"], account))
+            self.assertIn(f"  - Your name isn't in it. No email that you sent from {account}@example.com", output)
+        goes_from("work")
+        goes_from("you", "--from", "you@example.com")
+        self.server.passwords["work@example.com"] = "another"  # so the email is found in the other one
+        goes_from("you")
+
+    def test_who_the_original_is_from(self):
+        """What the mail server couldn't confirm is said again when others get it. What the user wrote needs no word."""
+        said = "The original may not be from letters@corner-books.example. Your mail server couldn't confirm it"
+        id, output = self.forward(self.received(result="fail"))
+        self.assertEqual(self.remarks(output), [said])
+        self.assertEqual(self.remarks(self.inbox("change", id, "--cc", "new@example.net")), [
+            "Perhaps new to you: new@example.net. Not in your notes, and no sent mail was found", said])
+        self.add("Own", sender="Priya Nair <you@example.com>", folder="Sent Messages", lines="")
+        self.assertNotIn("WARNINGS", self.forward(self.name("Own"))[1])
+
+    def test_changes(self):
+        """In the words above the original. That stays, with its files."""
+        def block(old, new):
+            return f"<<<<<<<\n{old}\n=======\n{new}\n>>>>>>>\n"
+        id, output = self.forward(self.received(), text="Hi Dana,\n\nthree books.")
+        below = output[output.index("  [Below it"):output.index("\n\n" + id)]
+        parts = self.file(id)["raw"].partition("for you &amp; yours")[2]
+        for args, text, words in (
+                ((), block("Hi\nDana,", "") + block("three", "some"), "some books."),
+                (("--cc", "you@example.com"), block("", "Hello Dana,"), "Hello Dana,\n\n  some books."),
+                ((), "Another <text>\n| of mine.", "Another <text>\n  | of mine."), (("--cc",), "", None), (
+                    (), "Subject: Books", None)):
+            with self.subTest(text):
+                before = words or before
+                output = self.inbox("change", id, *args, text=text)
+                self.assertIn(f"\n\n  {before}\n\n{below}\n\n{id}", output)
+                self.assertIn(f"  Subject: {'' if text == 'Subject: Books' else 'Fwd: '}Books", output)
+                self.assertEqual(self.file(id)["raw"].partition("for you &amp; yours")[2], parts)
+                self.assertEqual(self.file(id)["forwarded"], {"remarks": []})
+        kept = self.file(id)
+        for old in ("Three books for you", "From: Corner Books"):
+            self.assertIn(f'Nothing was changed. "{old}" is in the original below it, which stays as it is\n',
+                          self.inbox("change", id, text=block(old, "x"), exit=1))
+        self.assertIn("Nothing was changed, since no text would be left in it\n",
+                      self.inbox("change", id, text=block("Another <text>\n| of mine.", ""), exit=1))
+        self.assertEqual(self.file(id), kept)
+        other, _ = self.forward(self.received("plain"))
+        self.assertIn("\n\n  Hi.\n\n  [Below it", self.inbox("change", other, text=block("", "Hi.")))
+
+
+class AttachTest(InvoiceTest):
+    """Files from the Mac. How they're read is in `test_files.py`."""
+    FORM, MAP = bytes(range(256)) * 9, b"\x89PNG map"
+
+    def setUp(self):
+        super().setUp()
+        (self.home / "Documents").mkdir()
+        (self.home / "Documents" / "form.pdf").write_bytes(self.FORM)
+        (self.home / "map.png").write_bytes(self.MAP)
+
+    def last(self, id, number):
+        """(name, kind, bytes) of the last parts of an email that waits, which are attached as files."""
+        found = list(parts(email.message_from_bytes(self.file(id)["raw"].encode("latin-1"))))[-number:]
+        self.assertEqual({part.get_content_disposition() for part in found}, {"attachment"})
+        return [(part.get_filename(), part.get_content_type(), part.get_payload(decode=True)) for part in found]
+
+    def test_with_each_command(self):
+        """They go along as they are, whatever the email is, and the user sees where each one was."""
+        self.add("Lunch")
+        self.server.add(layouts.draft(), "Drafts", ago(1), ["\\Draft"])
+        form, its_map = ("form.pdf", "application/pdf", self.FORM), ("map.png", "image/png", self.MAP)
+        seen = ("  File from the Mac: form.pdf (2 KB, ~/Documents/form.pdf)\n"
+                "  File from the Mac: map.png (1 KB, ~/map.png)\n")
+        both = "--attach", "~/Documents/form.pdf", self.home / "map.png"
+        waits, _ = self.write("--to", "dana@example.org")
+        draft, _ = self.made("from-drafts", self.name("Re: Lunch"))
+        forward = self.received()
+        for args, text, words in (
+                (("write", "--to", "dana@example.org"), "Subject: x\n\nHi.", "\n  Hi.\n"),
+                (("answer", self.name("Lunch")), "Hi.", "\n  Hi.\n\n  [Below it, the email that this answers"),
+                (("forward", forward, "--to", "dana@example.org"), "Hi.", "\n  Hi.\n\n  [Below it, the email that is "),
+                (("change", waits), "", "\n  Hi.\n"), (("change", draft), "", "\n| Hello Dana,\n")):
+            with self.subTest(args[0]):
+                id, output = (args[1], self.inbox(*args, *both, text=text)) if args[0] == "change" else self.made(
+                    *args, *both, text=text)
+                self.assertIn(seen + words, output)
+                self.assertEqual("  Files of the original: invoice.pdf (1 KB)\n" + seen in output, args[0] == "forward")
+                self.assertEqual(self.last(id, 2), [form, its_map])
+                self.assertEqual(self.file(id)["files"], ["~/Documents/form.pdf", "~/map.png"])
+                self.assertEqual(self.inbox("read", id), output)
+
+    def test_changes(self):
+        """`--attach` names all that should be in it from the Mac, and everything else stays. Without it these stay too,
+        as they were when they were read."""
+        for id, _ in (self.write("--to", "dana@example.org", "--attach", "~/map.png"), self.forward(
+                self.received(), "--attach", "~/map.png", text="Hi.")):
+            with self.subTest(id):
+                before = self.inbox("read", id)
+                mine = "  File from the Mac: map.png (1 KB, ~/map.png)\n"
+                (self.home / "map.png").write_bytes(b"another map")
+                self.assertEqual(self.inbox("change", id, text="Hello."), before.replace("\n  Hi.\n", "\n  Hello.\n"))
+                self.assertEqual(self.last(id, 1)[0][2], self.MAP)
+                os.remove(self.home / "map.png")
+                self.assertIn("~/map.png can't be read", self.inbox("change", id, "--attach", "~/map.png", exit=1))
+                output = self.inbox("change", id, "--cc", "you@example.com", "--attach", "~/Documents/form.pdf")
+                form = mine.replace("map.png (1", "form.pdf (2").replace("~/map.png", "~/Documents/form.pdf")
+                self.assertEqual(output, before.replace("\n  Hi.\n", "\n  Hello.\n").replace(mine, form).replace(
+                    "\n  Subject:", "\n  Cc: you@example.com\n  Subject:"))
+                self.assertEqual([name for name, *_ in self.last(id, 1)], ["form.pdf"])
+                (self.home / "map.png").write_bytes(self.MAP)
+                self.inbox("change", id, "--attach", "~/Documents/form.pdf", "--attach", "~/map.png")
+                self.assertEqual([name for name, *_ in self.last(id, 2)], ["form.pdf", "map.png"])
+                self.assertEqual(self.inbox("change", id, "--cc", "--attach", text="Hi."), before.replace(mine, ""))
+                self.assertNotIn("files", self.file(id))
+
+    def test_what_cannot_go_along(self):
+        """Then there is no email, and one that waits is as it was."""
+        id, _ = self.write("--to", "dana@example.org", "--attach", "~/map.png")
+        before = self.file(id)
+        (self.home / "empty").touch()
+        for args in (("write", "--to", "dana@example.org"), ("change", id)):
+            for name, said in (("~/gone.pdf", "~/gone.pdf can't be read: No such file or directory"),
+                               ("~/empty", "~/empty is empty")):
+                self.assertIn(f"inbox: {said}\n", self.inbox(*args, "--attach", "~/map.png", name, exit=1,
+                                                             text="Subject: x\n\nHi."))
+        self.assertEqual((self.files(), self.file(id)), ([id], before))
+
+    def test_one_that_is_too_large(self):
+        """It isn't kept, when it's known what the account's mail server takes. A draft without a file from here is left
+        to that server."""
+        def keep(host="IMAP.gmail.com:993", size=3000, **more):
+            made = letter.Letter(("", "you@example.com"), [("", "dana@example.org")], [], "x", "Hi.", "", "<1a2b3c@x>")
+            made = letter.with_files(made, [formatted.file_part("a.zip", b"x" * size)])
+            outbox.keep(made, [], {"name": "you", "host": host}, [], **more)
+        kept, forwarded = [], {"remarks": []}
+        hint = ". inbox forward has --no-files for those of the original"
+        with mock.patch.dict(smtp.LARGEST, {"imap.gmail.com": 4000, "imap.mail.me.com": 90_000}), \
+                mock.patch.dict(os.environ, HOME=str(self.home)), \
+                mock.patch.object(outbox, "save", lambda *args: kept.append(args)):
+            for more, end in (({"files": ["~/a.zip"]}, ""), ({"files": ["~/a.zip"], "forwarded": forwarded}, hint),
+                              ({"forwarded": forwarded}, hint)):
+                with self.assertRaises(Trouble) as caught:
+                    keep(**more)
+                self.assertRegex(str(caught.exception), r"^It would be an email of \d KB, and the mail server of you "
+                                 rf"takes 4 KB\. Leave files out, or send a link to them{end}$")
+            self.assertEqual(kept, [])
+            keep(size=2000, files=["~/a.zip"])
+            keep(host="imap.mail.me.com", files=["~/a.zip"])
+            keep(host="imap.example.net", size=100_000, files=["~/a.zip"])
+            keep(draft={"key": "x"})
+            self.assertEqual(len(kept), 4)
 
 
 class WeekTest(OutboxTest):

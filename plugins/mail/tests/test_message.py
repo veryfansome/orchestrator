@@ -385,7 +385,7 @@ twice</p><img src="a"><img src="b" alt="B">""")).encode())
             return found.text, found.files
         plain, html = part("text/plain", "Plain"), part("text/html", "<b>Rich</b>")
         file = part("text/plain", "In the file", 'Content-Disposition: attachment; filename="a.txt"\n')
-        attached = "Content-Type: message/rfc822\n\nSubject: Inner\n\nInner words\n"
+        attached = "Content-Type: message/rfc822\n\nSubject: a\x0bX: a line that Python can't write\n\nInner words\n"
         calendar = part("text/calendar", "BEGIN:VCALENDAR")
         for body, text, files in [
                 (container("alternative", plain, html), "Rich", []),
@@ -395,13 +395,12 @@ twice</p><img src="a"><img src="b" alt="B">""")).encode())
                  "Rich\n\nA footer", [("a.txt", 12)]),
                 (container("alternative", plain, container("related", html, part("image/png", "x"))), "Rich",
                  [("image/png", 2)]),
-                (container("mixed", plain, attached), "Plain", [("message/rfc822", None)]),
+                (container("mixed", plain, attached), "Plain", [("message/rfc822", 12)]),
                 (part("application/pdf", "x"), "", [("application/pdf", 2)])]:
             found, names = read(body)
             self.assertEqual((found, [name for name, _ in names]), (text, [name for name, _ in files]))
             for (_, size), (_, expected) in zip(names, files):
-                self.assertEqual(size is None, expected is None)
-                self.assertLessEqual(abs((size or 0) - (expected or 0)), 1)
+                self.assertLessEqual(abs(size - expected), 1)
 
     def test_its_people_as_they_are_written(self):
         """An address isn't changed for comparing, since an answer goes there, and what can't be read is there too."""

@@ -1,6 +1,7 @@
 """Made-up drafts as mail apps lay them out, each from its first line on how it's written. MAIL and MAIL_OBJECT are like
 what Apple's Mail on the Mac saved, IPHONE_PICTURE like what it did on a phone, and GMAIL_PLAIN and GMAIL_BOLD like what
-Gmail's website did. The others are from memory."""
+Gmail's website did. The others are from memory. And RECEIVED: made-up emails of the kinds that an inbox has, and some
+that are harder."""
 import base64
 
 
@@ -367,3 +368,118 @@ def alternative(*versions, kind="alternative"):
     """A container with parts, each as (what it is, its text)."""
     return mail(f"Content-Type: multipart/{kind}; boundary=zz\n\n" + "".join(
         f"--zz\nContent-Type: {kind}\n\n{text}\n" for kind, text in versions) + "--zz--\n")
+
+
+def leaf(kind, data, name=None, cid=None):
+    """A part from its first line on. With a name it's a file, and with a `cid` a picture that a text can show."""
+    data = data if isinstance(data, bytes) else data.encode("utf-8")
+    return mail("".join(f"{line}\n" for line in (
+        f"Content-Type: {kind}", "Content-Transfer-Encoding: base64", cid and f"Content-ID: <{cid}>",
+        name and f'Content-Disposition: {"inline" if cid else "attachment"}; filename="{name}"') if line)
+        + f"\n{encoded(data)}\n")
+
+
+def several(kind, *inner, more=""):
+    """A container with parts, each from its first line on."""
+    mark = f"b{sum(map(len, inner))}"  # another one than that of a container in it
+    return (mail(f"Content-Type: multipart/{kind}; boundary={mark}{more}\n\n")
+            + b"".join(mail(f"--{mark}\n") + part + b"\r\n" for part in inner) + mail(f"--{mark}--\n"))
+
+
+def html(source, charset="utf-8"):
+    return leaf(f"text/html; charset={charset}", source.encode(charset) if isinstance(source, str) else source)
+
+
+def text(words):
+    return leaf("text/plain; charset=utf-8", words)
+
+
+# More people than the one that a forward goes to, and lines that it can't have.
+TOP = mail("""Received: from mx.corner-books.example by mx.example.com; Sat, 9 Jan 2027 13:20:00 +0000
+From: Corner Books <letters@corner-books.example>
+Reply-To: orders@corner-books.example
+To: Priya Nair <you@example.com>, kit@example.net
+Cc: Sam Lee <sam@mail.example>
+Bcc: tobias@example.net
+Subject: Books for cold evenings
+Message-ID: <books@corner-books.example>
+Date: Sat, 9 Jan 2027 14:20:00 +0100
+""")
+PAGE = html("""<!DOCTYPE html><html><head><style>p{color:#800}</style></head><body bgcolor="#f4f4f4"><p>Three
+<b>books</b> for you &amp; yours.</p><p style="display:none">Hidden line</p><img src="cid:cover" alt="Cover"><img
+width="1" src="https://corner-books.example/x.png"></body></html>""")
+WORDS = text("Three books for you & yours.\n")
+COVER = leaf("image/png", PICTURE, "cover.png", "cover")
+INVOICE = leaf("application/pdf", FORM, "invoice.pdf")
+ENTRY = leaf("text/calendar; method=REQUEST", "BEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n")
+ENTRY_FILE = leaf("application/ics", "BEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n", "invite.ics")
+OLD_EMAIL = mail("""Content-Type: message/rfc822
+Content-Disposition: attachment; filename="old.eml"
+
+From:Tobias <tobias@example.net>
+Subject: Old
+
+Old text
+""")
+INVITATION = several("mixed", several("alternative", WORDS, several("related", PAGE, COVER), ENTRY), INVOICE)
+RECEIVED = {name: TOP + mail("MIME-Version: 1.0\n") + body for name, body in {
+    "html": PAGE,
+    "two versions": several("alternative", WORDS, PAGE),
+    "picture": several("related", PAGE, COVER),
+    "pdf": several("mixed", several("alternative", WORDS, PAGE), INVOICE),
+    "picture, calendar and pdf": INVITATION,
+    "mixed of one": several("mixed", PAGE),
+    "related of one": several("related", several("alternative", WORDS, PAGE)),
+    "invitation": several("mixed", several("alternative", WORDS, PAGE, ENTRY), ENTRY_FILE),
+    "invitation without a word": several("alternative", text("\n"), ENTRY),
+    "invitation with empty html": several("alternative", text("\n"), html("<div>&nbsp;</div>"), ENTRY),
+    "invitation as a file, without a word": several("mixed", several("alternative", text(""), ENTRY), ENTRY_FILE),
+    "signed": several("signed", several("alternative", WORDS, PAGE), leaf(
+        "application/pkcs7-signature", b"signature", "smime.p7s"), more="; micalg=sha-256"),
+    "amp": several("alternative", WORDS, leaf("text/x-amp-html", "<p>amp</p>"), PAGE),
+    "two html versions": several("alternative", WORDS, html("<p>Other words</p>"), PAGE),
+    "two html versions, one with a picture": several("alternative", WORDS, several(
+        "related", html('<p>Other words</p><img src="cid:cover">'), COVER), PAGE),
+    "pdf in a version": several("alternative", several("mixed", WORDS, INVOICE), PAGE),
+    "two html parts": several("mixed", PAGE, html("<p>Second</p>")),
+    "pdf as a version": several("alternative", text(""), INVOICE),
+    "pdf and calendar as versions": several("alternative", INVOICE, ENTRY),
+    "html is a picture": several("alternative", text("Our winter sale.\n"), html(
+        '<html><body><img src="https://corner-books.example/a.png"></body></html>')),
+    "html is empty": several("alternative", text("Our winter sale.\n"), html("<html><body></body></html>")),
+    "attached email": several("mixed", PAGE, OLD_EMAIL),
+    "text around a video": several("mixed", text("Look:\n"), leaf("video/mp4", b"video", "v.mp4"), text(
+        "Sent from my phone\n")),
+    "pdf alone": INVOICE,
+    "pdf in mixed": several("mixed", INVOICE),
+    "picture alone": leaf("image/png", PICTURE),
+    "nothing": b"\r\n",
+    "no parts": mail("Content-Type: multipart/mixed; boundary=gone\n\nNo parts here\n"),
+    "plain": mail("Content-Type: text/plain; charset=utf-8; format=flowed; delsp=yes\nContent-Transfer-Encoding: 8bit"
+                  "\n\nHello \nthere, café.\n"),
+    "plain latin-1": leaf("text/plain; charset=iso-8859-1", b"Un caf\xe9.\r\n"),
+    "plain indented": text("        WEEKLY DIGEST\n\nhello"),
+    "plain after a tab": text("\thello\n"),
+    "plain after a space line": text(" \nhello"),
+    "plain after a hard space": text("\u00a0hello"),
+    "latin-1": html("<html><body><p>Un café.</p></body></html>", "iso-8859-1"),
+    "shift-jis": html("<html><head><meta charset=shift_jis></head><body>本の知らせ</body></html>", "shift_jis"),
+    "another set in meta": html("<html><head><meta charset=utf-8></head><body>本の知らせ</body></html>", "iso-2022-jp"),
+    "utf-16": html("<html><body>Hé</body></html>", "utf-16"),
+    "unknown set": html(b"<html><body>H\xc3\xa9</body></html>", "x-none"),
+    "wrong bytes": html(b"<html><body>Caf\xe9 and more</body></html>"),
+    "open tags": html("<html><body><table><tr><td>Never <b>closed"),
+    "body in a comment": html('<html><head></head><!--[if mso]><body class="mso"><![endif]--><!--[if !mso]><!-->'
+                              '<body style="background:#efe"><!--<![endif]--><p>Words</p></body></html>'),
+    "two bodies": html('<body class="a"><p>One</p></body><body class="b"><p>Two</p></body>'),
+    "no body": html("<title>Letter</title><!-- <body> --><div>Words</div>"),
+    "words before the body": html('Look inside<title>Books</title><!DOCTYPE html><html><head></head><body '
+                                  'class="a"><p>Words</p></body></html>'),
+    "pre": html("<html>\n<head>\n</head>\n<body>\n<pre>a\n  b</pre></body></html>"),
+    "no width": html("<body>&#8203;<div>Hello</div>"),
+    "no width in a block": html("<div>&#8203;</div><div>Hello</div>"),
+    "byte order mark": html("<body>\ufeff<p>Hello</p>"),
+    "soft hyphen": html("<body>&shy;<p>Hello</p>"),
+    "hard space for a picture": html('<body><img src="https://corner-books.example/a.png" alt="&nbsp;"><p>Hello</p>'),
+}.items()}
+RECEIVED["no mime"] = TOP + b"\r\nbackup: done\r\n"

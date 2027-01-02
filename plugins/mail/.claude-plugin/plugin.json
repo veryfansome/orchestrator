@@ -1,7 +1,7 @@
 {
   "name": "mail",
-  "description": "One set of rules for the email of all your accounts, from plain matches to policies in ordinary words that Claude judges: try them on recent mail, then have them applied to new mail in the background. Claude can also read, write, answer and send email with you, and you're asked before one goes out",
-  "version": "0.15.0",
+  "description": "One set of rules for the email of all your accounts, from plain matches to policies in ordinary words that Claude judges: try them on recent mail, then have them applied to new mail in the background. Claude can also read, write, answer, forward and send email with you, and you're asked before one goes out",
+  "version": "0.16.0",
   "author": {
     "name": "veryfansome"
   },

@@ -143,7 +143,7 @@ def hand_over(id, waiting, account, people):
             if not lost:
                 outbox.record(id, SENT)
     except smtp.Final as e:
-        raise Trouble(f"{e}. The same would happen again. inbox change {id} puts other people or other words into it. "
+        raise Trouble(f"{e}. The same would happen again. inbox change {id} puts other people, words or files into it. "
                       + or_drafts(id)) from None
     except Trouble as e:
         raise Trouble(f"{e}. It's still here, and inbox send {id} asks you again. {or_drafts(id)}") from None

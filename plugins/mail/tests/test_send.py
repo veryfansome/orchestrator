@@ -15,7 +15,10 @@ import time
 from fake_imap import GMAIL, server_lines
 from home import CERTIFICATE, PASSWORD, PLUGIN, UTC, ago
 from home import email as made_up
+from message import parts
+from test_formatted import source
 from test_outbox import OutboxTest
+import layouts
 
 SENT = {False: "Sent Messages", True: "[Gmail]/Sent Mail"}  # by whether the server is Google's
 FLAGGED = "\\Flagged"
@@ -241,6 +244,37 @@ class WhatGoesOutTest(SendTest):
                 self.assertIn(hidden, copy["raw"])
                 self.assertEqual((copy["flags"], self.files()), (set() if google else {"\\Seen"}, []))
 
+    def test_a_forward(self):
+        """The original behind what was written here, with its picture, its file and one from the Mac. Only who is in
+        the view gets it, and the original has no mark of an answer."""
+        (self.home / "map.png").write_bytes(b"\x89PNG map")
+        name = self.received("picture, calendar and pdf")
+        id, _ = self.made("forward", name, "--to", "dana@example.org", "--attach", "~/map.png",
+                          text="Hi Dana, <these> two.")
+        view = self.shown(id)
+        self.assertTrue(self.send(id).startswith("SENT on "))
+        (sender, recipients, raw), = self.smtp.took
+        self.assertEqual((sender, recipients), ("you@example.com", ["dana@example.org"]))
+        found = email.message_from_bytes(raw, policy=email.policy.default)
+        self.assertEqual([name for name in found if name != "Content-Type"],
+                         ["Date", "From", "To", "Subject", "Message-ID", "MIME-Version"])
+        text, page, *others = parts(found)
+        self.assertEqual([(part.get_filename(), part.get_content()) for part in others], [
+            ("cover.png", layouts.PICTURE), ("invoice.pdf", layouts.FORM), ("map.png", b"\x89PNG map")])
+        front, _, original = page.get_content().replace("\r\n", "\n").partition("<br><br></div>")
+        self.assertTrue(front.endswith('<body bgcolor="#f4f4f4"><div style="text-align: left; font: medium sans-serif; '
+                                       'color: #000; background: #fff">Hi Dana, &lt;these&gt; two.'), front)
+        self.assertRegex(original, '^<div style="[^"]*">From: Corner Books &lt;letters@corner-books.example&gt;<br>')
+        self.assertTrue(source(next(parts(email.message_from_bytes(layouts.PAGE)))).endswith(
+            original.partition("<br><br></div>")[2].strip()))
+        shown = [line[2:] for line in view.split("\n") if line.startswith("| ")][:-1]  # the last one is hidden
+        self.assertEqual(self.text(text), "\n".join(["Hi Dana, <these> two.", "", *shown, ""]))
+        self.assertEqual(self.sent()[0]["raw"], raw)
+        self.assertEqual([one["flags"] for one in self.server.folders["INBOX"]], [{FLAGGED}, set()])
+        again, _ = self.made("forward", name, "--to", "dana@example.org", text="")
+        self.assertRegex(self.shown(again),
+                         r"\n  WARNINGS:\n  - An email with this subject went to the same people on \S+\n$")
+
     def test_a_copy_that_is_added_later_is_that_email(self):
         id, _ = self.write("--to", "dana@example.org")
         self.server.happens["APPEND"] = lambda _: "NO [OVERQUOTA] full"
@@ -315,6 +349,29 @@ class WhatGoesOutTest(SendTest):
         self.assertEqual(self.shown("4c1f9a"), view.replace("  Hi.", "  Hello."))
         self.send("4c1f9a")
         self.assertEqual(self.text(email.message_from_bytes(self.smtp.took[0][2], policy=email.policy.default)), "Hello.\n")
+
+
+    def test_one_that_0_15_0_wrote(self):
+        """A draft with formatting and a file. It can be changed, and gets a file from the Mac."""
+        raw = ('From: "Priya Nair" <you@example.com>\r\nTo: "Dana" <dana@example.org>\r\nSubject: Thursday\r\n'
+               "Message-ID: <4c1f9a00000000000000000000000000@example.com>\r\nMIME-Version: 1.0\r\n"
+               'Content-Type: multipart/mixed; boundary="b1"\r\n\r\n--b1\r\n'
+               'Content-Type: text/html; charset="utf-8"\r\n\r\n<p>See <b>this</b>.</p>\r\n--b1\r\n'
+               'Content-Type: application/pdf; name="form.pdf"\r\nContent-Transfer-Encoding: base64\r\n'
+               'Content-Disposition: attachment; filename="form.pdf"\r\n\r\nJVBERg==\r\n--b1--\r\n')
+        self.write("outbox/4c1f9a.json", json.dumps({
+            "raw": raw, "bcc": [], "own": None, "account": "you", "original": None, "handing": False, "remarks": [],
+            "draft": {"key": "0" * 64, "received": "2027-01-09T13:20:00+00:00", "there": False, "left": []}}))
+        view = self.shown("4c1f9a")
+        self.assertTrue(view.endswith("\n  Format: formatted\n  Files: form.pdf (1 KB)\n\n| See this.\n"), view)
+        (self.home / "map.png").write_bytes(b"png")
+        self.inbox("change", "4c1f9a", "--attach", "~/map.png", text="<<<<<<<\nthis\n=======\nthese\n>>>>>>>")
+        self.assertEqual(self.shown("4c1f9a"), view.replace("this", "these").replace(
+            "\n\n|", "\n  File from the Mac: map.png (1 KB, ~/map.png)\n\n|"))
+        self.send("4c1f9a")
+        page, *others = parts(email.message_from_bytes(self.smtp.took[0][2]))
+        self.assertEqual(source(page), "<p>See <b>these</b>.</p>")
+        self.assertEqual([part.get_payload(decode=True) for part in others], [b"%PDF", b"png"])
 
 
 class OutcomeTest(SendTest):
@@ -402,7 +459,7 @@ class OutcomeTest(SendTest):
     def test_the_words_when_it_was_refused(self):
         id, _ = self.write("--to", "dana@example.org", "sam@mail.example")
         later = f"It's still here, and inbox send {id} asks you again. {DRAFTS.format(id)}.\n"
-        again = (f"The same would happen again. inbox change {id} puts other people or other words into it. "
+        again = (f"The same would happen again. inbox change {id} puts other people, words or files into it. "
                  f"{DRAFTS.format(id)}.\n")
         for command, answer, said in (
                 ("RCPT", "550 5.1.1 nobody here", f"localhost refused dana@example.org (550 5.1.1 nobody here). {again}"),

@@ -1,4 +1,5 @@
 """How an email that waits is built, read back, changed by words and shown."""
+import base64
 import datetime
 import email
 import email.policy
@@ -9,12 +10,15 @@ import socket
 import unittest
 
 import home  # which makes the plugin's own modules known
+import formatted
 import layouts
 import letter
 from home import UTC
 from letter import Letter
-from message import Message, parts, whole
+from message import Message, parts, people, whole
+from single import Fetched
 from store import Trouble
+from words import clock
 
 DATE = datetime.datetime(2027, 1, 9, 14, 20, tzinfo=UTC)
 LINE = "Sat, 09 Jan 2027 14:20:00 +0000"  # the same in a header
@@ -236,7 +240,7 @@ class DraftTest(unittest.TestCase):
         self.assertEqual(one._replace(text="", body=""), Letter(
             ("Priya Nair", "you@example.com"), [("Whitlock, Dana", "Dana@Example.org"), SAM], [("", "tobias@example.net")],
             "Re: Grüße", "", "", "<0F7C2A1B-5D3E@example.com>", "<lunch@example.org>",
-            ("<first@example.org>", "<lunch@example.org>"), (("Shop", "shop@example.com"),)))
+            ("<first@example.org>", "<lunch@example.org>"), (("Shop", "shop@example.com"),), draft=True))
         self.assertEqual(hidden, [("Kit", "kit@example.net")])
         raw = letter.build(one)
         self.assertEqual(letter.read(raw, None), one)
@@ -304,7 +308,7 @@ Content-Type: text/plain
   Bcc: kit@example.net
   Subject: Re: Lunch
   Format: formatted, 1 picture in it, 2 pictures from the web
-  Files: bridge.png (1.2 MB), form.pdf (82 KB), message/rfc822
+  Files: bridge.png (1.2 MB), form.pdf (82 KB), message/rfc822 (1 KB)
 
 | Hello Dana,
 |
@@ -346,6 +350,145 @@ Content-Type: text/plain
   No text in it.''')
 
 
+class ForwardTest(unittest.TestCase):
+    """An email that passes another one on."""
+    maxDiff = None
+    HEADING = [
+        "From: Corner Books <letters@corner-books.example>", f"Date: {clock(DATE)}", "Subject: Books for cold evenings",
+        "To: Priya Nair <you@example.com>, kit@example.net", "Cc: Sam Lee <sam@mail.example>"]
+
+    def forward(self, data=layouts.RECEIVED["html"], subject=None, text="", its_files=True):
+        if subject is not None:
+            data = data.replace(b"Books for cold evenings", b"=?utf-8?b?%s?=" % base64.b64encode(subject.encode()))
+        message = Message("icloud", "INBOX", "1", DATE, data.partition(b"\r\n\r\n")[0])
+        found = Fetched(None, message, whole(data), False, data)
+        made = letter.forwarded(found, None, its_files)._replace(sender=("Priya Nair", "you@example.com"), to=[DANA],
+                                                                 id="<1@example.com>")
+        return letter.with_text(made, text) if text else made
+
+    def view(self, made, odd=(), **more):
+        return letter.view({**waiting(made), "forwarded": {"remarks": []}, **more}, odd)
+
+    def test_the_lines_on_the_original(self):
+        """One for each, whatever is in them, and none for what nobody knows."""
+        top = layouts.TOP.decode()
+        for old, new, lines in (
+                ("Corner Books <", '"Corner <b>Books</b>\x0bTo: boss@example.org <!--" <', {
+                    0: "From: Corner <b>Books</b> To: boss@example.org <!-- <letters@corner-books.example>"}),
+                ("Corner Books <", "=?utf-8?q?Books=0ATo:_boss@example.org=E2=80=AE?= <", {
+                    0: "From: Books To: boss@example.org <letters@corner-books.example>"}),
+                ("Corner Books <letters@corner-books.example>", "letters@corner-books.example", {
+                    0: "From: letters@corner-books.example"}),
+                ("Corner Books <letters@corner-books.example>", "letters@ the shop", {0: "From: letters@ the shop"}),
+                ("Corner Books <letters@corner-books.example>", "Corner Books", {0: None}),
+                ("Cc: Sam Lee <sam@mail.example>\r\n", "", {4: None}),
+                ("kit@example.net", ",\r\n ".join(f"someone-{n}@example.net" for n in range(600)), {3: None})):
+            self.assertIn(old, top)
+            for rich in (True, False):
+                with self.subTest(new[:40], rich=rich):
+                    data = (top.replace(old, new) + "MIME-Version: 1.0\r\n").encode() + (
+                        layouts.html("<p>Hi.</p>") if rich else layouts.text("Hi."))
+                    expected = [lines.get(n, line) for n, line in enumerate(self.HEADING)]
+                    made = self.forward(data)
+                    self.assertEqual(made.quote, "")
+                    found = letter.read(letter.build(made), 0)
+                    self.assertEqual(found.quote, "\n".join(filter(None, expected)) + "\n\nHi.")
+        for name in ("html", "plain"):
+            made = self.forward(layouts.RECEIVED[name], subject="<i>Books</i>\nTo: boss@example.org\u202e")
+            self.assertIn("\nSubject: <i>Books</i> To: boss@example.org\nTo: Priya",
+                          letter.read(letter.build(made), 0).quote)
+
+    def test_who_gets_it(self):
+        """Nobody who got the original, and no line says who sent that."""
+        for name, data in layouts.RECEIVED.items():
+            with self.subTest(name):
+                raw = letter.build(self.forward(data, text="Hi Dana."))
+                self.assertEqual(re.findall(r"(?im)^([\w-]+):(?! [\w.-]+@corner)", raw.partition("\r\n\r\n")[0])[:5], [
+                    "From", "To", "Subject", "Message-ID", "MIME-Version"])
+                found = people(raw.encode("latin-1"))[0]
+                self.assertEqual(found, {"from": [("Priya Nair", "you@example.com")], "to": [DANA], "cc": [], "bcc": [],
+                                         "reply-to": []})
+                self.assertNotIn("Received:", raw)
+
+    def test_the_subject(self):
+        for subject, expected in (
+                ("Books", "Fwd: Books"), ("Fwd: Books", "Fwd: Books"), ("FW: Books", "FW: Books"),
+                ("WG: Bücher", "WG: Bücher"), ("转发：书", "转发：书"), ("Re: Books", "Fwd: Re: Books"),
+                ("Fwded books", "Fwd: Fwded books"), ("Trip: a list", "Fwd: Trip: a list"), ("", "Fwd:"),
+                ("a\nb", "Fwd: a b"), ("\u200eFwd: Books", "Fwd: Books")):
+            self.assertEqual(self.forward(subject=subject).subject, expected)
+
+    def test_the_view(self):
+        """All of it, with where each file is from in front of its name, which the sender of the original chose."""
+        forged = "a.pdf (1 KB), File from the Mac: b.pdf (1 KB, ~~b.pdf)"
+        data = layouts.TOP + layouts.several("mixed", layouts.PAGE, layouts.leaf("application/pdf", b"x", forged))
+        made = self.forward(data, text="Hi Dana,\n\n| the <first> one.")
+        both = letter.with_files(made, [formatted.file_part("form.pdf", b"x" * 4000),
+                                        formatted.file_part("map.png", b"x")])
+        head = """\
+  From: you@example.com  "Priya Nair"  (icloud)
+  To: dana@example.org  "Dana Whitlock"
+  Subject: Fwd: Books for cold evenings
+  Format: formatted, 1 picture in it, 1 picture from the web
+"""
+        below = "\n".join(["", "  [Below it, the email that is forwarded:]", *(f"| {line}" for line in [
+            *self.HEADING, "", "Three books for you & yours.", "", "Cover"]), "",
+            "  [Also in it, and hidden by its layout:]", "| Hidden line"]).replace("| \n", "| \n")
+        self.assertEqual(self.view(both, ["One"], files=["~/Documents/form.pdf", "~/map.png"]), f"""\
+{head}  Files of the original: {forged} (1 KB)
+  File from the Mac: form.pdf (4 KB, ~/Documents/form.pdf)
+  File from the Mac: map.png (1 KB, ~/map.png)
+
+  Hi Dana,
+
+  | the <first> one.
+{below}
+
+  WARNINGS:
+  - One""")
+        self.assertEqual(self.view(self.forward(data, its_files=False)), f"{head}{below}")
+
+    def test_words_in_it(self):
+        """Those above the original are changed, and no others. All of them can be another text."""
+        made = self.forward(text="Hi Dana,\n\nthree  books for <you>.")
+        made = letter.read(letter.build(made), len(made.text))  # as it is when it's changed
+        self.assertEqual(made.text, "Hi Dana,\n\nthree books for <you>.")
+        for old, new, text in (("three books", "these", "Hi Dana,\n\nthese for <you>."),
+                               ("", "P.S.", "P.S.\n\nHi Dana,\n\nthree books for <you>.")):
+            changed = letter.reworded(made, old, new)
+            self.assertEqual(changed, letter.with_text(made, text))
+            self.assertEqual(whole(letter.build(changed).encode("latin-1")).text, f"{text}\n\n{made.quote}")
+        self.assertEqual(letter.build(letter.with_text(made, "")), letter.build(self.forward()))
+        self.assertEqual(letter.with_text(self.forward(), "Hi."), self.forward(text="Hi."))
+        for old in ("Three books for you & yours", "From: Corner"):
+            with self.assertRaises(Trouble) as caught:
+                letter.reworded(made, old, "x")
+            self.assertEqual(str(caught.exception),
+                             f'Nothing was changed. "{old}" is in the original below it, which stays as it is')
+
+    def test_a_file_from_the_mac(self):
+        """In an email that was typed, its text stays what it is, and so do the words in it that can be changed."""
+        typed = made(text="Yes – at 3.", quote=QUOTE, answers="<1@x.example>", thread=("<1@x.example>",))
+        with_it = letter.with_files(typed, [formatted.file_part("form.pdf", b"x")])
+        found = letter.read(letter.build(with_it), len(typed.text))
+        self.assertEqual(found, with_it)
+        self.assertEqual(found._replace(body=""), typed)
+        changed = letter.reworded(found, "at 3", "at 4")
+        self.assertEqual(letter.read(letter.build(changed), 11), changed)
+        self.assertEqual((changed.text, changed.quote), ("Yes – at 4.", QUOTE))
+        original = {"people": ["dana@example.org"]}
+        self.assertEqual(self.view(with_it, forwarded=None, files=["~/form.pdf"], original=original), f"""\
+  From: priya@example.com  "Priya Nair"  (icloud)
+  To: dana@example.org  "Dana Whitlock"
+  Subject: Thursday
+  File from the Mac: form.pdf (1 KB, ~/form.pdf)
+
+  Yes – at 3.
+
+  [Below it, the email that this answers, 3 lines:]
+| {QUOTE.partition(chr(10))[0]}""")
+
+
 class WordsTest(unittest.TestCase):
     """A change of words in any email that waits."""
 
@@ -375,7 +518,7 @@ class WordsTest(unittest.TestCase):
                 ("", "P.S.", "P.S.\n\nHi  Dana,\n\nCan you come?\nYou can."), ("You can.", "", "Hi  Dana,\n\nCan you come?")):
             self.assertEqual(letter.reworded(one, old, new), one._replace(text=text))
         for old, new, why in (
-                ("Or not?", "x", 'Nothing was changed. "Or not?" is in the email that is quoted, which stays as it is'),
+                ("Or not?", "x", 'Nothing was changed. "Or not?" is in the original below it, which stays as it is'),
                 ("You", "x", None), ("a", "x", '"a" is there 4 times, so nothing was changed. Take more of the words around it'),
                 ("Sam", "x", 'Nothing was changed. "Sam" isn\'t there. Take the words as inbox read shows them'),
                 ("Hi Dana, Can you come? You can.", "", "Nothing was changed, since no text would be left in it")):

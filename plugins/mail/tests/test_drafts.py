@@ -141,6 +141,25 @@ class WholeTest(DraftsTest):
         self.assertIn("And Thursday is fine.", self.looks()[0])
         self.moved()
 
+    def test_a_forward_there_and_back(self):
+        """It's the same email, and nobody can say any more what of it is from where."""
+        (self.home / "map.png").write_bytes(b"png")
+        first, _ = self.made("forward", self.received("picture, calendar and pdf"), "--to", "dana@example.org",
+                             "--attach", "~/map.png", text="Hi Dana, these two.")
+        before = self.file(first)
+        self.inbox("to-drafts", first)
+        handed, = self.server.folders[self.drafts_folder]
+        id, output = self.take(self.name_of(handed))
+        after = self.file(id)
+        self.assertEqual({"files", "forwarded"} & {*after}, set())
+        self.assertEqual((after["own"], after["original"], self.remarks(output)), (None, None, []))
+        one, other = (whole(file["raw"].encode("latin-1")) for file in (before, after))
+        self.assertEqual(one, other)
+        self.assertEqual(before["raw"].partition("MIME-Version")[2], after["raw"].partition("MIME-Version")[2])
+        self.assertIn("\n  Files: cover.png (1 KB), invoice.pdf (1 KB), map.png (1 KB)\n\n| Hi Dana, these two.\n| \n"
+                      "| From: Corner Books <letters@corner-books.example>\n", output)
+        self.assertNotIn("from the Mac", output)
+
     def test_changes(self):
         """New words and other people go in, and what else was in the draft stays. A whole new text doesn't."""
         id, output = self.take(self.draft(layouts.GMAIL))
@@ -441,8 +460,11 @@ class OriginalTest(DraftsTest):
         id, output = self.take(draft)
         self.assertTrue(output.endswith(f"{IN_TRASH}\n{FURTHER.format(draft)}\n"))
         self.assertIn("\n  WARNINGS:\n  - The email that it answers wasn't found", output)
-        self.inbox("change", id, text=block("Thursday at 3", "Friday"))
+        (self.home / "map.png").write_bytes(b"png")
+        self.inbox("change", id, "--attach", "~/map.png", text=block("Thursday at 3", "Friday"))
         output = self.inbox("from-drafts", draft, "--days", 90)
+        self.assertIn("\n  File from the Mac: map.png (1 KB, ~/map.png)\n", output)
+        self.assertNotIn("map.png", self.inbox("change", id, "--attach"))
         self.assertNotIn("WARNINGS", output)
         self.assertNotIn("--days", output)
         self.assertIn("| Friday works", output)
@@ -629,7 +651,7 @@ class SentTest(DraftsTest):
         output = self.send(id, exit=1)
         self.assertTrue(output.startswith(
             "NOT SENT: localhost takes only emails in ASCII, and this one has other characters. The same would happen again. "
-            f"inbox change {id} puts other people or other words into it."), output)
+            f"inbox change {id} puts other people, words or files into it."), output)
         self.assertEqual((self.smtp.took, self.steps()), ([], []))
         self.inbox("change", id, text=block("aus", "from"))
         self.send(id)

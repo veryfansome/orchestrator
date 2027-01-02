@@ -43,7 +43,7 @@ def from_drafts(name, days, anyway, again):
             if found:
                 made = made._replace(id=outbox.new_id(account["address"]))
             if found or now_found and not (waiting["handing"] or outbox.went(id)):
-                id = outbox.keep(made, hidden, account, original, odd, draft)
+                id = outbox.keep(made, hidden, account, odd, original, draft, files=waiting and waiting.get("files"))
             there, trouble = put_away(mailbox, draft, bool(found))
             outbox.save(id, {**outbox.load(id), "draft": {**draft, "there": there}})
     outbox.print_email(id, outbox.load(id))

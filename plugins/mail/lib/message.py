@@ -408,6 +408,11 @@ def is_file(part):
     return bool(part.get_filename()) or kind_of(part) not in ("text/plain", "text/html")
 
 
+def length(part):
+    """How many bytes a part has. For an attached email it's those of the texts and files in it."""
+    return sum(map(length, part.get_payload())) if part.is_multipart() else len(part.get_payload(decode=True) or b"")
+
+
 class Seen(typing.NamedTuple):
     """A part that a mail app shows as text: what is seen and what is `hidden`, how many `pictures` are in it, and how
     many of them are `loaded` from the web."""
@@ -440,7 +445,7 @@ def seen(part):
 
 class Whole(typing.NamedTuple):
     """An email for someone who reads it: the `text` that a mail app shows, what its HTML has `hidden`, how many
-    `pictures` are in the text, the `files` as (name, bytes or None), the `people` as `people` gives them, and the names
+    `pictures` are in the text, the `files` as (name, bytes), the `people` as `people` gives them, and the names
     of the header lines that are too `long` to be read whole. Of the pictures, so many are `loaded` from the web, and
     the text is `formatted` when a part of it is HTML. `loose` has what is among the recipients without an address, such
     as a name that someone had begun to type. Everything in it but the addresses is `visible`."""
@@ -466,9 +471,8 @@ def whole(raw):
     question whether it may have that, so that it can't get a word that wasn't looked at."""
     mail = email.message_from_bytes(raw)
     found = list(seen(mail))
-    files = [(in_line(decoded(part.get_filename() or kind_of(part))),
-              None if part.is_multipart() else len(part.get_payload(decode=True) or b""))  # an attached email has parts
-             for part in parts(mail) if is_file(part)]
+    files = [(in_line(decoded(part.get_filename() or kind_of(part))), length(part)) for part in parts(mail)
+             if is_file(part)]
     return Whole("\n\n".join(one.text for one in found if one.text),
                  "\n".join(one.hidden for one in found if one.hidden),
                  sum(one.pictures for one in found), files, *people(raw), sum(one.loaded for one in found),
