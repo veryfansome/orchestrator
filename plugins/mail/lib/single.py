@@ -18,7 +18,7 @@ from run import moving, settle
 from store import Trouble
 from sweep import BY_COMMAND, SUSPICIOUS
 from words import (
-    STRANGERS, addressed, called, clean, clean_reason, clock, counted, labelled, line, marks, shown, size, some)
+    STRANGERS, addressed, called, clean, clean_reason, clock, counted, labelled, line, marks, shown, sizes, some)
 
 SHOWN = 15_000  # characters of an email that are printed without --whole
 LONGEST = 100_000  # characters that Claude looks at before a session gets an email
@@ -95,12 +95,13 @@ def is_draft(mailbox, message):
 
 
 class Fetched(typing.NamedTuple):
-    """An email as a session gets it: its `account`, what the rules go by, all that there is to read, and whether it's a
-    draft of the user's."""
+    """An email as a session gets it: its `account`, what the rules go by, all that there is to read, whether it's a
+    draft of the user's, and its bytes."""
     account: dict
     message: Message
     whole: Whole
     draft: bool
+    raw: bytes
 
     @property
     def mine(self):
@@ -108,19 +109,20 @@ class Fetched(typing.NamedTuple):
         return self.message.sender == self.account["address"].casefold() and self.message.confirmed is not False
 
 
-def fetch(name, anyway, again):
+def fetch(name, anyway, again, draft=False):
     """An email from wherever it is, once Claude has looked whether it tries to give orders to an AI, or at once when
     the user wants it `anyway`. `again` is the command that says so. Raises Trouble when it's held back, with no more of
-    it than Claude's reason, cut to a line."""
-    found = get(name)
+    it than Claude's reason, cut to a line. A `draft` is looked for in the Drafts folder alone, and it's fetched whole,
+    however large it is."""
+    found = get(name, draft)
     if not anyway:
         look(found, again)
     return found
 
 
-def get(name):
-    """An email as `Fetched`. This changes nothing in the mailbox, so a move that was cut off stays as it is, and it
-    needs no lock."""
+def get(name, draft):
+    """An email as `Fetched`, or a `draft` as `fetch` has it. This changes nothing in the mailbox, so a move that was
+    cut off stays as it is, and it needs no lock."""
     log, away = Log(), ""
     entry = log.named(name)
     if isinstance(name, int) and not entry:
@@ -131,14 +133,16 @@ def get(name):
         message = None
         try:
             with imap.connect(account) as mailbox:
-                message = look_in(mailbox, entry, name, everywhere(mailbox))
+                message = look_in(mailbox, entry, name, written(mailbox)[DRAFTS] if draft else everywhere(mailbox))
                 if message:
-                    return Fetched(account, message, whole_of(mailbox, message), is_draft(mailbox, message))
+                    raw, found = whole_of(mailbox, message, None if draft else LIMIT)
+                    return Fetched(account, message, found, is_draft(mailbox, message), raw)
         except Trouble as e:
             if message:
                 raise
             away += f". {account['name']} couldn't be looked at: {e}"
-    raise Trouble(f"{name} isn't in the inbox, the Trash, your folders, Sent or Drafts{away}")
+    raise Trouble(f"{name} isn't in your Drafts folder. inbox find --drafts lists what is there{away}" if draft
+                  else f"{name} isn't in the inbox, the Trash, your folders, Sent or Drafts{away}")
 
 
 def everywhere(mailbox):
@@ -148,10 +152,11 @@ def everywhere(mailbox):
                             *mailbox.all_marked("\\all")])]
 
 
-def whole_of(mailbox, message):
+def whole_of(mailbox, message, limit):
+    """(the bytes of an email, up to a `limit` if there is one, what there is to read in them)."""
     why = message.trouble
     if not why:
-        sent = dict(mailbox.texts(message.folder, [message.uid]))
+        sent = dict(mailbox.texts(message.folder, [message.uid], limit))
         if message.uid not in sent or not mailbox.same(message.uid, message):  # or it could be another one's text
             raise Trouble("It was moved just now. The same command finds it where it is now")
         try:
@@ -160,7 +165,7 @@ def whole_of(mailbox, message):
                     raise Trouble("the server didn't send it")
                 found = whole(sent[message.uid])
                 if len(found.people["from"]) == 1:
-                    return found
+                    return sent[message.uid], found
                 why = "sender can't be read"
         except (TimeoutError, Trouble) as e:
             why = str(e)
@@ -243,8 +248,7 @@ def files_of(email, cut):
         return ", ".join([name for name, _ in email.files] + [
             ("and perhaps more" if email.files else "perhaps some")
             + f": only the first {LIMIT // 1024 ** 2} MB were read"])
-    return ", ".join(name if number is None else f"{name} ({size(number)})" for name, number in email.files
-                     ) + ", not opened"
+    return sizes(email.files) + ", not opened"
 
 
 def move(names, folder):
@@ -304,9 +308,10 @@ def locate(mailbox, log, name):
 def look_in(mailbox, entry, name, folders):
     """A message that is in one of these folders, by its `entry` in the log or else by its name, or None. When it's in
     several, after an undo that was cut off or because the user made a copy, they mean the one that they see. So the
-    inbox comes first, then where the log has it, and the Trash last."""
-    places = [mailbox.named(place) for place in entry.places] if entry else []
-    folders = sorted(dict.fromkeys([INBOX, *filter(None, places), *folders]),
+    inbox comes first, then where the log has it, and the Trash last. Without the inbox among the folders, it's looked
+    for in these alone."""
+    places = [mailbox.named(place) for place in entry.places] if entry and INBOX in folders else []
+    folders = sorted(dict.fromkeys([*[INBOX] * bool(places), *filter(None, places), *folders]),
                      key=lambda folder: folder == mailbox.trash)
     if entry:
         found = (copy for folder in folders for copy in mailbox.copies(folder, entry))

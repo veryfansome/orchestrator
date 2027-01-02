@@ -13,6 +13,7 @@ from message import LIMIT, SERVERS, Message, Server
 from store import Trouble
 
 TIMEOUT = 60
+PIECE = 64 * 1024  # bytes that are sent at a time, each with the whole time limit
 HEADERS = ("FROM TO CC REPLY-TO SUBJECT LIST-ID DATE MESSAGE-ID IN-REPLY-TO REFERENCES AUTO-SUBMITTED RECEIVED "
            "AUTHENTICATION-RESULTS")
 INBOX = "INBOX"
@@ -39,6 +40,7 @@ def connect(account):
     password = store.password(account["address"])
     with in_words(host):
         server = imaplib.IMAP4_SSL(host, int(port or 993), ssl_context=verified(), timeout=TIMEOUT)
+    server.send = in_pieces(server.send)
     try:
         with in_words(host):
             try:
@@ -57,6 +59,14 @@ def connect(account):
 def verified():
     """TLS with a server whose certificate is verified, for each server that gets a password."""
     return ssl.create_default_context(cafile=os.environ.get("SSL_CERT_FILE") or "/etc/ssl/cert.pem")
+
+
+def in_pieces(send):
+    """A socket has one time limit for all that it's given at once, and a draft can have pictures and files."""
+    def send_all(data):
+        for start in range(0, len(data), PIECE):
+            send(data[start:start + PIECE])
+    return send_all
 
 
 def confirming(account):
@@ -227,16 +237,17 @@ class Mailbox:
                 uids, "(UID BODY.PEEK[HEADER.FIELDS (AUTHENTICATION-RESULTS)])")})
         return [found.get((message.folder, message.uid)) or b"" for message in messages]
 
-    def texts(self, folder, uids):
+    def texts(self, folder, uids, limit=LIMIT):
         """The same as `sent`, of messages in a folder that isn't open yet."""
         self.open(folder)
-        return self.sent(uids)
+        return self.sent(uids, limit)
 
-    def sent(self, uids):
-        """(uid, the message as it was sent) of messages in the open folder. One that has gone is left out, and one
-        that the server lists but doesn't send has None."""
+    def sent(self, uids, limit=LIMIT):
+        """(uid, the message as it was sent) of messages in the open folder, up to a `limit` of bytes, or whole when
+        that is None. One that has gone is left out, and one that the server lists but doesn't send has None."""
+        part = f"<0.{limit}>" if limit else ""
         for batch in batches([uid.encode() for uid in uids], 20):
-            for attributes, raw in self.fetch(batch, f"(UID BODY.PEEK[]<0.{LIMIT}>)"):
+            for attributes, raw in self.fetch(batch, f"(UID BODY.PEEK[]{part})"):
                 yield attribute(rb"UID (\d+)", attributes), raw or None
 
     def fetch(self, uids, what):
@@ -258,7 +269,7 @@ class Mailbox:
         self.ask("change its flag", self.server.uid, "STORE", uid, "+FLAGS.SILENT" if on else "-FLAGS.SILENT", marks)
 
     def add(self, folder, raw, marks):
-        """Put an email that was written here into a folder, with these marks."""
+        """Put an email into a folder, with these marks."""
         self.ask(f'add it to "{folder}"', self.server.append, quoted(folder), marks, None, raw)
 
     def move(self, uid, item, source, target, spare):

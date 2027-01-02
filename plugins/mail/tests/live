@@ -3,18 +3,22 @@
 
   plugins/mail/tests/live <account>          move a message to a folder and back, and to the Trash and back
   plugins/mail/tests/live <account> --send   send an email from the account to itself, and answer it
+  plugins/mail/tests/live <account> --drafts
+                                             take a draft out of the Drafts folder, put it back, and take it out again
 
 The account is one that is set up, by its name or address. The first one puts a message into the inbox with a date of
 three days ago, which a job that is running leaves alone, and removes it at the end, also when something isn't as it
 should be. It uses a folder of its own and the Trash, and touches no other message. Run it once for each provider,
 before the job is started there.
 
---send looks at what arrives and at what is in Sent, and then moves both emails to the Trash. Meanwhile no mail is
-sorted, and what it writes down is in a temporary folder.
+--send looks at what arrives and at what is in Sent, and then moves both emails to the Trash. --drafts puts a made-up
+draft with a picture and a file into the Drafts folder, sends nothing, and removes its drafts at the end. Meanwhile no
+mail is sorted, and what either of them writes down is in a temporary folder.
 """
 import argparse
 import contextlib
 import datetime
+import email
 import hashlib
 import io
 import os
@@ -26,14 +30,16 @@ import uuid
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
+import drafts
 import imap
+import layouts
 import letter
 import outbox
 import send
 import single
 import store
 from imap import INBOX
-from message import Message, ref
+from message import Message, parts, ref
 from store import Trouble
 
 FOLDER = "Orchestrator test"
@@ -53,6 +59,16 @@ class Checks:
     def check(self, what, fine, seen=""):
         print(f"{'ok ' if fine else 'BAD'}  {what}" + ("" if fine else f": {seen}"))
         self.bad += not fine
+
+    def wait(self, where, *folders):
+        """What is there, once there is something, and how long that took."""
+        began, limit = time.monotonic(), store.seconds("ARRIVE", 120)
+        while True:
+            found, took = self.there(*folders), time.monotonic() - began
+            if found or took > limit:
+                print(f"     {'' if found else 'not '}{where} after {took:.1f} s")
+                return found
+            time.sleep(2)
 
     def as_it_is(self, folder):
         """(received, flagged, what was sent) of the one message in a folder, or how many there are."""
@@ -142,16 +158,6 @@ class Sending(Checks):
                 if not found.deleted and (self.word in found.subject or found.message_id in self.ids)
                 and (folder, found.uid) not in self.known]
 
-    def wait(self, where, *folders):
-        """What is there, once there is something, and how long that took."""
-        began, limit = time.monotonic(), store.seconds("ARRIVE", 120)
-        while True:
-            found, took = self.there(*folders), time.monotonic() - began
-            if found or took > limit:
-                print(f"     {'' if found else 'not '}{where} after {took:.1f} s")
-                return found
-            time.sleep(2)
-
     def send(self, what, command, *args):
         """Write an email and send it, and look at each copy. Gives the one in the inbox."""
         self.known = {(one.folder, one.uid) for one in self.there(INBOX, *self.sent)} | self.known
@@ -196,6 +202,59 @@ class Sending(Checks):
             self.check(f"nothing of it is left in {folder}", not self.there(folder), "it's still there")
 
 
+class Drafts(Checks):
+    """A draft as Apple's Mail lays one out, which goes there and back as `inbox from-drafts` and `to-drafts` do it."""
+
+    def __init__(self, mailbox, account):
+        super().__init__(mailbox)
+        mailbox.can_move()
+        if not (mailbox.drafts and mailbox.trash):
+            raise Trouble("there is no folder for drafts, or none is marked as the Trash")
+        self.account, self.began, self.word = account, store.now(), uuid.uuid4().hex[:12]
+
+    def there(self, *folders, mailbox=None):
+        """The drafts of this run in these folders, as another connection finds them if none is given."""
+        with contextlib.nullcontext(mailbox) if mailbox else imap.connect(self.account) as mailbox:
+            return [found for folder in folders for found in mailbox.messages(folder, self.began - imap.DAY)
+                    if self.word in found.subject]
+
+    def take(self, what):
+        """Take over the one draft that is in the folder, look where it is then, and give the email that it became."""
+        found = self.wait(f"in {self.mailbox.drafts}", self.mailbox.drafts)
+        if len(found) != 1:
+            raise Trouble(f"{what} is {len(found)} times in {self.mailbox.drafts}")
+        draft, = found
+        with contextlib.redirect_stdout(io.StringIO()) as said:
+            drafts.from_drafts(ref(draft), 1, True, "")
+        for folder in [self.mailbox.drafts, *self.mailbox.all_marked("\\all")]:
+            self.check(f"{what} has left {folder}", not self.there(folder), said.getvalue())
+        kept = [one.draft for one in self.there(self.mailbox.trash) if one.message_id == draft.message_id]
+        self.check(f"{what} is in the Trash once, and is a draft there", kept == [True], kept)
+        name, = outbox.ids()
+        return name, outbox.load(name)["raw"]
+
+    def run(self):
+        address = self.account["address"]
+        self.mailbox.add(self.mailbox.drafts, layouts.draft(
+            layouts.MAIL_OBJECT, f"A made-up draft, removed again in a moment {self.word}",
+            f"{uuid.uuid4().hex.upper()}@orchestrator.example", address, f"To: {address}\n", ""), r"(\Draft \Seen)")
+        name, raw = self.take("the draft")
+        before, after = ([part.as_bytes() for part in parts(email.message_from_bytes(data))][1:]  # without the plain version
+                         for data in (layouts.MAIL_OBJECT, raw.encode("latin-1")))
+        self.check("its picture, its file and its formatted text are as they were", before == after, "they differ")
+        with contextlib.redirect_stdout(io.StringIO()):
+            outbox.to_drafts(name)
+        _, again = self.take("the one that went back")
+        one, other = (data.replace(letter.read(data, None).id, "") for data in (raw, again))
+        self.check("it's the same email after that", one == other, "it differs")
+
+    def clean_up(self):
+        for folder in (self.mailbox.drafts, self.mailbox.trash):
+            for found in self.there(folder, mailbox=self.mailbox):
+                self.mailbox.remove(found.uid, found, folder)
+            self.check(f"nothing of it is left in {folder}", not self.there(folder), "it's still there")
+
+
 @contextlib.contextmanager
 def apart(account):
     """Keep the job from sorting mail, and have all that is written down about emails go to a temporary folder."""
@@ -208,16 +267,18 @@ def apart(account):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("account")
-    parser.add_argument("--send", action="store_true")
+    what = parser.add_mutually_exclusive_group()
+    what.add_argument("--send", action="store_const", dest="kind", const=Sending)
+    what.add_argument("--drafts", action="store_const", dest="kind", const=Drafts)
     args = parser.parse_args()
     name = args.account.lower()
     account = next((account for account in store.config()["accounts"]
                     if name in (account["name"].lower(), account["address"].lower())), None)
     if not account:
         parser.error(f"{name} isn't set up")
-    with apart(account) if args.send else contextlib.nullcontext(), imap.connect(account) as mailbox:
-        if args.send:
-            checks = Sending(mailbox, account)
+    with apart(account) if args.kind else contextlib.nullcontext(), imap.connect(account) as mailbox:
+        if args.kind:
+            checks = args.kind(mailbox, account)
         else:
             mailbox.allow([FOLDER])
             if FOLDER in mailbox.folders:

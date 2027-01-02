@@ -12,7 +12,7 @@ import sys
 import threading
 import time
 
-from fake_imap import GMAIL
+from fake_imap import GMAIL, server_lines
 from home import CERTIFICATE, PASSWORD, PLUGIN, UTC, ago
 from home import email as made_up
 from test_outbox import OutboxTest
@@ -80,7 +80,8 @@ class SendTest(OutboxTest):
 
 class HookTest(SendTest):
     def test_it_asks(self):
-        """What came with the command stays, but for its description and what has it run in the background."""
+        """What came with the command stays, but for its description and what has it run in the background. The description
+        is in view on a phone. It doesn't name the recipients, who stand at the top of the view."""
         self.note("people/sam.md", "- Email: sam@mail.example")
         id, output = self.write("--to", "dana@example.org", "--bcc", "sam@mail.example")
         view = output.rpartition("\n\n")[0]
@@ -90,7 +91,7 @@ class HookTest(SendTest):
                 "hookEventName": "PreToolUse", "permissionDecision": "ask",
                 "permissionDecisionReason": "Send this email?", "updatedInput": {
                     "command": f"inbox send {id} <<'EMAIL'\n{view}\nEMAIL", "timeout": 600_000, "other": 1,
-                    "description": "Send to dana@example.org, sam@mail.example"}})
+                    "description": "Send this email"}})
 
     def test_the_view_gets_through_the_shell(self):
         id, _ = self.write("--to", "dana@example.org", subject="$HOME `id` \"x\" 'y'",
@@ -140,21 +141,29 @@ class HookTest(SendTest):
             with self.subTest(event):
                 self.assertEqual(self.before(command, **event)["permissionDecision"], "ask")
 
-    def test_no_warning_is_pushed_out(self):
-        """By many recipients, and each part of it counts them."""
-        self.add("Choir", sender="Dana <dana@example.org>", more="Reply-To: desk@example.net\r\n")
-        id, _ = self.answered("Choir", "--cc", *(f"singer{number}@example.net" for number in range(30)))
-        self.assertEqual(self.shown(id).split("\n")[:4], [
-            "  LOOK AT THIS FIRST:",
-            "  - Perhaps new to you: singer0@example.net, singer1@example.net, singer2@example.net and 27 more. Not in your "
-            "notes, and no sent mail was found",
-            "  - It goes to desk@example.net, as the original asks. That came from dana@example.org", ""])
-        description = self.before(f"inbox send {id}")["updatedInput"]["description"]
-        self.assertEqual(description, "2 warnings, see the top. Send to desk@example.net, singer0@example.net, "
-                         "singer1@example.net and 28 more")
-        id, _ = self.write("--to", "new@example.net")
-        self.assertEqual(self.before(f"inbox send {id}")["updatedInput"]["description"],
-                         "1 warning, see the top. Send to new@example.net")
+    def test_the_warnings(self):
+        """They stand below the email, and the first three of them in the description as well."""
+        self.add("Choir", sender="Dana <dana@example.org>", more="Reply-To: desk@example.net\r\n", flags=["\\Answered"])
+        new = "Perhaps new to you: new@example.net. Not in your notes, and no sent mail was found"
+        asked = "It goes to desk@example.net, as the original asks. That came from dana@example.org"
+        again = "You answered the original already"
+        several = "Perhaps new to you: new@example.net, x@example.net, y@example.net and 1 more. Not in your notes, and no sent " \
+            "mail was found"
+        unsure = "The original may not be from dana@example.org. Your mail server couldn't confirm it"
+        self.add("Forged", sender="Dana <dana@example.org>", more="Reply-To: desk@example.net\r\nCc: a@b.example\r\n",
+                 flags=["\\Answered"], lines=server_lines("example.org", "fail"))
+        left = "These had the original and don't get this: a@b.example"
+        for id, odd, description in (
+                (self.write("--to", "new@example.net")[0], [new], f"Warning: {new}"),
+                (self.answered("Choir")[0], [asked, again], f"2 warnings:\n{asked}\n{again}"),
+                (self.answered("Choir", "--cc", "new@example.net")[0], [new, asked, again],
+                 f"3 warnings:\n{new}\n{asked}\n{again}"),
+                (self.answered("Forged", "--cc", "new@example.net", "x@example.net", "y@example.net", "z@example.net")[0],
+                 [several, asked, unsure, again, left],
+                 f"5 warnings:\n{several}\n{asked}\n{unsure}\nand 2 more, below the email")):
+            with self.subTest(description):
+                self.assertTrue(self.shown(id).endswith("\n".join(["\n\n  WARNINGS:", *(f"  - {said}" for said in odd), ""])))
+                self.assertEqual(self.before(f"inbox send {id}")["updatedInput"]["description"], description)
 
     def test_the_entry_in_hooks_json(self):
         """When `inbox` fails, such as an old copy of it that doesn't know `send`, the command isn't blocked by that."""
@@ -293,16 +302,19 @@ class WhatGoesOutTest(SendTest):
         self.assertNotIn(socket.gethostname(), " ".join(commands))
 
     def test_one_that_0_13_1_wrote(self):
-        """With the words that its remarks have there."""
+        """With the words that its remarks have there. It can be changed by words, too."""
         (self.store / "outbox").mkdir(mode=0o700, exist_ok=True)
         (self.store / "outbox" / "4c1f9a.json").write_text(json.dumps({
             "raw": 'From: "Priya Nair" <you@example.com>\r\nTo: dana@example.org\r\nSubject: Thursday\r\nMessage-ID: '
             '<4c1f9a00000000000000000000000000@example.com>\r\nContent-Type: text/plain; charset="utf-8"\r\n'
             "Content-Transfer-Encoding: 7bit\r\nMIME-Version: 1.0\r\n\r\nHi.\r\n", "bcc": [], "own": 3, "account": "you",
             "original": None, "handing": False, "remarks": ["No sent mail was found, so it isn't known"]}))
-        self.assertIn("  LOOK AT THIS FIRST:\n  - No sent mail was found, so it isn't known\n\n  From: ", self.shown("4c1f9a"))
+        view = self.shown("4c1f9a")
+        self.assertTrue(view.endswith("\n\n  Hi.\n\n  WARNINGS:\n  - No sent mail was found, so it isn't known\n"))
+        self.inbox("change", "4c1f9a", text="<<<<<<<\nHi\n=======\nHello\n>>>>>>>")
+        self.assertEqual(self.shown("4c1f9a"), view.replace("  Hi.", "  Hello."))
         self.send("4c1f9a")
-        self.assertEqual(len(self.smtp.took), 1)
+        self.assertEqual(self.text(email.message_from_bytes(self.smtp.took[0][2], policy=email.policy.default)), "Hello.\n")
 
 
 class OutcomeTest(SendTest):
@@ -390,7 +402,7 @@ class OutcomeTest(SendTest):
     def test_the_words_when_it_was_refused(self):
         id, _ = self.write("--to", "dana@example.org", "sam@mail.example")
         later = f"It's still here, and inbox send {id} asks you again. {DRAFTS.format(id)}.\n"
-        again = (f"The same would happen again. inbox change {id} puts other people or another text into it. "
+        again = (f"The same would happen again. inbox change {id} puts other people or other words into it. "
                  f"{DRAFTS.format(id)}.\n")
         for command, answer, said in (
                 ("RCPT", "550 5.1.1 nobody here", f"localhost refused dana@example.org (550 5.1.1 nobody here). {again}"),

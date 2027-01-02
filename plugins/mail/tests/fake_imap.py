@@ -69,6 +69,7 @@ class Folders:
         self.offers_before, self.offers = "IMAP4rev1", "IMAP4rev1 UIDPLUS"
         self.zone = UTC
         self.redates = None          # a function that gives a copy its date, in place of the one it had
+        self.lost = set()            # marks that a copy doesn't keep
         self.uid_last = False        # puts the UID behind the message, and news of others between them
         self.withheld = set()        # subjects of the messages that it lists and doesn't send
         self.removed = set()         # subjects of the messages that go after they are listed
@@ -81,8 +82,9 @@ class Folders:
         self.commands = []
 
     def lay_out(self, marks):
-        """Have the empty folders of a provider, in place of those that are there."""
+        """Have the empty folders of a provider, in place of those that are there. A copy of a draft is none in Gmail."""
         self.folders, self.marks = {folder: [] for folder in marks}, marks
+        self.lost = {"\\Draft"} if marks is GMAIL else set()
 
     def add(self, raw, folder="INBOX", received=None, flags=()):
         self.folders[folder].append({"uid": next(self.uids), "raw": raw, "flags": set(flags),
@@ -236,7 +238,7 @@ class Connection(socketserver.StreamRequestHandler):
             return "NO [NONEXISTENT] there is no such folder"
         for message in [message for message in self.folder if str(message["uid"]) == uid]:
             self.server.folders[name.strip('"')].append(
-                {**message, "uid": next(self.server.uids), "flags": set(message["flags"]),
+                {**message, "uid": next(self.server.uids), "flags": message["flags"] - self.server.lost,
                  "received": self.server.redates() if self.server.redates else message["received"]})
         return "OK [COPYUID 1 1 1] done"
 
@@ -279,8 +281,10 @@ class Connection(socketserver.StreamRequestHandler):
                           f"INTERNALDATE \"{message['received'].astimezone(self.server.zone):%d-%b-%Y %H:%M:%S %z}\" "
                           f"RFC822.SIZE {message.get('size', len(message['raw']))}")
             wanted = [] if whole else re.search(r"HEADER\.FIELDS \(([^)]*)\)", what)[1].lower().encode().split()
-            data = message["raw"][:5 * 1024 * 1024] if whole else headers(message["raw"], wanted)
-            body = "BODY[]<0>" if whole else re.search(r"BODY\.PEEK(\[.*\])", what)[1].join(["BODY", ""])
+            limit = re.search(r"BODY\.PEEK\[\]<0\.(\d+)>", what)
+            data = message["raw"][:int(limit[1]) if limit else None] if whole else headers(message["raw"], wanted)
+            body = "BODY[]" + "<0>" * bool(limit) if whole else re.search(
+                r"BODY\.PEEK(\[.*\])", what)[1].join(["BODY", ""])
             if "BODY[" in what:
                 message["flags"].add("\\Seen")
             if whole and subject in self.server.withheld:
@@ -306,6 +310,7 @@ def headers(raw, wanted):
 
 
 def serve():
+    import layouts
     import mailbox  # which imports this file
     from fake_smtp import FakeSmtp  # and this one too
 
@@ -313,7 +318,8 @@ def serve():
         def take(self, sender, recipients, raw):
             super().take(sender, recipients, raw)
             print(f"\nThe mail server took this from {sender} for {', '.join(recipients)}:\n\n"
-                  + raw.decode("ascii", "replace"), flush=True)
+                  + re.sub(r"^(?:[\w+/=]{60,}\r\n)+(?:[\w+/=]+\r\n)?", "(a file)\r\n", raw.decode("ascii", "replace"),
+                           flags=re.M), flush=True)
     home = tempfile.mkdtemp(prefix="mail-")
     certificate, key = make_certificate(home)
     server, smtp = FakeImap(certificate, key), Shown(certificate, key)
@@ -330,6 +336,8 @@ def serve():
         lines = server_lines(sender.rpartition("@")[2].strip(">"))
         server.add(f"{lines}From: {sender}\r\nTo: {ADDRESS}\r\nSubject: {subject}\r\n\r\n{body}\r\n".encode(),
                    folder, datetime.datetime.now(UTC) - datetime.timedelta(hours=hours))
+    server.add(layouts.draft(layouts.GMAIL, subject="Re: The bridge"), "Drafts",
+               datetime.datetime.now(UTC) - datetime.timedelta(hours=1), ["\\Draft", "\\Seen"])
     Path(home, "keychain.json").write_text(json.dumps({"items": {ADDRESS: PASSWORD}}))
     Path(home, "claude.json").write_text(json.dumps({"answers": [
         *mailbox.ANSWERS, ["has shipped", "keep"], ["Unsubscribe", "filter"], ["ladder", "flag"],

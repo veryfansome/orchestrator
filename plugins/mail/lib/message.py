@@ -9,6 +9,7 @@ import binascii
 import contextlib
 import datetime
 import email
+import email.message
 import email.utils
 import functools
 import hashlib
@@ -293,19 +294,22 @@ def html_text(source):
 
 class WholeText(PlainText):
     """The same for a reader: with the addresses of links, a line between paragraphs, "> " in front of what is quoted,
-    what the HTML hides in `unseen`, and how many `pictures` it shows."""
+    what the HTML hides in `unseen`, and how many `pictures` it shows and how many of them are `loaded` from the web."""
 
     def __init__(self):
         super().__init__()
-        self.unseen, self.pictures = [], 0
+        self.unseen, self.pictures, self.loaded = [], 0, 0
         self.links = []  # (how deep in it is, its address, whether it's hidden, where its words begin)
 
     def handle_starttag(self, tag, attrs):
         super().handle_starttag(tag, attrs)
-        address = " ".join((dict(reversed(attrs)).get("href") or "").split())
+        attrs = dict(reversed(attrs))
+        address = " ".join((attrs.get("href") or "").split())
         if tag == "a" and address and not address.startswith("#"):
             self.links.append((len(self.open), address, self.hidden(), len(self.out)))
-        self.pictures += tag == "img" and not self.hidden()
+        if tag == "img" and not self.hidden():
+            self.pictures += 1
+            self.loaded += bool(re.match(r"\s*(https?:)?//", attrs.get("src") or "", re.I))
 
     def close_through(self, tag):
         super().close_through(tag)
@@ -380,9 +384,14 @@ def in_line(text):
     return " ".join(visible(text).split())
 
 
+def is_container(part):
+    """Whether a part has others in it. An attached message counts as one part, like a container without parts."""
+    return part.get_content_maintype() == "multipart" and part.is_multipart()
+
+
 def parts(part):
-    """The parts of a message that aren't containers. An attached message counts as one part."""
-    if part.get_content_maintype() == "multipart" and part.is_multipart():
+    """The parts of a message that aren't containers."""
+    if is_container(part):
         for inner in part.get_payload():
             yield from parts(inner)
     else:
@@ -399,13 +408,23 @@ def is_file(part):
     return bool(part.get_filename()) or kind_of(part) not in ("text/plain", "text/html")
 
 
+class Seen(typing.NamedTuple):
+    """A part that a mail app shows as text: what is seen and what is `hidden`, how many `pictures` are in it, and how
+    many of them are `loaded` from the web."""
+    part: email.message.Message
+    text: str
+    hidden: str = ""
+    pictures: int = 0
+    loaded: int = 0
+
+
 def seen(part):
-    """(text, what is hidden, number of pictures) of each part that a mail app shows as text. Of several versions of
-    one text it's the last with words."""
-    if part.get_content_maintype() == "multipart" and part.is_multipart():
+    """A `Seen` for each part that a mail app shows as text. Of several versions of one text it's the last with
+    words."""
+    if is_container(part):
         versions = [list(seen(inner)) for inner in part.get_payload()]
         if part.get_content_subtype() == "alternative":
-            versions = [one for one in versions if any(text for text, _, _ in one)][-1:] or versions[-1:]
+            versions = [one for one in versions if any(found.text for found in one)][-1:] or versions[-1:]
         for version in versions:
             yield from version
     elif not is_file(part):
@@ -414,26 +433,31 @@ def seen(part):
             parser = WholeText()
             parser.feed(re.sub(f"[{QUOTE}{END}]", "", text))  # also from addresses and `alt`. `&#14;` gives nothing
             parser.close()
-            yield parser.text(), parser.hides(), parser.pictures
+            yield Seen(part, parser.text(), parser.hides(), parser.pictures, parser.loaded)
         else:
-            yield visible(text).strip(), "", 0
+            yield Seen(part, visible(text).strip())
 
 
 class Whole(typing.NamedTuple):
     """An email for someone who reads it: the `text` that a mail app shows, what its HTML has `hidden`, how many
     `pictures` are in the text, the `files` as (name, bytes or None), the `people` as `people` gives them, and the names
-    of the header lines that are too `long` to be read whole. Everything in it but the addresses is `visible`."""
+    of the header lines that are too `long` to be read whole. Of the pictures, so many are `loaded` from the web, and
+    the text is `formatted` when a part of it is HTML. `loose` has what is among the recipients without an address, such
+    as a name that someone had begun to type. Everything in it but the addresses is `visible`."""
     text: str
     hidden: str
     pictures: int
     files: list
     people: dict
     long: list
+    loaded: int = 0
+    formatted: bool = False
+    loose: tuple = ()
 
     @property
     def length(self):
         """How many characters there are to look at."""
-        return sum(map(len, [self.text, self.hidden, *(name for name, _ in self.files),
+        return sum(map(len, [self.text, self.hidden, *(name for name, _ in self.files), *self.loose,
                              *(name + address for found in self.people.values() for name, address in found)]))
 
 
@@ -445,9 +469,10 @@ def whole(raw):
     files = [(in_line(decoded(part.get_filename() or kind_of(part))),
               None if part.is_multipart() else len(part.get_payload(decode=True) or b""))  # an attached email has parts
              for part in parts(mail) if is_file(part)]
-    return Whole("\n\n".join(text for text, _, _ in found if text),
-                 "\n".join(hidden for _, hidden, _ in found if hidden),
-                 sum(pictures for _, _, pictures in found), files, *people(raw))
+    return Whole("\n\n".join(one.text for one in found if one.text),
+                 "\n".join(one.hidden for one in found if one.hidden),
+                 sum(one.pictures for one in found), files, *people(raw), sum(one.loaded for one in found),
+                 any(kind_of(one.part) == "text/html" for one in found), loose(raw))
 
 
 def people(raw):
@@ -463,6 +488,13 @@ def people(raw):
                 found[name].append((in_line(who), address))
     return found, [line.partition(b":")[0].strip().lower().decode("ascii", "replace") for line in unfolded(lines)
                    if len(line) >= HEADER_LIMIT]
+
+
+def loose(raw):
+    """What is among the recipients of a message without an address. The name of a group isn't."""
+    return tuple(in_line(decoded(piece)) for name, value in header_lines(re.split(rb"\r?\n\r?\n", raw, maxsplit=1)[0])
+                 if name in ("to", "cc", "bcc", "reply-to") for piece in between(value)
+                 if piece.strip(" \t<>") and "@" not in piece and not piece.strip().endswith(":"))
 
 
 class Attachment(typing.NamedTuple):

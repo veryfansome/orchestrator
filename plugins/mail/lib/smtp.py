@@ -85,8 +85,12 @@ def begin(connection, host, sender, recipients, data):
         if code not in good:
             raise (Final if code >= 500 else Trouble)(f"{host} refused {what} ({code} {said(answer)})")
     with in_words(host):
-        size = [f"SIZE={len(data)}"] if connection.has_extn("size") else []
-        ask("the email", connection.docmd, "MAIL", " ".join([f"FROM:<{sender}>", *size]))
+        more = [f"SIZE={len(data)}"] if connection.has_extn("size") else []
+        if not data.isascii():  # a mail app can write it so. What is written here is ASCII
+            if not connection.has_extn("8bitmime"):
+                raise Final(f"{host} takes only emails in ASCII, and this one has other characters")
+            more.append("BODY=8BITMIME")
+        ask("the email", connection.docmd, "MAIL", " ".join([f"FROM:<{sender}>", *more]))
         for address in recipients:  # not by `rcpt`, which reads the address once more in its own way
             ask(address, connection.docmd, "RCPT", f"TO:<{address}>")
         ask("the email", connection.docmd, "DATA", good=(354,))

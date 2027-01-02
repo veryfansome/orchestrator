@@ -20,10 +20,14 @@ and try changes on recent mail. And read, write, answer and send email.
                                                  answer an email, with the text on stdin
   inbox read <email>                             print an email that waits
   inbox change <email> [--to <address>...] [--cc [<address>...]] [--bcc [<address>...]]
-                                                 put other recipients into it, or what comes on stdin
+                                                 put other recipients into it, or the text or the changed words that
+                                                 come on stdin
   inbox send <email>                             send it, once you have said yes to it in Claude Code; with --hook,
                                                  that question, as Claude Code's hooks want it
   inbox to-drafts <email>                        put it into your Drafts folder
+  inbox from-drafts <message> [--days <n>] [--anyway]
+                                                 take a draft out of it, to change or send it here, after Claude has
+                                                 looked at it as for `read`. The draft goes to the Trash
   inbox drop <email>                             throw it away
   inbox status                                   what was done in 30 days, what waits and what is wrong, what Claude
                                                  was unsure about, which addresses may belong to someone in your notes,
@@ -41,10 +45,11 @@ and try changes on recent mail. And read, write, answer and send email.
 `mail-init --start` starts the job. The first trial downloads the mail, and later ones run on that copy. With
 --download it's downloaded again, and with --fresh Claude is asked again. A <message> is the number that the log has
 for it, or the name that `inbox find` and `inbox apply` print, such as 2027-01-09-3f9c21e0. An <email> is one that was
-written here and isn't sent, such as 4c1f9a. It's kept for a week after its last change. The rules are in
-~/.orchestrator/mail/rules.md, and the plugin's README describes them. `run`, `apply --yes`, `move`, `flag` and `undo`
-change mailboxes, `to-drafts` adds a draft to one, and `send` a copy of what it sent, and it marks the email that was
-answered. The others don't, and what they read stays unread.
+written here or taken out of your Drafts folder, and isn't sent, such as 4c1f9a. It's kept for a week after its last
+change. The rules are in ~/.orchestrator/mail/rules.md, and the plugin's README describes them. `run`, `apply --yes`,
+`move`, `flag` and `undo` change mailboxes, `to-drafts` adds a draft to one, `from-drafts` moves one to the Trash, and
+`send` adds a copy of what it sent and marks the email that was answered. The others don't, and what they read stays
+unread.
 """
 import os
 import sys
@@ -80,6 +85,7 @@ import stat
 
 import apply
 import download
+import drafts
 import imap
 import job
 import judge
@@ -550,11 +556,17 @@ def main():
     answering = commands.add_parser("answer", allow_abbrev=False, help="answer an email, with the text on stdin")
     answering.add_argument("message", type=a_message, help="its number or name")
     answering.add_argument("--all", action="store_true", help="answer everyone who got it")
-    for one in (printing, answering):
+    taking = commands.add_parser("from-drafts", allow_abbrev=False, help="take a draft out of your Drafts folder, as "
+                                 "an email that waits, and put it into the Trash")
+    taking.add_argument("draft", type=a_message, metavar="message",
+                        help="its number or name, as inbox find --drafts has it")
+    taking.add_argument("--days", type=days_of_a_mailbox, default=30,
+                        help="how far back to look for the email that it answers (30)")
+    for one in (printing, answering, taking):
         one.add_argument("--anyway", action="store_true", help="without the look whether it tries to give orders to an "
                          "AI, for when the user wants that")
-    changing = commands.add_parser("change", help="put other recipients into an email that waits, or the text or "
-                                   "`Subject: ...` that comes on stdin")
+    changing = commands.add_parser("change", help="put other recipients into an email that waits, or the text, the "
+                                   "changed words or `Subject: ...` that come on stdin")
     dropping = commands.add_parser("drop", help="throw an email that waits away")
     sending = commands.add_parser("send", help="send an email that waits, once you have said yes to it")
     handing = commands.add_parser("to-drafts", help="put an email that waits into your Drafts folder")
@@ -611,6 +623,7 @@ def main():
                 "drop": lambda: outbox.drop(args.email),
                 "send": lambda: send.send(args.email, words_given()),
                 "to-drafts": lambda: outbox.to_drafts(args.email),
+                "from-drafts": lambda: drafts.from_drafts(args.draft, args.days, args.anyway, all_the_same()),
                 "status": status.status,
                 "log": lambda: status.show_log(args.id, args.rule, args.outcome, args.days),
                 "undo": lambda: undo.by_id(args.ids) if args.ids else undo.many(
