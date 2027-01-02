@@ -332,7 +332,7 @@ Content-Type: text/plain
                 self.assertEqual([line[2:] for line in view.split("\n") if line.startswith("| ")],
                                  [*found.text.split("\n"), *found.hidden.split("\n") * bool(found.hidden)])
                 named = [part.get_filename() for part in parts(email.message_from_bytes(body)) if part.get_filename()]
-                self.assertEqual([name for name in ("bridge.png", "form.pdf", "IMG_0412.png") if f"{name} (" in view], named)
+                self.assertEqual([name for name in ("bridge.png", "form.pdf", "The form, 2027.pdf", "image0.png", "IMG_0412.png") if f"{name} (" in view], named)
                 self.assertEqual("  Format: formatted" in view, b"text/html" in body)
 
     def test_the_view_of_one_without_words_or_recipients(self):

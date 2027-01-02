@@ -1,4 +1,5 @@
 """`inbox from-drafts`: a draft that a mail app wrote becomes an email that waits, and the draft goes to the Trash."""
+import datetime
 import email
 import email.policy
 import hashlib
@@ -8,7 +9,7 @@ import re
 import layouts
 from fake_imap import server_lines
 from home import ago
-from message import Message, parts, ref, whole
+from message import Message, parts, whole
 from test_formatted import PLAIN, as_sent
 from test_send import SendTest, hang_up
 
@@ -44,7 +45,9 @@ class DraftsTest(SendTest):
                 path.unlink(missing_ok=True)
 
     def name_of(self, message):
-        return ref(Message("", "", "", message["received"], message["raw"].partition(b"\r\n\r\n")[0]))
+        """As the commands give it, which go by UTC here. This process may not, and it can be another day there."""
+        key = Message("", "", "", message["received"], message["raw"].partition(b"\r\n\r\n")[0]).key
+        return f"{message['received'].astimezone(datetime.timezone.utc):%Y-%m-%d}-{key[:8]}"
 
     def draft(self, body=layouts.MAIL, hours=2, folder=None, flags=(DRAFT, SEEN), **parts):
         """Put a draft into the folder, and give its name."""
@@ -570,10 +573,10 @@ class OddTest(DraftsTest):
 class SentTest(DraftsTest):
     def test_what_goes_out_is_what_was_shown(self):
         """For Python's own parser: the words in each version, the picture and the file. The copy in Sent is the same."""
-        for name in self.both("MAIL_FILES", "IPHONE"):
+        for name in self.both("MAIL_FILES", "MAIL_OBJECT", "IPHONE"):
             with self.subTest(name, google=self.google):
                 id, _ = self.take(self.draft(layouts.EACH[name]))
-                old, new = {"MAIL_FILES": ("And the form.", "Und das Förmchen."), "IPHONE": ("Thursday at 3", "Friday")}[name]
+                old, new = ("Thursday at 3", "Friday") if name == "IPHONE" else ("And the form.", "Und das Förmchen.")
                 self.inbox("change", id, text=block(old, new))
                 view = self.shown(id)
                 self.assertTrue(self.send(id).startswith("SENT on "))
@@ -584,14 +587,18 @@ class SentTest(DraftsTest):
                 found = email.message_from_bytes(raw, policy=email.policy.default)
                 self.assertEqual([found[name] for name in ("From", "To", "Subject", "In-Reply-To")], [
                     "Priya Nair <you@example.com>", "Dana Whitlock <dana@example.org>", "Re: Lunch", "<lunch@example.org>"])
-                texts = [html.unescape(re.sub("<[^>]*>", "", part.get_content())).split() for part in parts(found)
-                         if part.get_content_maintype() == "text"]
+                texts = [re.sub("</?b>", "", part.get_content()) for part in parts(found) if part.get_content_maintype() == "text"]
+                texts = [html.unescape(re.sub("<[^>]*>", " ", re.sub('<img[^>]* alt="([^"]*)"', r"\1<", text))).split()
+                         for text in texts]
                 shown = " ".join(line[2:] for line in view.split("\n") if line.startswith("| ")).split()
-                if name == "MAIL_FILES":  # the plain version, and then the formatted one, which is in two parts
+                if name != "IPHONE":  # the plain version, and then the formatted one, which can be in two parts
                     self.assertEqual(texts.pop(0), shown)
                 self.assertEqual(sum(texts, []), shown)
                 self.assertEqual([part.get_content() for part in parts(found) if part.get_filename()],
-                                 [layouts.PICTURE, layouts.FORM][:1 + (name == "MAIL_FILES")])
+                                 [layouts.PICTURE, layouts.FORM][:1 + (name != "IPHONE")])
+                if name != "IPHONE":
+                    self.assertEqual([part.get_filename() for part in found.walk() if part.is_attachment()],
+                                     ["form.pdf" if name == "MAIL_FILES" else "The form, 2027.pdf"])
                 copy, = self.sent()
                 self.assertEqual(copy["raw"].replace(b"Bcc: kit@example.net\r\n", b"", 1), raw)
                 self.assertEqual(self.files(), [])

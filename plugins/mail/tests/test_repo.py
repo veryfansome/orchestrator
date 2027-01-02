@@ -140,7 +140,7 @@ class LiveTest(MailTest):
                 self.assertIn("BAD  the draft is in the Trash once, and is a draft there: [False]", self.live(1, "--drafts"))
                 self.assertEqual(repr(self.server.folders), before)
                 add, self.server.add = self.server.add, lambda raw, *args: self.server.folders[drafts] and add(
-                    raw.replace(b"form.pdf", b"other.pdf"), *args)
+                    raw.replace(b"bridge.png", b"other.png"), *args)
                 self.server.happens.clear()
                 self.assertIn("BAD  its picture, its file and its formatted text are as they were", self.live(1, "--drafts"))
                 self.server.add = lambda *args: None

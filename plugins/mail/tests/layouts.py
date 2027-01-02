@@ -1,5 +1,6 @@
-"""Made-up drafts as mail apps lay them out, each from its first line on how it's written. MAIL is like what Apple's Mail
-on the Mac saved, and GMAIL_PLAIN like what Gmail's website did. The others are from memory."""
+"""Made-up drafts as mail apps lay them out, each from its first line on how it's written. MAIL and MAIL_OBJECT are like
+what Apple's Mail on the Mac saved, IPHONE_PICTURE like what it did on a phone, and GMAIL_PLAIN and GMAIL_BOLD like what
+Gmail's website did. The others are from memory."""
 import base64
 
 
@@ -49,6 +50,63 @@ Apple-interchange-newline"><div>Are you free on Thursday?</div></blockquote>=
 </div><br></body></html>=
 
 --Apple-Mail=_0A1B--
+''')
+
+# The picture is shown where it stands, and the file by an icon.
+MAIL_OBJECT = mail(f'''Content-Type: multipart/alternative;
+\tboundary="Apple-Mail=_C"
+Mime-Version: 1.0 (Mac OS X Mail 16.0 \\(3826.1\\))
+
+
+--Apple-Mail=_C
+Content-Transfer-Encoding: 7bit
+Content-Type: text/plain;
+\tcharset=us-ascii
+
+Look at this:
+
+
+
+And the form.
+
+
+--Apple-Mail=_C
+Content-Type: multipart/related;
+\ttype="text/html";
+\tboundary="Apple-Mail=_D"
+
+
+--Apple-Mail=_D
+Content-Transfer-Encoding: 7bit
+Content-Type: text/html;
+\tcharset=us-ascii
+
+<html aria-label="message body"><head></head><body dir="auto" style="overflow-wrap: break-word;">Look at this:<div><br></div><div><img width="660" alt="bridge.png" src="cid:4DDD-1" data-unique-identifier="d8f3" data-width="660"></div><div><br></div><div>And the form.</div><div><br></div><div><object type="application/x-apple-msg-attachment" width="97" data="cid:B246-2"></object></div></body></html>
+--Apple-Mail=_D
+Content-Transfer-Encoding: base64
+Content-Disposition: inline;
+\tfilename=bridge.png
+Content-Type: image/png;
+\tx-unix-mode=0644;
+\tname="bridge.png"
+Content-Id: <4DDD-1>
+
+{encoded(PICTURE)}
+
+--Apple-Mail=_D
+Content-Transfer-Encoding: base64
+Content-Disposition: inline;
+\tfilename="The form, 2027.pdf"
+Content-Type: application/pdf;
+\tx-unix-mode=0644;
+\tname="The form, 2027.pdf"
+Content-Id: <B246-2>
+
+{encoded(FORM)}
+
+--Apple-Mail=_D--
+
+--Apple-Mail=_C--
 ''')
 
 MAIL_FILES = mail(f'''Content-Type: multipart/alternative;
@@ -108,6 +166,51 @@ Content-Type: text/html;
 --Apple-Mail=_B--
 
 --Apple-Mail=_A--
+''')
+
+IPHONE_PICTURE = mail(f'''Content-Type: multipart/alternative;
+\tboundary=Apple-Mail-1CBC
+Content-Transfer-Encoding: 7bit
+Mime-Version: 1.0 (1.0)
+
+
+--Apple-Mail-1CBC
+Content-Type: text/plain;
+\tcharset=us-ascii
+Content-Transfer-Encoding: 7bit
+
+Look at the bridge.
+
+Thursday at 3 works.
+
+Sent from my iPhone
+--Apple-Mail-1CBC
+Content-Type: multipart/related;
+\ttype="text/html";
+\tboundary=Apple-Mail-AE24
+Content-Transfer-Encoding: 7bit
+
+
+--Apple-Mail-AE24
+Content-Type: text/html;
+\tcharset=us-ascii
+Content-Transfer-Encoding: 7bit
+
+<html class="apple-mail-supports-explicit-dark-mode"><head><meta http-equiv="content-type" content="text/html; charset=us-ascii"></head><body dir="auto">Look at the bridge.<div><br></div><div><img alt="image0.png" src="cid:mf_2CD0/L0/001"><br><div><br></div><div>Thursday at 3 works.</div><div><br id="lineBreakAtBeginningOfSignature"><div id="AppleMailSignature" dir="ltr"><!-- signature open -->Sent from my iPhone<!-- signature close --></div></div></div></body></html>
+--Apple-Mail-AE24
+Content-Type: image/png;
+\tname=image0.png;
+\tx-apple-part-url="mf_2CD0/L0/001"
+Content-Disposition: inline;
+\tfilename=image0.png
+Content-Transfer-Encoding: base64
+Content-Id: <mf_2CD0/L0/001>
+
+{encoded(PICTURE)}
+
+--Apple-Mail-AE24--
+
+--Apple-Mail-1CBC--
 ''')
 
 IPHONE = mail(f'''Content-Type: multipart/mixed; boundary=Apple-Mail-77
@@ -178,6 +281,31 @@ could take the old road over the bridge. =E2=80=94 Priya
 
 ''')
 
+GMAIL_BOLD = mail('''MIME-Version: 1.0
+Content-Type: multipart/alternative; boundary="00000000000003d6"
+
+--00000000000003d6
+Content-Type: text/plain; charset="UTF-8"
+
+Hello *Dana*
+
+-- 
+Priya Nair
+nair.example <http://nair.example>
+
+--00000000000003d6
+Content-Type: text/html; charset="UTF-8"
+Content-Transfer-Encoding: quoted-printable
+
+<div dir=3D"ltr"><div>Hello <b>Dana</b></div><div><br></div><span class=3D"gm=
+ail_signature_prefix">-- </span><br><div dir=3D"ltr" class=3D"gmail_signature=
+" data-smartmail=3D"gmail_signature"><div dir=3D"ltr">Priya Nair=C2=A0<div><d=
+iv><a href=3D"http://nair.example" target=3D"_blank">nair.example</a></div><d=
+iv><br></div></div></div></div></div>
+
+--00000000000003d6--
+''')
+
 GMAIL = mail(f'''MIME-Version: 1.0
 Content-Type: multipart/mixed; boundary="000000000000c1"
 
@@ -222,8 +350,8 @@ Content-Transfer-Encoding: base64
 --000000000000c1--
 ''')
 
-EACH = {"MAIL": MAIL, "MAIL_FILES": MAIL_FILES, "IPHONE": IPHONE, "IPHONE_BOLD": IPHONE_BOLD,
-        "GMAIL_PLAIN": GMAIL_PLAIN, "GMAIL": GMAIL}
+EACH = {"MAIL": MAIL, "MAIL_OBJECT": MAIL_OBJECT, "MAIL_FILES": MAIL_FILES, "IPHONE_PICTURE": IPHONE_PICTURE,
+        "IPHONE": IPHONE, "IPHONE_BOLD": IPHONE_BOLD, "GMAIL_PLAIN": GMAIL_PLAIN, "GMAIL_BOLD": GMAIL_BOLD, "GMAIL": GMAIL}
 
 
 def draft(body=MAIL, subject="Re: Lunch", id="0F7C2A1B-5D3E@example.com", sender="Priya Nair <you@example.com>",

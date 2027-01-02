@@ -452,7 +452,7 @@ inbox drop 4c1f9a
 - **An email that isn't sent stays for a week after its last change.** `inbox status` lists it.
 - **A draft can go there and back.** In your Drafts folder it's yours. When you hand it back, or a draft that you began yourself, Claude gets it as it is, with its formatting, pictures and files, and the draft goes to the Trash. Claude can change words in it, send it, or put it into your Drafts folder again. Save it first, and close it in your mail app, or the app can save it a second time. Claude looks at it before the conversation gets it, as at each email.
 - **Your name** is that of your newest sent email. It's `sender` in `config.json`, where you can change it, or leave it empty to have the address alone. When none is found, Claude tells you.
-- **What Claude writes is plain text,** without files. An answer quotes the original as text. A draft that you hand back keeps what your mail app put into it.
+- **What Claude writes is plain text,** without files. An answer quotes the original as text. A draft that you hand back keeps what your mail app put into it. When Claude sends it, a file that stands in the middle of its text is attached at the end, since only Apple's Mail knows how to show it there.
 - **When you send an answer from your mail app,** that app may not mark the original as answered. The rules see the answer in your Sent folder, as with each answer of yours, but not when it went to another address than the email names.
 
 ## Privacy and cost

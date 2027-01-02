@@ -169,6 +169,12 @@ def complete(raw, bcc, date):
     return f"Date: {date}\r\n{hidden}{raw}".encode("latin-1")
 
 
+def for_others(raw):
+    """`raw` as it goes out, which is as it was but for where its files are."""
+    body = formatted.below(raw)
+    return raw[:len(raw) - len(body)] + formatted.for_others(body.encode("latin-1")).decode("latin-1")
+
+
 def as_draft(raw):
     """`raw` for the folder for drafts, and for nowhere else. By these two lines, Apple's Mail takes it for a draft of
     its own. Without them, it leaves the old draft in the folder when someone changes and sends it in one go, and that

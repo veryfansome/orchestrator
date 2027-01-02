@@ -236,11 +236,11 @@ class Drafts(Checks):
     def run(self):
         address = self.account["address"]
         self.mailbox.add(self.mailbox.drafts, layouts.draft(
-            layouts.MAIL_FILES, f"A made-up draft, removed again in a moment {self.word}",
+            layouts.MAIL_OBJECT, f"A made-up draft, removed again in a moment {self.word}",
             f"{uuid.uuid4().hex.upper()}@orchestrator.example", address, f"To: {address}\n", ""), r"(\Draft \Seen)")
         name, raw = self.take("the draft")
         before, after = ([part.as_bytes() for part in parts(email.message_from_bytes(data))][1:]  # without the plain version
-                         for data in (layouts.MAIL_FILES, raw.encode("latin-1")))
+                         for data in (layouts.MAIL_OBJECT, raw.encode("latin-1")))
         self.check("its picture, its file and its formatted text are as they were", before == after, "they differ")
         with contextlib.redirect_stdout(io.StringIO()):
             outbox.to_drafts(name)

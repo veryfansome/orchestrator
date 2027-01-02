@@ -13,7 +13,8 @@ from message import parts, whole
 from store import Trouble
 
 # The part of each layout that is the plain version of a formatted text.
-PLAIN = {"MAIL": 0, "MAIL_FILES": 0, "IPHONE": None, "IPHONE_BOLD": 0, "GMAIL_PLAIN": None, "GMAIL": 0}
+PLAIN = {"MAIL": 0, "MAIL_OBJECT": 0, "MAIL_FILES": 0, "IPHONE_PICTURE": 0, "IPHONE": None, "IPHONE_BOLD": 0,
+         "GMAIL_PLAIN": None, "GMAIL_BOLD": 0, "GMAIL": 0}
 
 
 def found(data):
@@ -56,6 +57,46 @@ class TakenTest(unittest.TestCase):
                         self.assertEqual(as_sent(old), as_sent(new))
                 self.assertEqual([whole(taken)], [whole(data)])
                 self.assertEqual(formatted.taken(taken), taken)
+
+    def test_a_file_that_only_apples_mail_shows(self):
+        """It's attached in what goes out, and a reader sees the same as before. All else stays, also in each other
+        layout."""
+        data = formatted.taken(layouts.MAIL_OBJECT)
+        out = formatted.for_others(data)
+        self.assertEqual(out, formatted.for_others(data))
+        mail = email.message_from_bytes(out)
+        text, form = mail.get_payload()
+        self.assertEqual([part.get_content_type() for part in mail.walk()], [
+            "multipart/mixed", "multipart/alternative", "text/plain", "multipart/related", "text/html", "image/png",
+            "application/pdf"])
+        self.assertEqual((form.get_content_disposition(), form.get_filename(), form.get_payload(decode=True)),
+                         ("attachment", "The form, 2027.pdf", layouts.FORM))
+        self.assertEqual([as_sent(part) for part in parts(text)], [as_sent(part) for part in found(data)[:3]])
+        self.assertEqual([whole(out)], [whole(data)])
+        self.assertEqual(out.lower().count(b"mime-version"), 1)
+        self.assertEqual(formatted.for_others(out), out)
+        for name, data in layouts.EACH.items():
+            if name != "MAIL_OBJECT":
+                self.assertEqual(formatted.for_others(data), data, name)
+
+    def test_what_a_text_shows(self):
+        """Such a picture stays, however its id is written, and any other file is attached."""
+        for source, id, lines, stays in (
+                ('<img src="cid:a@b">', "<a@b>", "Content-Disposition: inline\n", True), ("<IMG SRC=CID:a>", "<a>", "", True),
+                ('<img src="cid:a%2Fb&amp;c">', "<a/b&c>", "", True), ('<img src="cid:a%2Fb">', "<a%2Fb>", "", True),
+                ("<p style='background:url(cid:a)'>", "<a>", "", True), ('<img src="cid:ab">', "<a>", "", False),
+                ('<OBJECT data="cid:a"></OBJECT>', "<a>", "Content-Disposition: inline;\n filename=ü.png\n", False),
+                ("<p>Hi.</p>", "<a>", "", False), ("<p>Hi.</p>", "", "Content-Disposition: inline\n", False)):
+            with self.subTest([source, id]):
+                data = mail("Content-Type: multipart/related; boundary=zz\n\n--zz\nContent-Type: text/html; name=text.html\n\n"
+                            f"{source}\n--zz\nContent-Type: image/png; name=ü.png\n{f'Content-Id: {id}' + chr(10) if id else ''}"
+                            f"{lines}\nPNG\n--zz--\n")
+                out = formatted.for_others(data)
+                if stays:
+                    self.assertEqual(out, data)
+                else:
+                    self.assertEqual([part.get_content_disposition() for part in found(out)], [None, "attachment"])
+                    self.assertEqual([whole(out)], [whole(data)])
 
     def test_what_python_may_not_write_anew(self):
         """Lines that begin with "From ", long header lines, names in letters as they are, and an email that is attached."""
@@ -143,6 +184,9 @@ class WordsTest(unittest.TestCase):
                 ("MAIL", 1, "me. Über the", "us. Under the", "me. &Uuml;ber the", "us. Under the"),
                 ("MAIL", 1, "Hello Dana", "Zoë <3 & all\nof you", "Hello Dana", "Zo&#235; &lt;3 &amp; all<br>of you"),
                 ("MAIL_FILES", 4, "And the form.", "And both forms.", "And the form.", "And both forms."),
+                ("MAIL_OBJECT", 1, "And the form.", "And both.", "And the form.", "And both."),
+                ("IPHONE_PICTURE", 1, "Sent from my iPhone", "", "Sent from my iPhone", ""),
+                ("GMAIL_BOLD", 1, "Hello Dana", "Hi Dana", "Hello", "Hi"),
                 ("IPHONE", 0, "3 works for me.", "4 works,\n日本.", "3 works for \nme.", "4 works,\n日本."),
                 ("IPHONE", 2, "Sent from my iPhone", "", "Sent from my iPhone", ""),
                 ("IPHONE_BOLD", 1, "at 3", "at 4", "at 3", "at 4"),

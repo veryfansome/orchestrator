@@ -6,12 +6,15 @@ asked to change stays as it is, byte for byte. No network and no files.
 import contextlib
 import email
 import email.errors
+import email.message
 import email.policy
+import hashlib
 import html
 import quopri
 import re
+import urllib.parse
 
-from message import PlainText, is_container, is_file, kind_of, parts, seen, visible
+from message import PlainText, is_container, is_file, kind_of, parts, seen, to_text, visible
 from store import Trouble
 
 AS_IT_IS = email.policy.SMTP.clone(refold_source="none", cte_type="8bit", utf8=True)  # no line is folded anew
@@ -70,6 +73,43 @@ def written(mail):
         if contents(email.message_from_bytes(data)) == contents(mail):
             return data + b"\r\n" * (not data.endswith(b"\r\n"))  # smtp needs that
     raise Trouble("its parts can't be told apart")
+
+
+def pictures(mail):
+    """The ids of the parts that a formatted text shows. An `<object>` shows nothing outside Apple's Mail."""
+    for part in parts(mail):
+        if kind_of(part) == "text/html":
+            source = to_text(part.get_payload(decode=True) or b"", part.get_content_charset())
+            for id in re.findall(r"cid:([^\s\"'<>)]+)", html.unescape(re.sub("(?i)<object[^>]*>", "", source)), re.I):
+                yield from (id, urllib.parse.unquote(id))
+
+
+def for_others(data):
+    """The email as it goes out. Apple's Mail keeps a file beside the pictures of a text, and only an `<object>` says
+    where it belongs (seen with Mail 16). Another mail app may not show that file at all, so it's attached here, as is
+    any other that the text doesn't show."""
+    mail, files = email.message_from_bytes(data), []
+    shown = set(pictures(mail))
+    for container in containers(mail):
+        if container.get_content_subtype() == "related":
+            text, *others = container.get_payload()
+            apart = [part for part in others if not is_container(part) and is_file(part)
+                     and str(part["Content-ID"]).strip(" <>") not in shown]
+            container.set_payload([text, *(part for part in others if part not in apart)])
+            files += apart
+    if not files:
+        return data
+    for part in files:
+        how = next((value for name, value in part.raw_items() if name.lower() == "content-disposition"), "inline")
+        del part["Content-Disposition"]
+        part["Content-Disposition"] = re.sub(r"^\s*[^\s;]+", "attachment", how)
+    del mail["MIME-Version"]
+    outer = email.message.Message()
+    outer["MIME-Version"] = "1.0"
+    # The copy in Sent is made later, and has to be the same.
+    outer["Content-Type"] = f'multipart/mixed; boundary="{hashlib.sha256(data).hexdigest()}"'
+    outer.set_payload([mail, *files])
+    return written(outer)
 
 
 def unseen(part):
